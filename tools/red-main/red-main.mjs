@@ -416,12 +416,16 @@ async function cannotRun(repo, workflows, get) {
   return new Set(own.filter((_, i) => off[i]));
 }
 
-// The workflows a main is red for now, longest first: { workflow, name, sha, at, url } of each one's first failing run since it
-// last passed on a push. Only main's own push runs count: a pull request's or a merge queue's run on the same commit says
-// nothing about them. It reads the failures and the last pass of each workflow that failed instead of a whole window, because
-// a busy main's last 100 runs cover a few hours.
+// The workflows a main is red for now, longest first: { workflow, name, sha, at, url } of each one's first failed push since it
+// last passed on main. Only a push opens a red, and a later pass clears it whatever started it, such as a schedule or a person
+// (#1328), when it ran the jobs that failed, on the failed commit or a later one. A pull request's or a merge queue's run clears
+// nothing. It reads the failures and the last pass of each workflow that failed instead of a whole window, because a busy
+// main's last 100 runs cover a few hours.
 export async function redNow(repo, branch, get = ghGet) {
-  const pushes = async (from, query) => (await get(`/repos/${repo}/actions/${from}?branch=${encodeURIComponent(branch)}&event=push&${query}`)).workflow_runs;
+  const list = async (from, query) => (await get(`/repos/${repo}/actions/${from}?branch=${encodeURIComponent(branch)}&${query}`)).workflow_runs;
+  const jobLists = new Map();
+  const didRun = (j) => !["skipped", "cancelled"].includes(j.conclusion);
+  const pushes = (from, query) => list(from, `event=push&${query}`);
   // GitHub lists only a run's newest attempt, so a failed run that somebody runs again keeps its last result until it has a new one.
   const settled = async (r) => {
     while (r.run_attempt > 1 && (r.status !== "completed" || r.conclusion === "cancelled")) r = await get(`/repos/${repo}/actions/runs/${r.id}/attempts/${r.run_attempt - 1}`);
@@ -436,11 +440,77 @@ export async function redNow(repo, branch, get = ghGet) {
   // An old general list can include a pass older than the failure but omit the pass that cleared it.
   passes.push(...(await Promise.all([...new Set(unpassed.map((r) => r.workflow_id))].map(async (id) =>
     (await pushes(`workflows/${id}/runs`, "status=success&per_page=1"))[0]))).filter(Boolean));
-  const since = failures.filter((r) => !passes.some((p) => clears(p, r)));
+  const failedSince = failures.filter((r) => !passes.some((p) => clears(p, r)));
+  const since = (await Promise.all([...new Set(failedSince.map((r) => r.workflow_id))].map((id) => afterOtherPass(id, failedSince.filter((r) => r.workflow_id === id))))).flat();
   const unfixed = new Map();
   for (const c of commitVerdicts(await markInfra(repo, since, get))) follow(unfixed, c);
   const gone = await cannotRun(repo, [...unfixed.keys()], get);
   return [...unfixed.values()].filter((f) => !gone.has(f.workflow));
+
+  // One workflow's failed pushes that no pass started another way has cleared, oldest first. A pass is compared with the newest
+  // failure before it, because whatever contains that commit contains the earlier ones. It clears only what it ran: a schedule's
+  // run can succeed with every job but one skipped. Runs started the same way mostly skip the same jobs, so of each only the
+  // newest few are read.
+  async function afterOtherPass(id, failed) {
+    let left = failed.sort((a, b) => ms(a.created_at) - ms(b.created_at));
+    const read = {};
+    // A run titled with a commit (auto-revert's "Verify <sha>") or "Partial:" was started on main to test that commit, or only
+    // some of a job's tests, and nothing but its title says so. A fork's pull request can come from a branch also called main.
+    const others = (await list(`workflows/${id}/runs`, "status=success&per_page=100"))
+      .filter((p) => p.event !== "push" && !p.event.startsWith("pull_request") && !/\b[0-9a-f]{40}\b|^Partial:/.test(p.display_title ?? ""))
+      .sort((a, b) => ms(b.created_at) - ms(a.created_at))
+      .filter((p) => (read[p.event] = (read[p.event] ?? 0) + 1) <= 3);
+    for (const p of others) {
+      const before = left.filter((r) => ms(r.created_at) < ms(p.created_at));
+      if (!before.length) break;
+      const newest = before.at(-1).head_sha;
+      if (newest !== p.head_sha && !(await contains(`${newest}...${p.head_sha}`))) continue;
+      const jobs = await jobsOf(p);
+      let cleared = 0;
+      // It stops at the first failure that stands, because the workflow is red from there on whatever came later. One that was
+      // infrastructure was never red.
+      for (const r of before) {
+        if (!(await jobsOf(r)).every((j) => redone(j, jobs))) {
+          await markInfra(repo, [r], get);
+          if (!r.infra) break;
+        }
+        cleared++;
+      }
+      left = left.slice(cleared);
+    }
+    return left;
+  }
+
+  // Whether a passing run's jobs did again what failed in this one. A dry run can pass a job and skip the step that failed.
+  function redone(failed, jobs) {
+    if (PASSED.has(failed.conclusion)) return true;
+    const again = jobs.find((j) => j.name === failed.name);
+    // A job it doesn't list was renamed, split or removed by the fix, but only if it skipped none: a skipped matrix is listed
+    // once, without its jobs' names.
+    if (!again) return jobs.every(didRun);
+    const broke = (failed.steps ?? []).filter((s) => s.conclusion === "failure").map((s) => s.name);
+    return didRun(again) && !(again.steps ?? []).some((s) => s.conclusion === "skipped" && broke.includes(s.name));
+  }
+
+  async function jobsOf(r) {
+    if (jobLists.has(r.id)) return jobLists.get(r.id);
+    const all = [];
+    for (let page = 1; ; page++) {
+      const { jobs } = await get(`/repos/${repo}/actions/runs/${r.id}/attempts/${r.run_attempt ?? 1}/jobs?per_page=100&page=${page}`);
+      all.push(...jobs);
+      if (jobs.length < 100) break;
+    }
+    jobLists.set(r.id, all);
+    return all;
+  }
+
+  async function contains(pair) {
+    const { status } = await get(`/repos/${repo}/compare/${pair}?per_page=1`).catch((err) => {
+      if (/\b404\b/.test(err.message)) return {}; // a commit GitHub no longer has
+      throw err;
+    });
+    return status === "ahead" || status === "identical";
+  }
 }
 
 export const defaultCache = () => process.env.RED_MAIN_CACHE ?? join(homedir(), ".cache", "red-main.json");

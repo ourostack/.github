@@ -30,7 +30,7 @@ ouro() {
   local sess=$1; shift
   local now=$NOW
   [ ! -f "$work/stub/clock" ] || now=""
-  (cd "$work" && env -u OURO_SESSION -u GH_REPO ${sess:+"OURO_SESSION=$sess"} OURO_PR_NOW="$now" OURO_PR_REREAD_SECONDS=0 OURO_PR_MAIN=1 OURO_PR_CLAIMS_GIT="${claims_git:-file://$work/stub}" STUB_DIR="$work/stub" PATH="$work/bin:$PATH" bash "$script" "$@")
+  (cd "$work" && env -u OURO_SESSION -u GH_REPO HOME="$work/home" ${sess:+"OURO_SESSION=$sess"} OURO_PR_NOW="$now" OURO_PR_REREAD_SECONDS=0 OURO_PR_MAIN=1 OURO_PR_CLAIMS_GIT="${claims_git:-file://$work/stub}" STUB_DIR="$work/stub" PATH="$work/bin:$PATH" bash "$script" "$@")
 }
 ISSUE=https://github.com/ourostack/example/issues/7
 nogit() { claims_git=$work/nowhere ouro "$@"; } # the same for a session that can't reach git, whose claims are comments
@@ -112,7 +112,7 @@ same "a claim that was withdrawn never counts" "free no-release" "$(standing)"
 new_issue; in_ref "$(claimed a)" 10; in_ref "Quoted: ouro-claim withdraws $(tip)" 5
 same "only a commit's first words withdraw one" "claimed a" "$(standing)"
 
-for read in 'git/ref/ouro-claims' 'commits.sha=' 'issues/7/comments --jq'; do
+for read in 'git/ref/ouro-claims' 'commits.sha=' 'issues/7/comments.sort'; do
   new_issue; in_ref "ouro-claim withdraws $(github hash-object -t tree /dev/null)" 5; echo "$read" >"$work/stub/refuse"
   expect 1 "when GitHub refuses the read of $read, claiming stops" nogit b claim "$ISSUE"
   same "and posts nothing" "[]" "$(jq -c . "$work/stub/comments")"
@@ -443,6 +443,18 @@ same "is in the name of the account that makes it" "alice alice@users.noreply.gi
 has "and assigns that one" "assigned #7 to alice"
 expect 0 "a release from there" ouro a release "$ISSUE" "nothing was started"
 has "takes it off again" "unassigned alice from #7"
+same "the folder it asked in is there for the next time" https://github.com/ourostack/example.git "$(git -C "$work/home/.cache/ouro-pr-user/ourostack" config remote.origin.url)"
+kept=$work/home/.cache/ouro-pr-user
+same "and nothing else is" ourostack "$(ls "$kept")"
+# Folders that can't be used: half made, in a home folder that is a repository itself, or none to write in.
+new_issue; : >"$work/stub/by-folder"; rm -rf "$kept"; mkdir -p "$kept/ourostack/.git"; git init -q "$work/home"; git -C "$work/home" config remote.origin.url git@example.test:me/home.git
+expect 0 "a claim with a half-made folder" ouro a claim "$ISSUE"
+same "asks in another one" "claimed a 0 alice" "$(standing) $(comments) $(github log -1 --format=%an refs/ouro-claims/7)"
+same "and leaves the home folder's origin alone" git@example.test:me/home.git "$(git -C "$work/home" config remote.origin.url)"
+rm -rf "$work/home"; : >"$work/home"; new_issue; : >"$work/stub/by-folder"
+expect 0 "a claim with no home folder to write in" ouro a claim "$ISSUE"
+same "asks in another one too" "claimed a 0 alice" "$(standing) $(comments) $(github log -1 --format=%an refs/ouro-claims/7)"
+rm "$work/home"
 git init -q "$work/mine"; git -C "$work/mine" config remote.origin.url git@example.test:me/mine.git
 GIT_DIR="$work/mine/.git" expect 0 "a claim from a Git hook, which names the caller's repository" ouro a claim "$ISSUE"
 same "leaves that repository's origin alone" git@example.test:me/mine.git "$(git -C "$work/mine" config remote.origin.url)"
@@ -455,6 +467,20 @@ expect 0 "a claim by an account that may not use git there" ouro a claim "$ISSUE
 fetched=$(sed -n '$=' "$work/stub/fetches")
 same "is a comment, after one read and one write by git" "claimed a 1 2" "$(standing) $(comments) $fetched"
 rm "$work/bin/git"
+
+# Comments are read a page at a time, which GitHub answers for free when nothing changed.
+new_issue; in_comment "$(claimed b)" 60
+jq '. as [$claim] | [range(99) | $claim + {body: "a note", html_url: "https://example.test/7#issuecomment-\(. + 1000)"}] + [$claim]' "$work/stub/comments" >"$work/new" && mv "$work/new" "$work/stub/comments"
+same "a claim that fills the first page is found" "claimed b" "$(standing)"
+in_comment "$(released b "done")" 30
+same "and so is its release on the second" "free released-by" "$(standing)"
+echo 2 >"$work/stub/broken-page"
+expect 1 "a second page that comes back empty is no answer" ouro "" status "$ISSUE"
+echo 'comments.sort=created&per_page=100&page=2' >"$work/stub/refuse"; rm "$work/stub/broken-page"
+expect 1 "nor is one that's refused" ouro "" status "$ISSUE"
+new_issue; expect 0 "a claim on a quiet issue" ouro a claim "$ISSUE"
+same "asks for no list of comments in a way that is never free" 0 "$(grep -c 'paginate.*/comments' "$work/stub/log")"
+same "and asks GitHub each time, not a copy" "asked within 1s" "$(sort -u "$work/stub/fresh")"
 
 # Lists of comments that are behind.
 new_issue; elsewhere in_comment "$(claimed b)" -1; echo "[]" >"$work/stub/before"; at_list "if [ \$n = 1 ]; then list=before; fi"

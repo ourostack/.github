@@ -956,7 +956,7 @@ test("a run says a fix still waits when it is queued or about to be, and not onc
 test("a fix that isn't queued, isn't green, is on hold or is first stays where it is, and nothing waits for it", async () => {
   const fixes = [
     fix(1, 9, { isInMergeQueue: false, mergeQueueEntry: null }),
-    fix(2, 9, { commits: { nodes: [{ commit: { statusCheckRollup: { state: "FAILURE" } } }] } }),
+    fix(2, 9, { isInMergeQueue: false, mergeQueueEntry: null, commits: { nodes: [{ commit: { statusCheckRollup: { state: "FAILURE" } } }] } }),
     fix(4, 1),
     fix(5, 9, { comments: { totalCount: 100, nodes: [] } }),
     fix(6, 9, { comments: { totalCount: 1, nodes: [{ body: "Waiting on a test, because it is new.", authorAssociation: "OWNER", author: { login: "owner" } }] } }),
@@ -965,6 +965,12 @@ test("a fix that isn't queued, isn't green, is on hold or is first stays where i
   await main(nine, g.deps);
   assert.deepEqual(g.calls, []);
   assert.equal(g.seen.looks, 1);
+});
+
+test("a queued fix goes first with an optional check that failed, because GitHub lands it all the same (ouroboros#5928)", async () => {
+  const g = github({ fixes: [fix(7, 56, { commits: { nodes: [{ commit: { statusCheckRollup: { state: "FAILURE" } } }] } })], builds: [build(1, 60_000)] });
+  await main([], g.deps);
+  assert.deepEqual(g.calls, ["out pr7", "front pr7"]);
 });
 
 test("a fix GitHub won't put first is tried again; if it still won't, it goes to the end once and the run fails", async () => {

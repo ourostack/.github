@@ -114,6 +114,8 @@ function holding(pr, now) {
   const waits = standingWaits(pr).map((w) => (w.length > 160 ? `${w.slice(0, 159)}…` : w));
   if (waits.length) return { kind: "waiting", text: `don't merge yet: ${waits.join("; ").replace(/\|/g, "\\|")}` };
   if (waitingOnAri) return { kind: "ari", text: "waiting on Ari" };
+  // Ouro Current merges its updates only once every check has passed, those nothing requires included (ourostack/ouro-ui#7772).
+  if (pr.author?.login === "ouro-current" && red.length) return { kind: "red", text: `red: ${namesOf(red)}` };
   const advisory = red.length ? ` (advisory red: ${namesOf(red, 1)})` : "";
   // UNSTABLE: the required checks pass but another is red or still running. Wait for a running one.
   if (pr.mergeStateStatus === "UNSTABLE" && pending.length)
@@ -165,7 +167,8 @@ const ORDER = ["green", "red", "conflict", "behind", "waiting", "ari", "review",
 // A PR that could merge itself when green but was published without auto-merge is a finding of
 // its own. Repositories where GitHub offers no auto-merge (private, free plan) are exempt.
 export function autoMergeOff(pr) {
-  return !pr.isDraft && !standingWaits(pr).length && !pr.mergeQueueEntry && !pr.autoMergeRequest && pr.repository?.autoMergeAllowed !== false;
+  return !pr.isDraft && !standingWaits(pr).length && !pr.mergeQueueEntry && !pr.autoMergeRequest && pr.repository?.autoMergeAllowed !== false
+    && pr.author?.login !== "ouro-current"; // Ouro Current merges its own, so auto-merge is off there on purpose.
 }
 
 export function late(prs, now) {
@@ -181,8 +184,8 @@ export function late(prs, now) {
 // merged 01:47Z next day), so the commit date alone reported a merging queue as stalled for 8h 20m.
 const landedAt = (commit) => (commit.associatedPullRequests?.nodes ?? []).map((p) => p.mergedAt).filter(Boolean).sort()[0] ?? commit.committedDate;
 
-// Default branches red now, by tools/red-main's rule: a workflow failed on a push to it and hasn't passed on one since. `red`
-// is what redNow gives for the branch.
+// Default branches red now, by tools/red-main's rule: a workflow failed on a push to it and hasn't passed on it since,
+// whatever started the pass. `red` is what redNow gives for the branch.
 export function redMains(mains, now) {
   return mains
     .filter((main) => main.red?.length)

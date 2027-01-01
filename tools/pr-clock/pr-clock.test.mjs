@@ -50,6 +50,12 @@ test("mergeable now means merge it, even with an advisory red", () => {
   assert.match(blocker(pr({ mergeStateStatus: "CLEAN", autoMergeRequest: { enabledAt: NOW } }), NOW).text, /auto-merge has not fired/);
 });
 
+test("an Ouro Current update with a red check nothing requires is red, and its auto-merge is off on purpose (ouro-ui#7772)", () => {
+  const update = pr({ mergeStateStatus: "UNSTABLE", author: { login: "ouro-current" } }, [run("contract", "COMPLETED", "FAILURE")]);
+  assert.deepEqual(blocker(update, NOW), { kind: "red", text: "red: `contract`" });
+  assert.equal(autoMergeOff(update), false);
+});
+
 test("a green PR its owner is still waiting on isn't one to merge, even after a push (housesitter#1588)", () => {
   const said = (...comments) => pr({ mergeStateStatus: "CLEAN", comments: { nodes: comments.map(([authorAssociation, body]) => ({ authorAssociation, body })) } });
   const held = said(["OWNER", "Waiting on ten runs in a row, because it failed once\n\nmore"], ["OWNER", "Pushed a fix"]);

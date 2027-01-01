@@ -27,11 +27,15 @@ if [ -f "$STUB_DIR/comments" ]; then
   at=$(jq -nr '(env.OURO_PR_NOW | tonumber) | todateiso8601')
   save() { jq "$@" "$STUB_DIR/comments" >"$STUB_DIR/comments-new" && mv "$STUB_DIR/comments-new" "$STUB_DIR/comments"; }
   case "$*" in
-    "api --paginate repos/ourostack/example/issues/7/comments --jq "*)
+    "api repos/ourostack/example/issues/7/comments?"*"&page="*)
+      echo "asked within ${MS_DESK_GH_CACHE_TTL:-60}s" >>"$STUB_DIR/fresh"
+      page=${2##*=}
+      if [ "$page" = "$(cat "$STUB_DIR/broken-page" 2>/dev/null)" ]; then exit; fi
+      if [ "$page" != 1 ]; then jq --argjson page "$page" '.[($page - 1) * 100:$page * 100]' "$STUB_DIR/comments" | gh_jq "${@: -1}"; exit; fi
       list=$STUB_DIR/comments
       # shellcheck disable=SC1091 # a test writes it
       [ ! -f "$STUB_DIR/on-list" ] || . "$STUB_DIR/on-list"
-      gh_jq "${@: -1}" "$list"
+      jq '.[:100]' "$list" | gh_jq "${@: -1}"
       if [ -f "$STUB_DIR/after-read" ]; then mv "$STUB_DIR/after-read" "$STUB_DIR/comments"; fi
       exit ;;
     "api repos/ourostack/example/issues/comments/"*)
@@ -151,10 +155,10 @@ case "$*" in
   "api --method DELETE repos/ourostack/example/issues/"*"/assignees "*)
     [ ! -f "$STUB_DIR/after-unassign" ] || cat "$STUB_DIR/after-unassign" >"$STUB_DIR/events"
     if [ -f "$STUB_DIR/ignore-assignee" ]; then echo "bob,alice"; else echo bob; fi ;;
-  "api --paginate repos/ourostack/example/pulls?"*)
+  "api repos/ourostack/example/pulls?"*"&page="*)
     [ ! -f "$STUB_DIR/fail" ] || exit 1
     # A $STUB_DIR/open-pulls file has them as GitHub does, and the script's own jq reads it.
-    if [ -f "$STUB_DIR/open-pulls" ]; then gh_jq "${@: -1}" "$STUB_DIR/open-pulls"; else cat "$STUB_DIR/pushes"; fi ;;
+    if [ -f "$STUB_DIR/open-pulls" ]; then gh_jq "${@: -1}" "$STUB_DIR/open-pulls"; else jq -Rn '[inputs | split("\t") | select(length > 2) | {html_url: .[0], body: "Relates to #7", head: {ref: .[2], repo: {full_name: .[1]}}}]' "$STUB_DIR/pushes" | gh_jq "${@: -1}"; fi ;;
   "api --paginate repos/ourostack/example/issues/5/comments?per_page=100") cat "$STUB_DIR/rest-comments" 2>/dev/null ||
     jq '[.comments[]? | {node_id: .id, body, html_url: .url, author_association: .authorAssociation, user: {login: .author.login}}]' "$STUB_DIR/pr" 2>/dev/null || echo "[]" ;;
   # 21 is an open pull request in every repository, and 22 a closed one.
@@ -166,7 +170,7 @@ case "$*" in
     [ ! -f "$STUB_DIR/fail" ] || exit 1
     case "$*" in
       *"/comments"*)
-        cat "$STUB_DIR/events"
+        echo last; cat "$STUB_DIR/events"
         # What the comments become once they've been read: another run posted in between.
         if [ -f "$STUB_DIR/after-read" ]; then mv "$STUB_DIR/after-read" "$STUB_DIR/events"; fi ;;
       *assignees*pull_request*)
@@ -335,6 +339,7 @@ case "$*" in
   "pr merge --squash "*)
     if [ -f "$STUB_DIR/stack-pr" ]; then echo "GraphQL: This pull request is part of a stack." >&2; exit 1; fi
     echo "merged by gh"; echo "warning from gh" >&2 ;;
+  "api repos/"*"&per_page=100&page="*) echo last ;; # an empty list, in any other repository
   "pr create --help") cat "$STUB_DIR/create-help" ;;
   "pr create "*)
     left=$(cat "$STUB_DIR/create-fails" 2>/dev/null || echo 0)

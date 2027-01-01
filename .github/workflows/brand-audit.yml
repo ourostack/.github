@@ -262,13 +262,13 @@ jobs:
         run: node --test tools/rearm-merges/*.test.mjs
       # They can't test themselves: a failing test would stop the queue tools or the PR clock for everybody (#1263).
       - name: Test the other scheduled jobs
-        run: node --test tools/queue-fixes-first/*.test.mjs tools/queue-compiles/*.test.mjs tools/queue-flakes/*.test.mjs tools/pr-clock/*.test.mjs tools/infra/*.test.mjs tools/github-browser/*.test.mjs tools/waiting/*.test.mjs tools/weekly-use/*.test.mjs tools/npm-advisories/*.test.mjs tools/cargo-advisories/*.test.mjs tools/escape-rollup/test/*.test.mjs tools/branch-prune/test/*.test.mjs tools/lockfiles/test/*.test.mjs tools/sign-up/test/*.test.mjs
+        run: node --test tools/queue-fixes-first/*.test.mjs tools/queue-compiles/*.test.mjs tools/queue-flakes/*.test.mjs tools/pr-clock/*.test.mjs tools/infra/*.test.mjs tools/github-browser/*.test.mjs tools/waiting/*.test.mjs tools/waiting-label/*.test.mjs tools/weekly-use/*.test.mjs tools/npm-advisories/*.test.mjs tools/cargo-advisories/*.test.mjs tools/escape-rollup/test/*.test.mjs tools/branch-prune/test/*.test.mjs tools/lockfiles/test/*.test.mjs tools/sign-up/test/*.test.mjs tools/dev-box/test/*.test.mjs
       # Required: every repository merges with gh ouro-pr. ouro-pr-test.yml runs only for some pull requests, so it can't be
       # required itself, and #1293 merged with it red. This runs for the same paths, read from there, and for a change to this file.
       - name: Test gh ouro-pr, when what its tests read changes
         run: |
           if [ "$GITHUB_EVENT_NAME" != pull_request ]; then exit 0; fi
-          paths=$(ruby -ryaml -e 'puts YAML.load_file(".github/workflows/ouro-pr-test.yml")[true]["pull_request"]["paths"].map { ":(glob)" + _1 }')
+          paths=$(ruby -ryaml -e 'puts YAML.load_file(".github/workflows/ouro-pr-test.yml", aliases: true)[true]["pull_request"]["paths"].map { ":(glob)" + _1 }')
           [ -n "$paths" ]
           mapfile -t paths <<<"$paths"
           git diff --quiet --no-renames HEAD^1 HEAD -- "${paths[@]}" .github/workflows/brand-audit.yml && exit 0
@@ -279,8 +279,8 @@ jobs:
         run: bash tools/no-ai-trailer/test/run.sh
       - name: Test which repositories pin an older version of a shared tool
         run: node --test tools/pins/*.test.mjs
-      - name: Test the read-only slow-step scanner
-        run: node --test tools/red-main/slow-steps.test.mjs tools/red-main/slow-steps-read.test.mjs tools/red-main/slow-steps-scan.test.mjs tools/red-main/slow-steps-report.test.mjs
+      - name: Test the slow-step scanner and the slow-check finder
+        run: node --test tools/red-main/slow-steps.test.mjs tools/red-main/slow-steps-read.test.mjs tools/red-main/slow-steps-scan.test.mjs tools/red-main/slow-steps-report.test.mjs tools/red-main/slow-checks.test.mjs
       - name: Check every auto-revert caller grants what the shared job asks for
         env:
           GITHUB_TOKEN: ${{ github.token }}

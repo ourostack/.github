@@ -3,6 +3,7 @@
 Deletes a repository's stale remote branches once a day, so the branch list stays the work in progress.
 
 - `prune.mjs`: the rule (`screen`, `recentPushReason`, `decide`) and the CLI that lists the branches and their pull requests, deletes what the rule picks, and prints the counts. Node built-ins only.
+- `brief-retry.mjs`: tries a call again when GitHub answers with a 5xx or the connection drops. `quota-retry.mjs`: waits for the API allowance to come back.
 - `test/`: `run.sh` runs `prune.test.mjs`, which covers each rule, the arguments and the CLI against a fake `gh`.
 - `../../.github/workflows/branch-prune-reusable.yml`: the reusable workflow every repository calls. `branch-prune-test.yml` runs the tests on a pull request that touches this folder or the reusable workflow.
 
@@ -95,6 +96,8 @@ would leave: 5 branches
 A real run prints the same lines as `deleting`, `deleted`, `already gone` or `skipped`, then `after: N branches`, so the before and after counts sit side by side in the summary.
 
 Exit codes: a delete that fails with anything other than a missing branch (a 404, or a 422, which GitHub sends for a reference that no longer exists, so another run deleted it first) exits 1, and so does a run that cannot read the branches or the pull requests, since nothing can then be decided.
+
+A call that meets a 5xx or a dropped connection is tried again after 2, 10 and 30 seconds, with at most 10 minutes of such waiting in one pass. A delete is tried again only after its checks are. If one branch still can't be read, it is kept, the log names it with GitHub's error, and the other branches are handled; the run exits 0 and the next one judges that branch again. A listing that still can't be read, or a delete that still fails, exits 1.
 
 When GitHub reports that its API allowance is exhausted, the CLI reports the incomplete pass and retries from a fresh listing just after the allowance resets, or after 10 minutes when it cannot read the reset time. It keeps trying across at least three hourly resets, and exits 1 if every one is used up before it finishes. Other failures are not suppressed, even if a later retry succeeds.
 

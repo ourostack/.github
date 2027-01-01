@@ -6,9 +6,9 @@
 // The rule: agents/prs-merge-within-30-minutes.md ("Merge with an explicit message").
 // It also merges green Dependabot PRs labelled merge-when-green, a label their repository's dependabot.yml sets, and green Ouro
 // Current updates whose auto-merge couldn't be turned on.
-// A PR it took out of a merge queue gets its auto-merge back, since leaving the queue turns that off, or is told to queue
+// A PR it took out of a merge queue, or GitHub dropped over a conflict, gets its auto-merge back, since leaving the queue turns that off, or is told to queue
 // itself again (ourostack/ouro-ui#7606).
-// One it took out over a conflict that nobody takes up is offered to a Dev Box, with the `dev-box` label (#1155).
+// One that is out with a conflict, or can't get in over one, and that nobody has is offered to a Dev Box, with the `dev-box` label (#1155).
 // A queued PR that conflicts with one ahead of it is told which one, and offered while it's still queued (#1156).
 // Where branches must be up to date and there is no queue, it updates only the PR that lands next (ourostack/ouro-md#433).
 //
@@ -175,10 +175,7 @@ export function readyWithoutAutoMerge(pr) {
 }
 
 // The queue took this head out twice: its checks stay green, so without this it would be queued again for ever.
-const queueGaveUp = (pr) => {
-  const pushed = pr.commits?.nodes?.[0]?.commit?.committedDate;
-  return (pr.timelineItems?.nodes ?? []).filter((removed) => removed.createdAt > pushed).length > 1;
-};
+const queueGaveUp = (pr) => (pr.timelineItems?.nodes ?? []).filter((removed) => Date.parse(removed.createdAt) > pushedAt(pr)).length > 1;
 
 // A Dependabot PR whose repository opted in: its dependabot.yml puts this label on every PR it opens.
 // A fix someone with write access pushes to that branch merges on the same terms.
@@ -187,21 +184,41 @@ export function wantsMergeWhenGreen(pr) {
   return isDependabot(pr) && Boolean(pr.labels?.nodes?.some((l) => l.name === MERGE_LABEL));
 }
 
-// An Ouro Current update merges by auto-merge. GitHub won't turn that on where the repository doesn't allow it, nor once every
-// check has passed, and such an update then waits for somebody for ever (ourostack/theonlywaytocook#71). Ouro Current writes
-// this sentence only on one it wants merged. Auto-merge that was on and got turned off stays off.
-export function isPassedUpdate(pr) {
-  return pr.author?.login === "ouro-current" && Boolean(pr.body?.includes("this pull request merges itself when they pass"))
-    && pr.lastMove?.nodes?.[0]?.__typename !== "AutoMergeDisabledEvent";
+// An Ouro Current update is merged by Ouro Current itself once every check on it has passed, those nothing requires included
+// (ourostack/ouro-ui#7772). Its description starts a sentence with these words, whose end has been reworded before, only while
+// it's to merge by itself.
+export const isUpdate = (pr) => pr.author?.login === "ouro-current" && Boolean(pr.body?.includes("Your checks decide:"));
+
+// Ouro Current can't merge one where the repository doesn't allow auto-merge and the branch requires nothing, and it would
+// wait for somebody for ever (ourostack/theonlywaytocook#71, ourostack/drift#42). Auto-merge that was on and got turned off stays off.
+const isPassedUpdate = (pr, now) => isUpdate(pr) && pr.lastMove?.nodes?.[0]?.__typename !== "AutoMergeDisabledEvent" && passedEverything(pr, now);
+
+// Whether every check has passed, required or not. A workflow lists a job only once the jobs it needs have ended, so its checks
+// can all look green halfway: GitHub Actions (app 15368) has to have finished as well, and had a minute to start.
+const ACTIONS = `query($id:ID!){node(id:$id){... on PullRequest{commits(last:1){nodes{commit{oid checkSuites(first:100,filterBy:{appId:15368}){nodes{status}}}}}}}}`;
+function passedEverything(pr, now) {
+  const head = headCommit(pr);
+  if (head?.statusCheckRollup?.state !== "SUCCESS" || now - pushedAt(pr) < 60 * 1000) return false;
+  const commit = gql(ACTIONS, { id: pr.id }).node?.commits?.nodes?.[0]?.commit;
+  return commit?.oid === head.oid && commit.checkSuites.nodes.every(({ status }) => status === "COMPLETED");
 }
 
-// Taking a PR out of the queue leaves its auto-merge off, so the keeper turns it back on for each PR it took out, unless
-// that was for failing its own tests (ourostack/ouro-ui#7606). GitHub queues it once its checks pass, however often it has
+// GitHub's own queue drops a PR whose merge with those ahead fails. That one may be clean on its base, as ourostack/ouroboros#5887 was, so
+// the keeper puts it back like its own. After failed checks it does so only once somebody has pushed, because the change itself may be what fails.
+const QUEUE_CONFLICT = ["merge_conflict", "invalid_merge_commit"];
+const QUEUE_DROP = [...QUEUE_CONFLICT, "failed_checks", "checks_timed_out"];
+const droppedBy = (pr, ...reasons) => {
+  const last = pr.lastMove?.nodes?.[0];
+  return last?.__typename === "RemovedFromMergeQueueEvent" && (last.actor?.login === KEEPER || (last.actor?.login === "github-merge-queue" && reasons.includes(last.reason)));
+};
+
+// Taking a PR out of the queue leaves its auto-merge off, so the keeper turns it back on for each PR it took out or GitHub dropped over a
+// conflict, unless that was for failing its own tests (ourostack/ouro-ui#7606). GitHub queues it once its checks pass, however often it has
 // left. Anything somebody did to its auto-merge or its place in the queue since then stands.
-function leftToKeeper(pr, now) {
+function leftToKeeper(pr, now, reasons = pushedAt(pr) > Date.parse(pr.lastMove?.nodes?.[0]?.createdAt) ? QUEUE_DROP : QUEUE_CONFLICT) {
   const last = pr.lastMove?.nodes?.[0];
   if (pr.isDraft || pr.autoMergeRequest || pr.isInMergeQueue || standingWaits(pr).length) return false;
-  if (last?.__typename !== "RemovedFromMergeQueueEvent" || last.actor?.login !== KEEPER) return false;
+  if (!droppedBy(pr, ...reasons)) return false;
   // tools/queue-fixes-first takes a fix out as the same app, just after writing a note for its commit, and puts it back in
   // front. If that fails, it tries again at its next look, so this leaves the PR alone for an hour.
   const out = Date.parse(last.createdAt);
@@ -214,9 +231,15 @@ function leftToKeeper(pr, now) {
 }
 const keeperSaid = (pr, marker) => (pr.comments?.nodes ?? []).filter((c) => c.author?.login === KEEPER && c.body?.includes(marker));
 
+// A commit can be older than its push, so its first checks and a force push count as well.
+const pushedAt = (pr) => Math.max(...[headCommit(pr)?.committedDate, headCommit(pr)?.checkSuites?.nodes?.[0]?.createdAt, pr.forcePushed?.nodes?.[0]?.createdAt].filter(Boolean).map((at) => Date.parse(at)));
+
 export function owedAutoMerge(pr, now = Date.now()) {
   const method = pr.mergeQueue?.configuration?.mergeMethod;
-  return pr.mergeable === "MERGEABLE" && Boolean(method) && leftToKeeper(pr, now) && !queueGaveUp(pr) && !whyNotKeeper(pr, method);
+  return pr.mergeable === "MERGEABLE" && Boolean(method) && leftToKeeper(pr, now) && !queueGaveUp(pr) && !whyNotKeeper(pr, method)
+    // Auto-merge waits only for required checks, so an update gets it back once the others have passed too. Not by isUpdate:
+    // Ouro Current takes the keeper's removal for somebody's choice, and rewrites the description to say so (ourostack/ouroboros#5506).
+    && (pr.author?.login !== "ouro-current" || passedEverything(pr, now));
 }
 
 // Why the keeper can't put a PR back itself, or null. Throws when GitHub is briefly unable to say.
@@ -308,7 +331,7 @@ const QUERY = `query($q:String!,$first:Int!,$after:String){search(query:$q,type:
     autoMergeRequest{mergeMethod commitHeadline commitBody}
     timelineItems(last:2,itemTypes:[REMOVED_FROM_MERGE_QUEUE_EVENT]){nodes{... on RemovedFromMergeQueueEvent{createdAt}}}
     joined:timelineItems(last:1,itemTypes:[ADDED_TO_MERGE_QUEUE_EVENT]){nodes{... on AddedToMergeQueueEvent{createdAt}}}
-    lastMove:timelineItems(last:1,itemTypes:[REMOVED_FROM_MERGE_QUEUE_EVENT,ADDED_TO_MERGE_QUEUE_EVENT,AUTO_MERGE_ENABLED_EVENT,AUTO_MERGE_DISABLED_EVENT]){nodes{__typename ... on RemovedFromMergeQueueEvent{createdAt actor{login}} ... on AddedToMergeQueueEvent{createdAt} ... on AutoMergeEnabledEvent{createdAt} ... on AutoMergeDisabledEvent{createdAt reasonCode}}}
+    lastMove:timelineItems(last:1,itemTypes:[REMOVED_FROM_MERGE_QUEUE_EVENT,ADDED_TO_MERGE_QUEUE_EVENT,AUTO_MERGE_ENABLED_EVENT,AUTO_MERGE_DISABLED_EVENT]){nodes{__typename ... on RemovedFromMergeQueueEvent{createdAt reason actor{login}} ... on AddedToMergeQueueEvent{createdAt} ... on AutoMergeEnabledEvent{createdAt} ... on AutoMergeDisabledEvent{createdAt reasonCode}}}
     lastArmed:timelineItems(last:20,itemTypes:[AUTO_MERGE_ENABLED_EVENT]){nodes{... on AutoMergeEnabledEvent{createdAt actor{login}}}}
     forcePushed:timelineItems(last:1,itemTypes:[HEAD_REF_FORCE_PUSHED_EVENT]){nodes{... on HeadRefForcePushedEvent{createdAt}}}
     unlabelled:timelineItems(last:20,itemTypes:[UNLABELED_EVENT]){nodes{... on UnlabeledEvent{createdAt actor{login} label{name}}}}
@@ -912,12 +935,12 @@ export function processPrs(open, args, opts = {}) {
       } else if (owedAutoMerge(pr, opts.now)) {
         acted++;
         const { headline, body } = messageFor(pr);
-        if (opts.dryRun) log(`would turn auto-merge back on for ${label(pr)}, which this took out of the queue`);
+        if (opts.dryRun) log(`would turn auto-merge back on for ${label(pr)}, which the queue dropped`);
         else {
           gql(ENABLE, { id: pr.id, m: "SQUASH", h: headline, b: body });
-          log(`turned auto-merge back on for ${label(pr)}, which this took out of the queue`);
+          log(`turned auto-merge back on for ${label(pr)}, which the queue dropped`);
         }
-      } else if ((args.has("--merge-ready") || wantsMergeWhenGreen(pr) || isPassedUpdate(pr)) && readyWithoutAutoMerge(pr)) {
+      } else if (readyWithoutAutoMerge(pr) && (args.has("--merge-ready") || wantsMergeWhenGreen(pr) || isPassedUpdate(pr, now))) {
         acted++;
         mergeNow(pr, opts);
       }
@@ -960,13 +983,13 @@ const MARKER = "<!-- ourostack:rearm-merges:dequeued -->";
 const QUEUES_QUERY = `query($org:String!,$after:String){organization(login:$org){repositories(first:50,after:$after,isArchived:false){
   pageInfo{hasNextPage endCursor}
   nodes{nameWithOwner defaultBranchRef{name target{oid}} mergeQueue{configuration{mergeMethod} entries(first:50){pageInfo{hasNextPage endCursor} nodes{id state jump enqueuedAt headCommit{oid}
-    pullRequest{id number title url mergeable mergeStateStatus labels(first:20){nodes{name}} headRefName headRefOid isCrossRepository comments{totalCount} files(first:100){totalCount nodes{path changeType}}
+    pullRequest{id number title url author{login} mergeable mergeStateStatus labels(first:20){nodes{name}} headRefName headRefOid isCrossRepository comments{totalCount} files(first:100){totalCount nodes{path changeType}}
       autoMergeRequest{mergeMethod commitHeadline commitBody}
       commits(last:1){nodes{commit{statusCheckRollup{state}}}}}}}}}}}}`;
 
 const MORE_ENTRIES = `query($owner:String!,$name:String!,$after:String!){repository(owner:$owner,name:$name){
   mergeQueue{entries(first:50,after:$after){pageInfo{hasNextPage endCursor} nodes{id state jump enqueuedAt headCommit{oid}
-    pullRequest{id number title url mergeable mergeStateStatus labels(first:20){nodes{name}} headRefName headRefOid isCrossRepository comments{totalCount} files(first:100){totalCount nodes{path changeType}}
+    pullRequest{id number title url author{login} mergeable mergeStateStatus labels(first:20){nodes{name}} headRefName headRefOid isCrossRepository comments{totalCount} files(first:100){totalCount nodes{path changeType}}
       autoMergeRequest{mergeMethod commitHeadline commitBody}
       commits(last:1){nodes{commit{statusCheckRollup{state}}}}}}}}}}`;
 
@@ -974,7 +997,7 @@ const MORE_ENTRIES = `query($owner:String!,$name:String!,$after:String!){reposit
 // A head can carry more contexts than one page holds (a run cancelled by concurrency stays beside its replacement),
 // so read every page.
 const REQUIRED_QUERY = `query($id:ID!,$n:Int!,$after:String){node(id:$id){... on PullRequest{commits(last:1){nodes{commit{statusCheckRollup{state
-  contexts(first:100,after:$after){pageInfo{hasNextPage endCursor} nodes{__typename ... on CheckRun{name conclusion startedAt completedAt checkSuite{createdAt} isRequired(pullRequestNumber:$n)}
+  contexts(first:100,after:$after){pageInfo{hasNextPage endCursor} nodes{__typename ... on CheckRun{name conclusion startedAt completedAt detailsUrl checkSuite{createdAt} isRequired(pullRequestNumber:$n)}
     ... on StatusContext{context state createdAt isRequired(pullRequestNumber:$n)}}}}}}}}}}`;
 
 export function withRequiredContexts(pr) {
@@ -1027,13 +1050,13 @@ export function failedChecks(pr) {
   return failedRuns(pr).map(({ name }) => name);
 }
 
-// The same checks, each with when it ended and when GitHub started its run. Running a job again tests the same merge again, so
+// The same checks, each with its page, when it ended and when GitHub started its run. Running a job again tests the same merge again, so
 // the second is when that main was the current one.
 const required = (pr) => newestRequired(headCommit(pr)?.statusCheckRollup?.contexts?.nodes ?? []);
 const testedAt = (c) => Date.parse(c.checkSuite?.createdAt ?? c.startedAt ?? c.createdAt);
 export function failedRuns(pr) {
   return required(pr).filter(([, { c }]) => FAILED.has(c.conclusion ?? c.state))
-    .map(([name, { c }]) => ({ name, testedAt: testedAt(c), endedAt: Date.parse(c.completedAt ?? c.startedAt ?? c.createdAt) }));
+    .map(([name, { c }]) => ({ name, testedAt: testedAt(c), endedAt: Date.parse(c.completedAt ?? c.startedAt ?? c.createdAt), url: c.detailsUrl }));
 }
 export const unfinishedRuns = (pr) => required(pr).filter(([, { c }]) => isUnfinished(c))
   .map(([name, { c }]) => ({ name, startedAt: Date.parse(c.startedAt ?? c.checkSuite?.createdAt ?? c.createdAt) }));
@@ -1192,6 +1215,11 @@ export function processQueue(entries, { dryRun = false, now = Date.now(), log = 
           // A stale base is not a conflict: bring it up to date, make sure PR checks started on the new head
           // (a push right after dequeue can otherwise start 0 workflows, ourostack/ouro-ui#5599), and arm it again.
           if (updateBranch(pr, log, name)) ensureQueueChecks(pr, log, name, { checkAttempts, checkWaitMs, sleep });
+          // Its checks started again, and auto-merge waits only for required ones. owedAutoMerge turns it on once all have passed.
+          if (pr.author?.login === "ouro-current") {
+            log(`updated ${name} from ${entry.base}; it goes back once every check has passed`);
+            continue;
+          }
           const { headline, body } = messageFor({ ...pr, body: "" });
           gql(ENABLE, { id: pr.id, m: pr.autoMergeRequest?.mergeMethod ?? "SQUASH", h: headline, b: body });
           log(`updated ${name} from ${entry.base} and re-armed auto-merge`);
@@ -1298,17 +1326,11 @@ export function sayClashes(prs, clashes, { dryRun = false, log = console.log, du
 export const QUIET_MS = 60 * 60 * 1000;
 // A sign of somebody counts for as long as a claim does (agents/claim-before-building.md).
 const SIGN_MS = 2 * 60 * 60 * 1000;
-// How many wait for a box at once, so that a backlog can't take every box. Those the queue dropped and those still queued behind one they
-// conflict with have as many each: 18 dropped ones waited on 30 December 2026, and either kind could keep the other out for hours.
-// An urgent one waits only for other urgent ones, since a person is waiting for it.
-// One that no box has claimed after two hours stays offered but no longer counts, so it can't keep the next ones out.
-const OFFERS_OUT = 5;
-// After the urgent ones, two of those places are for the drops that have waited longest, once they have waited this long. The queue drops
-// PRs faster than boxes claim them (about 2.6 claims an hour on 30 December 2026), so with the newest always first, an old one never got its turn: at 02:35Z on the
-// 31st, ten that nobody had were 11 to 55 hours out of the queue and had not been offered since.
-const LONG_WAITS_OUT = 2;
-const LONG_WAIT_MS = 6 * 60 * 60 * 1000;
-const OFFER_COUNTS_MS = 2 * 60 * 60 * 1000;
+// How many are offered in one run: urgent ones first, then the longest wait, and one somebody has doesn't count. Only GitHub's limit on an app that posts too much at once sets
+// it, and each offer is a label and a comment. How many offers wait for a box isn't limited: boxes take turns between pull requests and
+// issues, so a backlog can't take every box, and the offer that has waited longest goes first (ms-desk's pickup does both). With five places
+// and the newest first, ones in the middle waited for ever: ourostack/ouroboros#5776 had 16 older and 10 newer on 1 January 2027.
+const OFFER_AT_ONCE = 10;
 const BOX_LABEL = "dev-box";
 const OFFERED_MARKER = "<!-- ourostack:rearm-merges:offered -->";
 export const HOLD_LABEL = /^(hold|on-hold|waiting|blocked|probe)\b/i;
@@ -1342,18 +1364,22 @@ const settlesItself = (pr) => isDependabot(pr) || pr.author?.login === "ouro-cur
 // auto-merge back on and left, and then main moved again (ourostack/ouroboros#5776).
 const isShutOut = (pr) => !settlesItself(pr) && !pr.isDraft && !pr.isInMergeQueue && Boolean(pr.autoMergeRequest && pr.mergeQueue) && !standingWaits(pr).length;
 
-// When its writer last did something to it: a push, or turning auto-merge on, if it wasn't the keeper that turned it on. A commit can be older than its
-// push, so its first checks and a force push count as well.
+// When its writer last did something to it: a push, or turning auto-merge on, if it wasn't the keeper that turned it on.
 function touchedAt(pr) {
   const armed = (pr.lastArmed?.nodes ?? []).findLast((e) => e?.actor?.login !== KEEPER);
-  const times = [headCommit(pr)?.committedDate, headCommit(pr)?.checkSuites?.nodes?.[0]?.createdAt, pr.forcePushed?.nodes?.[0]?.createdAt, armed?.createdAt];
-  return Math.max(...times.filter(Boolean).map((at) => Date.parse(at)));
+  return Math.max(pushedAt(pr), Date.parse(armed?.createdAt) || 0);
 }
 
-// Out of the queue with a conflict: the keeper dropped it, or it can't get in. Nobody has touched it for an hour, or said anything on it
+// When the queue dropped it, unless it has been back since.
+function droppedAt(pr) {
+  const out = Date.parse(pr.timelineItems?.nodes?.at(-1)?.createdAt);
+  return out > (Date.parse(pr.joined?.nodes?.[0]?.createdAt) || 0) ? out : NaN;
+}
+
+// Out of the queue with a conflict: the keeper dropped it, GitHub did for one of QUEUE_DROP, or it can't get in. Nobody has touched it for an hour, or said anything on it
 // that stops an offer. takenHere looks for a claim, because one may be kept as a commit, which takes a read of its own.
 function lies(pr, now) {
-  if (pr.mergeable !== "CONFLICTING" || !(leftToKeeper(pr, now) || isShutOut(pr))) return false;
+  if (pr.mergeable !== "CONFLICTING" || !(leftToKeeper(pr, now, QUEUE_DROP) || isShutOut(pr))) return false;
   const touched = touchedAt(pr), moved = Date.parse(pr.lastMove?.nodes?.[0]?.createdAt) || 0;
   if (now - (settlesItself(pr) ? Math.max(touched, moved) : touched) < QUIET_MS) return false;
   // What makes it news since the last offer: a push, a drop, auto-merge turned on, or the keeper ending that offer because the conflict was gone.
@@ -1438,11 +1464,15 @@ function takenHere(pr, now) {
   return isPutOff(kept, now) || isTalkedOf(kept, signsFrom(pr, now), now) ? "somebody was on it since" : null;
 }
 
-// "Replaces #8", "Supersedes PR https://...": the reference has to follow, or "replaces the lock that #8 adds" counts too.
-function saysItReplaces({ title, body }, repo, number) {
-  const words = "(?:the|an?|both|and|of|for|old|older|earlier|previous|closed|conflicting|draft|pull|requests?|prs?|#\\d+,?)";
-  const ref = `(?:https://github\\.com/${repo.replace(/[.]/g, "\\.")}/pull/|(?:${repo.replace(/[.]/g, "\\.")})?#)${number}\\b`;
-  return new RegExp(`(?<!\\b(?:not|never|n['’]t)\\s+(?:an?\\s+)?)\\b(?:replac|supersed)(?:es?|ing|ements?)\\b:?(?:\\s+${words}){0,6}\\s+\\[?${ref}`, "i").test(`${title}\n${body}`);
+// "Replaces #8", "which replaced #8": the reference has to follow, or "replaces the lock that #8 adds" and "replaced by #8" count too, as would "Superseded: #8".
+// "A replacement for #8" replaces it, while "the replacement #8" is the one that replaces something else (ourostack/ouroboros#3990).
+export function saysItReplaces({ title, body }, repo, number) {
+  const words = "(?:the|an?|both|and|of|for|old|older|earlier|previous|closed|conflicting|conflicted|unmerged|draft|pull|requests?|prs?|#\\d+,?)";
+  const ref = `(?:https://github\\.com/${repo.replace(/[.]/g, "\\.")}/pull/|(?:${repo.replace(/[.]/g, "\\.")})?#)${number}\\b(?!['’]s\\b)`;
+  const verb = `(?:replac|supersed)(?:(?:es?|ing)\\b:?|ed\\b)(?:\\s+${words}){0,6}`;
+  const noun = `(?:replac|supersed)ements?\\b(?:\\s+${words}){0,3}\\s+(?:for|of)\\b:?(?:\\s+${words}){0,6}`;
+  // A blank line ends it: "Superseded", then a paragraph that starts with "#8", says nothing about #8.
+  return new RegExp(`(?<!(?:\\b(?:not|never)|n['’]t)\\s+(?:an?\\s+|yet\\s+)?)\\b(?:${verb}|${noun})\\s+\\[?${ref}`, "i").test(`${title}\n\n${body}`.replace(/\r?\n\s*\n/g, " ¶ "));
 }
 
 // Whether its issue has a live claim, or another PR replaces it: neither shows on the PR.
@@ -1461,7 +1491,7 @@ function takenElsewhere(pr, now) {
   }
   const by = (gql(MENTIONS, { id: pr.id }).node?.timelineItems?.nodes ?? []).map((n) => n?.source)
     .find((s) => s?.number && s.state !== "CLOSED" && s.repository?.nameWithOwner === repo && saysItReplaces(s, repo, pr.number));
-  return by ? `#${by.number} replaces it` : null;
+  return by ? `#${by.number} says it was replaced` : null;
 }
 
 // A worker who takes this nearly always inherits the branch, and no rule of ours lets it rewrite one it didn't push last: the first two boxes
@@ -1476,7 +1506,7 @@ function replaceIt(pr, base) {
 function mergeIt(pr, base, method) {
   const why = whyNotKeeper(pr, method);
   const settled = clashNotes(pr).length ? "If a comment here names a branch as already settled, its last commit shows how. " : "";
-  return `**How to settle it:** merge ${base} into this branch and push normally, never with force. ${settled}${pr.autoMergeRequest ? "Auto-merge is on already, so it's queued once its checks pass." : why ? `After that, ${queueIt(pr, why)}.` : "The merge keeper turns auto-merge back on once the conflict is gone, unless the pull request is on hold."}`;
+  return `**How to settle it:** merge ${base} into this branch and push normally, never with force. ${settled}${pr.autoMergeRequest ? "Auto-merge is on already, so it's queued once its checks pass." : why ? `After that, ${queueIt(pr, why)}.` : "The merge keeper turns auto-merge back on once you've pushed and the conflict is gone, unless the pull request is on hold."}`;
 }
 
 function offerText(pr, numbers) {
@@ -1485,7 +1515,7 @@ function offerText(pr, numbers) {
   if (pr.isInMergeQueue) return clashOffer(pr, numbers);
   return [
     pr.autoMergeRequest ? `**This conflicts with ${base}, so it can't get into the merge queue, even with auto-merge on. Nobody seems to be on it, so it's offered to a Dev Box.**`
-      : "**The merge queue dropped this over a conflict, and nobody seems to be on it, so it's offered to a Dev Box.**",
+      : `**This is out of the merge queue and conflicts with ${base}, and nobody seems to be on it, so it's offered to a Dev Box.**`,
     `**If you're on it,** run \`gh ouro-pr claim https://github.com/${pr.repository.nameWithOwner}/issues/${pr.number}\`, and no box takes it.`,
     `**If you're the one who takes it:** check first that it's still needed: no newer pull request does the same, and ${base} doesn't already. Keep what this change does and what ${base} changed since.`,
     method === "REBASE" ? replaceIt(pr, base) : mergeIt(pr, base, method),
@@ -1506,6 +1536,7 @@ export function offerDropped(prs, { now = Date.now(), dryRun = false, log = cons
   const offered = [];
   let failed = 0;
   let spent = false;
+  let stumbled = false;
   const ids = new Map();
   const labelId = (repo) => {
     if (!ids.has(repo)) {
@@ -1514,7 +1545,7 @@ export function offerDropped(prs, { now = Date.now(), dryRun = false, log = cons
     }
     return ids.get(repo);
   };
-  const tryOn = (pr, act) => {
+  const tryOn = (pr, act, { reads = false } = {}) => {
     if (spent) return;
     try {
       return act();
@@ -1524,9 +1555,11 @@ export function offerDropped(prs, { now = Date.now(), dryRun = false, log = cons
         log(`::warning::GitHub's API rate limit is exhausted; no more is offered this tick, the next one tries again.`);
         spent = true;
       } else if (TRANSIENT.test(msg)) {
-        // Each try has already waited out its retries, and the job has 8 minutes.
+        // Each try has already waited out its retries, and the job has 8 minutes. One that can't be read mustn't keep those behind it out
+        // every time, so only a second failed read ends the pass. A failed write does at once, because GitHub may be refusing our posts.
         log(`::warning title=infra::offering ${label(pr)}: ${msg}; the next tick tries again`);
-        spent = true;
+        if (!reads || stumbled) spent = true;
+        stumbled = true;
       } else {
         log(`failed on offering ${label(pr)}: ${msg}`);
         failed++;
@@ -1539,44 +1572,37 @@ export function offerDropped(prs, { now = Date.now(), dryRun = false, log = cons
     return last?.actor?.login === KEEPER ? Date.parse(last.createdAt) : NaN;
   };
   const offers = prs.filter((pr) => labelled(pr, [BOX_LABEL]) && offeredAt(pr));
-  const claimed = new Map();
-  // Whether somebody claimed it since it was offered, or undefined when its claims can't be read: then the offer stays, and counts as waiting.
+  // Whether somebody claimed it since it was offered, or undefined when its claims can't be read: then the offer stays.
   const isClaimed = (pr) => {
     const since = (said) => said.some((c) => Date.parse(c.createdAt) > offeredAt(pr) && /<!-- ouro-claim: /.test(c.body));
-    if (!claimed.has(pr)) claimed.set(pr, since(comments(pr)) || tryOn(pr, () => since(commitClaims(pr.repository.nameWithOwner, pr.number))));
-    return claimed.get(pr);
+    return since(comments(pr)) || tryOn(pr, () => since(commitClaims(pr.repository.nameWithOwner, pr.number)));
   };
   // The offer has done its work once the PR is queued again, or somebody settled the conflict before any box claimed it. A worker who
   // claimed it may stop before the checks pass, and then the next one needs the label.
   // While a queued PR waits behind one it conflicts with, the offer stands until GitHub builds it after all, or it conflicts with nothing ahead any more.
   const isOver = (pr) => pr.isInMergeQueue ? building.has(pr.id) || clear.has(pr.id) || !clashNotes(pr).length : (pr.mergeable === "MERGEABLE" && isClaimed(pr) === false);
-  for (const pr of offers.filter(isOver)) {
+  const over = offers.filter(isOver);
+  for (const pr of over) {
     tryOn(pr, () => {
       if (!dryRun) gql(UNLABEL, { id: pr.id, l: labelId(pr.repository.nameWithOwner) });
       log(`${dryRun ? "would end" : "ended"} the offer of ${label(pr)}: its conflict is settled`);
     });
   }
-  const unclaimed = offers.filter((pr) => !isOver(pr) && !isClaimed(pr));
-  const waiting = unclaimed.filter((pr) => now - offeredAt(pr) < OFFER_COUNTS_MS);
-  if (unclaimed.length > waiting.length) log(`${unclaimed.length - waiting.length} offer(s) no box has claimed in two hours: ${unclaimed.filter((pr) => now - offeredAt(pr) >= OFFER_COUNTS_MS).map(label).join(", ")}`);
-  // The newest drop first: least has changed under it, and it's the likeliest still to be wanted.
   // A conflict with one ahead dates from when the PR was told of it.
   const toldAt = (pr) => told.has(pr.id) ? now : clashes.has(pr.id) ? Date.parse(clashNotes(pr).at(-1)?.createdAt) : NaN;
-  const since = (pr) => pr.isInMergeQueue ? toldAt(pr) : Date.parse(pr.lastMove?.nodes?.[0]?.createdAt);
-  const lying = prs.filter((pr) => repos.includes(pr.repository?.nameWithOwner) && (lies(pr, now) || clashesNow(pr, toldAt(pr), due, now))).sort((a, b) => isUrgent(b) - isUrgent(a) || since(b) - since(a));
-  // The longest waits go before the newest, until as many as have a place kept wait for a box. When one is taken elsewhere, the next is tried.
-  const waitedLong = (pr, at = now) => !pr.isInMergeQueue && !isUrgent(pr) && at - since(pr) >= LONG_WAIT_MS;
-  const kept = LONG_WAITS_OUT - waiting.filter((pr) => waitedLong(pr, offeredAt(pr))).length;
-  const longest = lying.filter((pr) => waitedLong(pr)).reverse();
-  const tried = new Set();
-  for (const [pr, forLongest] of [...lying.filter(isUrgent).map((pr) => [pr]), ...longest.map((pr) => [pr, true]), ...lying.map((pr) => [pr])]) {
+  // One whose auto-merge was turned on after the queue dropped it has waited since the drop.
+  const since = (pr) => pr.isInMergeQueue ? toldAt(pr) : droppedAt(pr) || Date.parse(pr.lastMove?.nodes?.[0]?.createdAt);
+  const lying = prs.filter((pr) => repos.includes(pr.repository?.nameWithOwner) && (lies(pr, now) || clashesNow(pr, toldAt(pr), due, now))).sort((a, b) => isUrgent(b) - isUrgent(a) || since(a) - since(b));
+  for (const pr of lying) {
     if (spent) break;
-    if (tried.has(pr) || (forLongest && offered.filter((other) => longest.includes(other)).length >= kept)) continue;
-    tried.add(pr);
-    if ([...waiting, ...offered].filter((other) => other.isInMergeQueue === pr.isInMergeQueue && (!isUrgent(pr) || isUrgent(other))).length >= OFFERS_OUT) continue;
+    if (offered.length >= OFFER_AT_ONCE) {
+      log(`${OFFER_AT_ONCE} PRs were offered; the next run goes on from there`);
+      break;
+    }
+    const why = tryOn(pr, () => takenHere(pr, now) ?? takenElsewhere(pr, now) ?? "", { reads: true });
+    if (why) log(`didn't offer ${label(pr)}: ${why}`);
+    if (why !== "") continue;
     tryOn(pr, () => {
-      const why = takenHere(pr, now) ?? takenElsewhere(pr, now);
-      if (why) return log(`didn't offer ${label(pr)}: ${why}`);
       const id = labelId(pr.repository.nameWithOwner);
       if (!id) return log(`can't offer ${label(pr)}: its repository has no ${BOX_LABEL} label`);
       // The label first: a comment without it would say the PR is offered when it isn't, and stop the next try.
@@ -1593,7 +1619,7 @@ export function offerDropped(prs, { now = Date.now(), dryRun = false, log = cons
       log(`${dryRun ? "would offer" : "offered"} ${label(pr)} to a Dev Box: ${pr.isInMergeQueue ? "queued behind one it conflicts with" : pr.autoMergeRequest ? "auto-merge is on, but it conflicts" : `out of the queue since ${new Date(since(pr)).toISOString()}`}, and nobody is on it`);
     });
   }
-  if (lying.length) log(`${lying.length} PR(s) wait for somebody to settle a conflict; ${waiting.length + offered.length} wait for a box.`);
+  if (lying.length) log(`${lying.length} PR(s) conflict and had no offer; ${offered.length} got one now, beside ${offers.length - over.length} offered before.`);
   return { offered: offered.length, failed };
 }
 

@@ -57,7 +57,7 @@ export async function runsInRange(repo, from, to, get) {
 // workflow/day, in an order that doesn't shift as the day grows, so the next scan picks mostly the runs it already has.
 const spread = (id) => Math.imul(id | 0, 0x9e3779b1) >>> 0;
 const tooShort = (run) => Date.parse(run.updated_at) - Date.parse(run.run_started_at) < SHORT;
-const SCRATCH = /^(probe|diag|jank-hunt)\//;
+export const SCRATCH = /^(probe|diag|jank-hunt)\//;
 export function sampleRuns(runs, limit = 50) {
   const selected = [];
   const buckets = new Map();
