@@ -432,12 +432,12 @@ const SMALLEST_PAGE = 12;
 // TRANSIENT without its rate limits: smaller pages mean more requests, which is wrong for those.
 const TOO_HEAVY = /Something went wrong while executing your query|\bHTTP 50[0234]\b|unexpected end of JSON input/i;
 
-export function openPrs() {
+export function openPrs(where = `org:${ORG}`) {
   const out = [];
   let after = "";
   let first = PAGE;
   for (;;) {
-    const vars = { q: `org:${ORG} is:pr is:open draft:false`, first, ...(after ? { after } : {}) };
+    const vars = { q: `${where} is:pr is:open draft:false`, first, ...(after ? { after } : {}) };
     let d;
     try {
       d = gql(QUERY, vars, first > SMALLEST_PAGE ? { delays: RETRY_DELAYS_MS.slice(0, 1) } : {}).search;
@@ -1344,7 +1344,7 @@ const BOX_LABEL = "dev-box";
 const OFFERED_MARKER = "<!-- ourostack:rearm-merges:offered -->";
 export const HOLD_LABEL = /^(hold|on-hold|waiting|blocked|probe)\b/i;
 // Notes that scripts leave on a PR. They say what is wrong, not that anybody is on it.
-const SCRIPT_NOTE = /<!-- (pr-route |ouro-drain-status)/;
+const SCRIPT_NOTE = /<!-- (pr-route |ouro-drain-status|ouro-settle:)/;
 const boxRepos = () => JSON.parse(readFileSync(new URL("../dev-box/repositories.json", import.meta.url), "utf8")).repositories.map((name) => `${ORG}/${name}`);
 
 const BOX_LABEL_ID = `query($owner:String!,$name:String!){repository(owner:$owner,name:$name){label(name:"${BOX_LABEL}"){id}}}`;
@@ -1358,7 +1358,7 @@ function issuesOf(pr) {
   return [...new Set([...found].map(([, number]) => Number(number)))].slice(0, 5);
 }
 
-const comments = (pr) => (pr.comments?.nodes ?? []).filter(mayDecide).map((c) => ({ ...c, body: c.body ?? "" }));
+export const comments = (pr) => (pr.comments?.nodes ?? []).filter(mayDecide).map((c) => ({ ...c, body: c.body ?? "" }));
 const isPutOff = (said, now) => said.some((c) => Date.parse(waitOn([c])?.until) > now);
 const isTalkedOf = (said, from, now) => said.some((c) => Date.parse(c.createdAt) > from && now - Date.parse(c.createdAt) < SIGN_MS && !SCRIPT_NOTE.test(c.body));
 
@@ -1385,10 +1385,20 @@ function droppedAt(pr) {
   return out > (Date.parse(pr.joined?.nodes?.[0]?.createdAt) || 0) ? out : NaN;
 }
 
+const isOutWithConflict = (pr, now) => pr.mergeable === "CONFLICTING" && (leftToKeeper(pr, now, QUEUE_DROP) || isShutOut(pr));
+
+// Whether settle.mjs may try it: out with a conflict, and nobody touched it in the last hour or is on it. An offer to a Dev Box stops nothing,
+// because a box that has begun shows in its claim. settle.mjs reads the claims on the PR itself, from git, just before it makes its own.
+export function mayTryToSettle(pr, now = Date.now()) {
+  // One the keeper can't queue again would lie there without its conflict, and without a box.
+  if (!pr.autoMergeRequest && (pr.files?.totalCount > 100 || !["MERGE", "REBASE"].includes(pr.mergeQueue?.configuration?.mergeMethod))) return false;
+  return isOutWithConflict(pr, now) && !settlesItself(pr) && now - touchedAt(pr) >= QUIET_MS && !showsSomebody(pr, signsFrom(pr, now), now);
+}
+
 // Out of the queue with a conflict: the keeper dropped it, GitHub did for one of QUEUE_DROP, or it can't get in. Nobody has touched it for an hour, or said anything on it
 // that stops an offer. takenHere looks for a claim, because one may be kept as a commit, which takes a read of its own.
 function lies(pr, now) {
-  if (pr.mergeable !== "CONFLICTING" || !(leftToKeeper(pr, now, QUEUE_DROP) || isShutOut(pr))) return false;
+  if (!isOutWithConflict(pr, now)) return false;
   const touched = touchedAt(pr), moved = Date.parse(pr.lastMove?.nodes?.[0]?.createdAt) || 0;
   if (now - (settlesItself(pr) ? Math.max(touched, moved) : touched) < QUIET_MS) return false;
   // What makes it news since the last offer: a push, a drop, auto-merge turned on, or the keeper ending that offer because the conflict was gone.
@@ -1427,11 +1437,16 @@ function clashesNow(pr, told, due, now) {
 
 // Whether nothing on the PR stops an offer: no sign of somebody since `from`, and no offer since `news`.
 function isFree(pr, from, news, now) {
-  if (pr.isCrossRepository || pr.comments?.totalCount > 100) return false;
-  if ((pr.labels?.nodes ?? []).some((l) => l?.name === BOX_LABEL || HOLD_LABEL.test(l?.name))) return false;
-  if (keeperSaid(pr, OFFERED_MARKER).some((c) => Date.parse(c.createdAt) > news)) return false;
+  if (labelled(pr, [BOX_LABEL]) || keeperSaid(pr, OFFERED_MARKER).some((c) => Date.parse(c.createdAt) > news)) return false;
+  return !showsSomebody(pr, from, now);
+}
+
+// Whether the PR shows that somebody has it since `from` or put it off, or may show it where this can't see.
+function showsSomebody(pr, from, now) {
+  if (pr.isCrossRepository || pr.comments?.totalCount > 100) return true;
+  if ((pr.labels?.nodes ?? []).some((l) => HOLD_LABEL.test(l?.name))) return true;
   const said = comments(pr);
-  return !pr.assignees?.totalCount && !isPutOff(said, now) && !isTalkedOf(said, from, now);
+  return Boolean(pr.assignees?.totalCount) || isPutOff(said, now) || isTalkedOf(said, from, now);
 }
 
 const ISSUE_COMMENTS = `query($owner:String!,$name:String!,$n:Int!){repository(owner:$owner,name:$name){issue(number:$n){comments(last:100){nodes{body createdAt updatedAt authorAssociation author{login}}}}}}`;
@@ -1467,8 +1482,7 @@ function issueComments(repo, n) {
 }
 
 // Whether somebody has the PR itself. A box takes no PR with a claim nobody released, however old.
-function takenHere(pr, now) {
-  const kept = commitClaims(pr.repository.nameWithOwner, pr.number);
+export function takenHere(pr, now, kept = commitClaims(pr.repository.nameWithOwner, pr.number)) {
   if (claimOn(inOrder([...comments(pr), ...kept]))) return "it has a claim nobody released";
   return isPutOff(kept, now) || isTalkedOf(kept, signsFrom(pr, now), now) ? "somebody was on it since" : null;
 }
@@ -1485,7 +1499,7 @@ export function saysItReplaces({ title, body }, repo, number) {
 }
 
 // Whether its issue has a live claim, or another PR replaces it: neither shows on the PR.
-function takenElsewhere(pr, now) {
+export function takenElsewhere(pr, now) {
   const repo = pr.repository.nameWithOwner;
   for (const n of issuesOf(pr)) {
     const claim = claimOn(issueComments(repo, n).filter(mayDecide));
@@ -1594,7 +1608,7 @@ export function offerDropped(prs, { now = Date.now(), dryRun = false, log = cons
   const offers = prs.filter((pr) => labelled(pr, [BOX_LABEL]) && offeredAt(pr));
   // Whether somebody claimed it since it was offered, or undefined when its claims can't be read: then the offer stays.
   const isClaimed = (pr) => {
-    const since = (said) => said.some((c) => Date.parse(c.createdAt) > offeredAt(pr) && /<!-- ouro-claim: /.test(c.body));
+    const since = (said) => said.some((c) => Date.parse(c.createdAt) > offeredAt(pr) && /<!-- ouro-claim: /.test(c.body) && !SCRIPT_NOTE.test(c.body));
     return since(comments(pr)) || tryOn(pr, () => since(commitClaims(pr.repository.nameWithOwner, pr.number)));
   };
   // The offer has done its work once the PR is queued again, or somebody settled the conflict before any box claimed it. A worker who
