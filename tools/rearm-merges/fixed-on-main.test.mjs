@@ -111,6 +111,12 @@ test("main is merged in once every failed required check has passed on a newer m
   assert.deepEqual({ commit, from, tries }, { commit: AUTHOR, from: AUTHOR, tries: { Tests: 1 } });
 });
 
+test("an Ouro Current update gets it with auto-merge off, and nobody else's does (ouro-ui#7772)", () => {
+  const body = "Your checks decide: Ouro Current merges this.";
+  assert.deepEqual(world({ prs: [{ autoMergeRequest: null, author: { login: "ouro-current" }, body }] }).names, RAN);
+  assert.deepEqual(world({ prs: [{ autoMergeRequest: null, author: { login: "someone" }, body }] }).names, []);
+});
+
 const AT = "2026-12-31T09:26:27.4341880Z ";
 const xctest = (name, ended) => `${AT}Test Case '-[AppTests.EditorTests ${name}]' ${ended} (7.069 seconds).`;
 const logs = (failed, passed) => (url) => ({ [FAILED_JOB]: failed, [PASSED_JOB]: passed })[url];

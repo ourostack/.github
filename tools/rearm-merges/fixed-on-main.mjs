@@ -28,7 +28,7 @@ import { comparePath, hasNewVersion, isWorkflow, versionsQuery } from "./new-wor
 import { jobLog, plain, pullDiff } from "./own-tests.mjs";
 import {
   ALREADY_CURRENT, HEAD_MOVED, HOLD_LABEL, NO_WORKFLOW_SCOPE, ORG, QUOTA_OUT, TRANSIENT,
-  errorText, failedRuns, gql, isUnfinished, isUrgent, label, main, passedRuns, rest, unfinishedRuns, withRequiredContexts,
+  errorText, failedRuns, gql, isUnfinished, isUpdate, isUrgent, label, main, passedRuns, rest, unfinishedRuns, withRequiredContexts,
 } from "./rearm-merges.mjs";
 import { RETRIERS, isExtraRun, isOurMerge, isRetryCommit, retryMarker, retryNote } from "./retry-note.mjs";
 
@@ -48,11 +48,11 @@ export const waitAfter = (tries) => (tries ? 3 * HOUR * 4 ** (tries - 1) : 0);
 const COMMIT = "oid author{name} parents(first:1){totalCount nodes{oid}}";
 const LIST = `query($q:String!,$after:String){search(query:$q,type:ISSUE,first:100,after:$after){
   pageInfo{hasNextPage endCursor}
-  nodes{... on PullRequest{id number isInMergeQueue isCrossRepository mergeable autoMergeRequest{enabledAt} repository{nameWithOwner}
+  nodes{... on PullRequest{id number isInMergeQueue isCrossRepository mergeable author{login} body autoMergeRequest{enabledAt} repository{nameWithOwner}
     commits(last:1){nodes{commit{author{name} parents{totalCount} statusCheckRollup{state}}}}}}}}`;
 
 const DETAIL = `query($id:ID!){node(id:$id){... on PullRequest{id number url state createdAt isDraft isInMergeQueue isCrossRepository mergeable baseRefName headRefOid
-  repository{nameWithOwner} mergeQueue{configuration{mergeMethod}} autoMergeRequest{enabledBy{login}} labels(first:20){nodes{name}}
+  author{login} body repository{nameWithOwner} mergeQueue{configuration{mergeMethod}} autoMergeRequest{enabledBy{login}} labels(first:20){nodes{name}}
   closingIssuesReferences(first:5){nodes{title labels(first:20){nodes{name}}}}
   files(first:100){totalCount nodes{path changeType}}
   comments(last:100){totalCount nodes{id body authorAssociation author{login} url createdAt}}
@@ -80,6 +80,9 @@ const EDIT = `mutation($id:ID!,$b:String!){updateIssueComment(input:{id:$id,body
 const DELETE = `mutation($id:ID!){deleteIssueComment(input:{id:$id}){clientMutationId}}`;
 const NEWEST = `query($id:ID!){node(id:$id){... on PullRequest{commits(last:5){nodes{commit{${COMMIT}}}}}}}`;
 
+// Ouro Current merges its own updates, so they have auto-merge off until their checks pass.
+const mergesItself = (pr) => Boolean(pr.autoMergeRequest) || isUpdate(pr);
+
 export function candidates() {
   const all = [];
   for (let after = ""; ;) {
@@ -91,7 +94,7 @@ export function candidates() {
   const head = (pr) => pr.commits?.nodes?.[0]?.commit;
   return {
     open: all.length,
-    red: all.filter((pr) => pr.autoMergeRequest && !pr.isInMergeQueue && !pr.isCrossRepository && pr.mergeable !== "CONFLICTING" && ["FAILURE", "ERROR"].includes(head(pr)?.statusCheckRollup?.state)),
+    red: all.filter((pr) => mergesItself(pr) && !pr.isInMergeQueue && !pr.isCrossRepository && pr.mergeable !== "CONFLICTING" && ["FAILURE", "ERROR"].includes(head(pr)?.statusCheckRollup?.state)),
     updated: all.filter((pr) => isOurMerge(head(pr)) && head(pr).statusCheckRollup?.state !== "SUCCESS"),
   };
 }
@@ -249,7 +252,7 @@ function changedWorkflows(pr) {
 function obstacle(pr) {
   const paths = changedWorkflows(pr);
   if (!paths.length) return null;
-  if (pr.mergeQueue && RETRIERS.includes(pr.autoMergeRequest.enabledBy?.login)) {
+  if (pr.mergeQueue && RETRIERS.includes(pr.autoMergeRequest?.enabledBy?.login)) {
     return "This changes a workflow file, and the merge keeper turned its auto-merge on. With a merge of the base in it too, GitHub wouldn't let the keeper put it in the queue.";
   }
   const repo = pr.repository.nameWithOwner;
@@ -260,7 +263,7 @@ const NOT_ALLOWED = "It and its base have both changed the same workflow file, a
 
 // Why nothing may update this one, whatever its checks say, or null.
 function offLimits(pr) {
-  if (pr.state !== "OPEN" || pr.isDraft || !pr.autoMergeRequest || pr.isInMergeQueue || pr.isCrossRepository) return "it isn't waiting to merge";
+  if (pr.state !== "OPEN" || pr.isDraft || !mergesItself(pr) || pr.isInMergeQueue || pr.isCrossRepository) return "it isn't waiting to merge";
   if (pr.mergeable === "CONFLICTING") return "it has a conflict";
   if (standingWaits(pr).length || (pr.labels?.nodes ?? []).some((l) => HOLD_LABEL.test(l?.name))) return "it's on hold";
   if (pr.comments?.totalCount > 100) return "it has more than 100 comments, and one of them may put it on hold";
