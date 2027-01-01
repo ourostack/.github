@@ -42,11 +42,13 @@ function prose(body) {
 }
 
 const TIME_LINE = /^[\s*_-]*look again by\b/i;
-const TIME = /(?:^[\s*_-]*|[.!?;]\s+[*_]*)look again by[:*_\s`]+(\d{4}-\d\d-\d\d)[T ](\d\d:\d\d)(?::\d\d)?(?:Z| UTC)\b/gi;
+const TIME = /(?:^[\s*_-]*|[.,!?;][*_]*\s+[*_]*)look again by[:*_\s`]+(\d{4}-\d\d-\d\d)[T ](\d\d:\d\d)(?::\d\d)?(?:Z| UTC)\b/gi;
+// An example in code sets no time. One with only its time in code does.
+const withoutExamples = (line) => line.replace(/(`+)([^`]+)\1/g, (span, _, text) => (/look again by/i.test(text) ? "" : span));
 /** Each `Look again by:` time, as `2027-01-05T10:00Z`, from the forms agents have written it in: on a line of its own, or as a sentence
  * after what it waits for, which is how Desk asks for it. */
 export function times(body) {
-  return prose(body).flatMap((line) => [...line.matchAll(TIME)]).flatMap(([, day, hour]) => {
+  return prose(body).flatMap((line) => [...withoutExamples(line).matchAll(TIME)]).flatMap(([, day, hour]) => {
     const at = `${day}T${hour}Z`;
     return !Number.isNaN(Date.parse(at)) && new Date(at).toISOString().startsWith(`${day}T${hour}`) ? [at] : [];
   });
@@ -96,6 +98,8 @@ const writes = ({ user, author_association: as }) => ["OWNER", "MEMBER", "COLLAB
 
 const isAhead = (time, now) => Date.parse(time) > Date.parse(now);
 const hasAhead = (body, now) => times(body).some((time) => isAhead(time, now));
+/** Whether a text's time brings somebody: it's still ahead, or Desk's drains read it once it has come. */
+const brings = (body, now) => times(body).length > 0 && (hasAhead(body, now) || wakes(body));
 const spoken = ({ issue, comments }) => [issue.body ?? "", ...comments.filter((c) => !ours(c) && writes(c)).map(({ body }) => body ?? "")];
 /** What the notes with a time ahead wait for, if all they name is issues and pull requests, and no person gave a date. */
 export function named({ issue, comments, now }) {
@@ -145,7 +149,7 @@ function newsIn({ issue, comments, labelled, guessed, now }) {
   // With a guessed label date, the label may really have gone on after the last ask. What came in since then could still be news.
   if (asked >= began && !guessed) return [];
   const since = Date.parse(asked > began ? asked : began) + NEWS_AFTER_MS;
-  return comments.filter((c) => writes(c) && !isBot(c) && !isClaim(c) && !AUTOMATIC.test(c.body ?? "") && !times(c.body).length && Date.parse(c.created_at) > since);
+  return comments.filter((c) => writes(c) && !isBot(c) && !isClaim(c) && !AUTOMATIC.test(c.body ?? "") && !brings(c.body, now) && Date.parse(c.created_at) > since);
 }
 
 const DAY_MS = 86_400_000;
@@ -162,10 +166,10 @@ const FINISHED = /<!-- waiting-label: finished ([^>]*) -->/;
 const NO_TIME = "<!-- waiting-label: no time -->";
 const leave = (why) => ({ act: LEAVE, why });
 /** Why whoever has the issue, or had it last, keeps it quiet. */
-function kept(claim) {
+function kept(claim, now) {
   if (!["free", "lapsed"].includes(claim.state)) return claim.state === "claimed" ? "somebody has it" : `who has it couldn't be read: ${claim.error}`;
   // A release kept in git isn't among the comments, and it's the newest word.
-  if (times(claim.says).length) return "its last release gives a time";
+  if (brings(claim.says, now)) return "its last release gives a time";
 }
 /**
  * Whether somebody has to be asked to look. `done` holds the named issues and pull requests that have finished. `guessed` says that
@@ -181,7 +185,7 @@ export function judge(facts) {
   // This pass's own comment speaks for somebody else only once a later time has been written into it.
   const edited = comments.filter((c) => ours(c) && hasAhead(c.body, now)).map(({ body }) => body.replace(OWN_LINE, ""));
   if ([...spoken(facts), claim.says].some((body) => personStands(body, hasAhead(body, now))) || edited.some((body) => personStands(body, false))) return leave("a comment came in after its wait, but a person may have set the date or a stop");
-  const why = kept(claim);
+  const why = kept(claim, now);
   return why ? leave(why) : { act: LOOK, why: "a comment came in after its wait", news: news.at(-1) };
 }
 /** The same, by the time and the names in the wait alone. */
@@ -198,7 +202,7 @@ function judgeWait({ issue, comments, labelled, claim, done, now }) {
   // Once for what has finished, whoever puts which time beside it afterwards. Three times for no time, at least a day apart.
   if (finished ? names.every((name) => told.has(name)) : asks.length >= ASKS.length || asks.some((c) => isAhead(nextAsk(c), now))) return leave("a look has been asked for");
   if (Date.parse(now) - Date.parse(labelled) < GRACE_MS) return leave("the label has only just gone on");
-  const why = kept(claim);
+  const why = kept(claim, now);
   if (why) return leave(why);
   if (finished) return waitsIn(claim.says).length || prose(claim.says).some((line) => PERSON.test(line) || SAY_SO.test(line) || /\bneeds?\b/i.test(line)) ? leave("its last release may say more") : { act: LOOK, why: "what it waits for has finished", names };
   const people = notes.flatMap((body) => prose(body).filter((line) => PERSON.test(line) && !waitsIn(line).length));
