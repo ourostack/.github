@@ -82,7 +82,7 @@ function world({ prs = [{}], main = FIXED, beforeUpdate = () => {}, others = {},
     if (query.includes("commits(last:5)")) return { node: { commits: { nodes: nodes(pr) } } };
     if (query.includes("isRequired")) {
       return { node: { commits: { nodes: [{ commit: { statusCheckRollup: { state: state(pr), contexts: { pageInfo: { hasNextPage: false }, nodes: pr.checks.map(([name, conclusion, started, ended, required = true, suite = started]) => (
-        { __typename: "CheckRun", name, conclusion, startedAt: started, completedAt: ended, detailsUrl: FAILED_JOB, checkSuite: { createdAt: suite }, isRequired: required })) } } } }] } } };
+        { __typename: "CheckRun", name, conclusion, startedAt: started, completedAt: ended, detailsUrl: pr.job ?? FAILED_JOB, checkSuite: { createdAt: suite }, isRequired: required })) } } } }] } } };
     }
     if (seen.has(pr)) beforeUpdate(pr, act);
     seen.add(pr);
@@ -154,6 +154,12 @@ test("a failure main could have fixed still gets its run", () => {
 test("a log GitHub can't serve right now waits for the next run", () => {
   const { names, failed } = world({ readLog: () => { throw new Error("gh: HTTP 502"); } });
   assert.deepEqual({ names, failed }, { names: [], failed: 0 });
+});
+
+test("when the allowance for reading logs is gone, only the pull request that needs one waits", () => {
+  const other = (url) => (url === job(3) ? "" : (() => { throw new Error("gh: API rate limit exceeded for installation."); })());
+  const { calls, failed } = world({ prs: [{ job: FAILED_JOB }, { job: job(3) }], readLog: other });
+  assert.deepEqual({ updated: calls.map(([name, vars]) => [name, vars.id]), failed }, { updated: RAN.map((name) => [name, "PR2"]), failed: 0 });
 });
 
 test("the same test is known by one name in both logs, whatever its time", () => {

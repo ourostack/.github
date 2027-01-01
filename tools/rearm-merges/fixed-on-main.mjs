@@ -428,7 +428,8 @@ export function run({ dryRun = process.argv.includes("--dry-run"), now = Date.no
       const msg = errorText(err).trim().split("\n")[0];
       if (QUOTA_OUT.test(msg) || TRANSIENT.test(msg)) {
         log(`::warning title=infra::${label(pr)}: ${msg}; the next run tries again`);
-        spent = QUOTA_OUT.test(msg);
+        // Logs and diffs are read on the workflow's own allowance, so without it only what needs them waits.
+        spent = QUOTA_OUT.test(msg) && !err.onlyReading;
       } else {
         log(`failed on ${label(pr)}: ${msg}`);
         failed++;
