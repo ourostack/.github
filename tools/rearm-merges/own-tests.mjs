@@ -210,44 +210,64 @@ export function blamedByAMac(repository) {
   return null;
 }
 
-// The first PR in the queue whose own change fails a job: the job passed in the build directly ahead (or on main's commit), failed
-// here, failed again on the same thing (`what`) in at least two builds on top, and passed in none of them. A build that skipped the job proves nothing: its
+// A log that names nothing whatFailed knows, such as a new lint's, still says something when the job's own command failed: the
+// job itself is then what failed (ourostack/ouroboros#6197). A lost machine or a failed upload ends in other words.
+const UNNAMED = "the whole job ";
+export function blamable(log, job) {
+  const said = whatFailed(log);
+  if (!said.size && /##\[error\]Process completed with exit code \d+\.\s*$/m.test(log)) said.add(`${UNNAMED}${job}`);
+  return said;
+}
+
+// A test can fail twice by chance, and a compile or lint error can't. With only one build on top to show it,
+// ourostack/ouroboros#6158 stayed: the next one behind it broke on something else first.
+const neededOnTop = (failed) => (isTest(failed) ? FAILURES_ON_TOP : 1);
+
+// The first PR in the queue whose own change fails something (`what`): it failed here, failed again in enough builds on top, and no
+// build ahead failed on it. It counts in whichever job it turns up: a queue build stops its other jobs at the first failure, and
+// each system tests in its own slices, so the same failure shows in different jobs (#1395). One of those jobs has to have passed
+// in the build directly ahead (or on main's commit), and none in a build on top. A build that skipped a job proves nothing: its
 // change can still be what breaks it. The pass has to be newer than the last removal too. Otherwise a job that starts failing for
 // everybody would take out one PR after another, each blamed by a pass from before the trouble. A test `known` to fail by chance
 // blames nobody: one took out #5150 and #5337, which had done nothing wrong.
-// When the build directly ahead didn't pass the job, but one further ahead did, a test the pull request itself `adds` is still its own.
-// In ouroboros a queue build stops its other jobs at the first failure, so other tests failing by chance hid #5854, whose new test failed
-// every build behind it for hours.
+// When the build directly ahead passed none of those jobs, but one further ahead did, a test the pull request itself `adds` is still
+// its own: other tests failing by chance hid #5854, whose new test failed every build behind it for hours.
 export function failsItsOwnTests(repository, counts, what, removed = () => false, known = () => false, adds = () => false) {
   const groups = builtGroups(repository);
   const byHead = new Map(groups.map((g) => [g.head, g]));
   const main = repository?.defaultBranchRef?.target;
-  const before = (group) => byHead.get(group.base)?.jobs ?? (main && group.base === main.oid ? jobsOf(main, finished) : new Map());
+  const mainJobs = main ? jobsOf(main, finished) : new Map();
+  const before = (group) => byHead.get(group.base)?.jobs ?? (main && group.base === main.oid ? mainJobs : new Map());
   const contains = (group, other) => {
     let at = group;
     for (let i = 0; at && i < groups.length; i++) if ((at = byHead.get(at.base)) === other) return true;
     return false;
   };
-  // The newest pass at or ahead of the one this was built on, so that a job failing for everybody costs only one its place here too.
-  const passAhead = (group, key) => {
-    for (let at = group, i = 0; at && i <= groups.length; at = byHead.get(at.base), i++) {
-      const job = before(at).get(key);
-      if (job?.conclusion === "SUCCESS") return job;
-    }
+  // The jobs of every build ahead of this one, nearest first, and then main's.
+  const ahead = (group) => {
+    const all = [];
+    for (let at = group, i = 0; at && i <= groups.length; at = byHead.get(at.base), i++) all.push(before(at));
+    return all;
   };
+  const failures = (jobs) => [...jobs].filter(([, job]) => job.conclusion === "FAILURE" && counts.test(job.name));
+  const failedOn = (jobs, failed) => failures(jobs).filter(([, job]) => what(job).has(failed)).map(([key]) => key);
+  const passIn = (jobs, keys) => keys.map((key) => jobs.get(key)).find((job) => job?.conclusion === "SUCCESS");
   for (const group of groups) {
     const onTop = groups.filter((g) => contains(g, group));
-    for (const [key, job] of group.jobs) {
-      if (job.conclusion !== "FAILURE" || !counts.test(job.name)) continue;
-      const passedAhead = before(group).get(key)?.conclusion === "SUCCESS", passed = passAhead(group, key);
-      if (!passed) continue;
-      if (onTop.some((g) => g.jobs.get(key)?.conclusion === "SUCCESS")) continue;
-      const again = onTop.filter((g) => g.jobs.get(key)?.conclusion === "FAILURE");
-      if (again.length < FAILURES_ON_TOP || removed(passed.at)) continue;
+    // Reading a log costs a request, so first see whether enough builds failed at all.
+    if (!onTop.some((g) => failures(g.jobs).length)) continue;
+    const builds = ahead(group);
+    for (const [, job] of failures(group.jobs)) {
       for (const failed of what(job)) {
-        if (!passedAhead && !adds(group.pullRequest, failed)) continue;
-        const same = again.filter((g) => what(g.jobs.get(key)).has(failed)).map((g) => g.pullRequest.number);
-        if (same.length >= FAILURES_ON_TOP && !known(failed)) return { pullRequest: group.pullRequest, head: group.head, job: job.name, url: job.detailsUrl, what: failed, again: same, own: !passedAhead };
+        const again = onTop.map((g) => ({ number: g.pullRequest.number, keys: failedOn(g.jobs, failed) })).filter((g) => g.keys.length);
+        if (again.length < neededOnTop(failed)) continue;
+        const keys = [...new Set([...failedOn(group.jobs, failed), ...again.flatMap((g) => g.keys)])];
+        if (onTop.some((g) => passIn(g.jobs, keys))) continue;
+        // The nearest one, so that a job failing for everybody costs only one its place here too.
+        const passed = builds.map((jobs) => passIn(jobs, keys)).find(Boolean), passedAhead = Boolean(passIn(builds[0], keys));
+        if (!passed || removed(passed.at) || (!passedAhead && !adds(group.pullRequest, failed))) continue;
+        if (builds.some((jobs) => failedOn(jobs, failed).length) || known(failed)) continue;
+        return { pullRequest: group.pullRequest, head: group.head, job: job.name, url: job.detailsUrl, what: failed, again: again.map((g) => g.number), own: !passedAhead };
       }
     }
   }
@@ -261,12 +281,14 @@ const COMMENT = `mutation($id:ID!,$b:String!){addComment(input:{subjectId:$id,bo
 export const UNSAY = `mutation($id:ID!){deleteIssueComment(input:{id:$id}){clientMutationId}}`;
 
 export function whyItLeft({ pullRequest, job, url, what, again, own }) {
+  const unnamed = what.startsWith(UNNAMED);
+  const onTop = `${again.length} ${again.length === 1 ? "build" : "builds"} on top of this one (${again.map((n) => `#${n}`).join(", ")})`;
   const how = own
-    ? `This change adds that test, and it failed again in ${again.length} builds on top of this one (${again.map((n) => `#${n}`).join(", ")}). None of those could merge while this stayed. The change may clash with something that has landed since.`
+    ? `This change adds that test, and it failed again in ${onTop}. Nothing behind this could merge while it stayed. The change may clash with something that has landed since.`
     : again.length
-    ? `The job passed in the build just before this one, failed here, and failed again on the same thing in ${again.length} builds on top of this one (${again.map((n) => `#${n}`).join(", ")}). None of those could merge while this stayed.`
+    ? `The build just before this one passed ${unnamed ? "that job" : "a job that shows this failure"}, and it failed again in ${onTop}. Nothing behind this could merge while it stayed.`
     : "The tests passed without it, and failed twice with it. Nothing behind it could merge while it stayed.";
-  return `Taken out of the merge queue: [\`${job}\`](${url}) fails with this change, on \`${plain(what)}\`. ${how}\n\nFix it and push, then queue it again with \`gh ouro-pr merge ${pullRequest.url}\`. If the failure isn't this change's, that command queues it again as it is.\n\n${MARKER}`;
+  return `Taken out of the merge queue: [\`${job}\`](${url}) fails with this change${unnamed ? ". Its log says why, in words the merge keeper can't read" : `, on \`${plain(what)}\``}. ${how}\n\nFix it and push, then queue it again with \`gh ouro-pr merge ${pullRequest.url}\`. If the failure isn't this change's, that command queues it again as it is.\n\n${MARKER}`;
 }
 
 // Says why on the pull request, takes it out of the queue, and checks that it left.
@@ -294,11 +316,11 @@ export function removeOwnFailures(gql, { dryRun = false, log = console.log, queu
     const [owner, name] = repo.split("/");
     const repository = readGroups(gql, owner, name);
     const logs = new Map();
-    const what = ({ detailsUrl }) => {
+    const what = ({ detailsUrl, name: job }) => {
       if (!logs.has(detailsUrl)) {
         let said = new Set();
         try {
-          said = whatFailed(readLog(detailsUrl));
+          said = blamable(readLog(detailsUrl), job);
           if (!said.size) log(`${detailsUrl} failed, but its log doesn't say on what, so it blames nobody`);
         } catch (err) {
           log(`::warning title=own tests::couldn't read ${detailsUrl}, so it blames nobody: ${String(err.stderr || err.message).trim().split("\n")[0]}`);
@@ -337,7 +359,7 @@ export function removeOwnFailures(gql, { dryRun = false, log = console.log, queu
       log(`${repo}: no queued PR is failing its own tests (${groups.length} builds, ${groups.reduce((n, g) => n + g.jobs.size, 0)} jobs and ${logs.size} logs read)`);
       continue;
     }
-    const why = `${repo}#${found.pullRequest.number}: ${found.job} fails with its change on \`${plain(found.what)}\`${found.again.length ? `, and again in the builds of ${found.again.map((n) => `#${n}`).join(", ")}` : ", twice"}`;
+    const why = `${repo}#${found.pullRequest.number}: ${found.job} fails with its change on ${found.what.startsWith(UNNAMED) ? "something its log doesn't name" : `\`${plain(found.what)}\``}${found.again.length ? `, and again in the builds of ${found.again.map((n) => `#${n}`).join(", ")}` : ", twice"}`;
     if (dryRun) {
       log(`would dequeue ${why}`);
       continue;
