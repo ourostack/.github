@@ -19,7 +19,7 @@ test("an issue with the label and no time gets a look, also one that looks free 
 });
 
 test("the comment's own time has come, so the programs that read it bring somebody", () => {
-  for (const got of [{ names: ["ourostack/app#12"] }, { waits: [] }, {}]) {
+  for (const got of [{ names: ["ourostack/app#12"] }, { waits: [] }, {}, { news: said("It lasted.") }]) {
     const text = comment(got, "2027-01-01T01:23:45.678Z");
     assert.deepEqual(times(text), ["2027-01-01T01:23Z"]);
     assert.match(text, /\nLook again by: 2027-01-01T01:23Z\n/, "on a line of its own, in the form every reader knows");
@@ -146,6 +146,109 @@ test("a time is read in each form agents write, and nowhere else", () => {
     assert.deepEqual(times(line), [], line);
 });
 
+const WAIT = `Whether it lasts needs a full day to show.${AHEAD}`;
+const RESULT = "**It ran out again at 08:34, so it doesn't last yet.** Two machines stopped.";
+const URL = "https://github.com/ourostack/app/issues/7#issuecomment-2";
+const wait = said(WAIT, "2026-12-31T09:00:00Z");
+const result = (body = RESULT, at = "2026-12-31T12:00:00Z", more = {}) => said(body, at, { html_url: URL, ...more });
+const edited = (body, at, updated_at) => ({ ...ours(body, at), updated_at });
+
+test("a comment that came in after the wait gets a look, linked and quoted, while the time is still ahead", () => {
+  const got = judged("A bug.", [wait, result("**It ran out at 08:34, and @someone saw it.** Two machines stopped.\n\n| a | b |\n|---|---|")]);
+  assert.deepEqual([got.act, got.news.html_url], [LOOK, URL]);
+  const text = comment(got, NOW);
+  assert.ok(text.includes(URL));
+  assert.match(text, /\n> It ran out at 08:34, and @\u200bsomeone saw it\./);
+  assert.match(text, /look before you build/);
+  assert.match(text, /a date or a stop that a person gave still stands/i);
+  assert.match(text, /take the label off/);
+  assert.match(text, /in a comment of your own/);
+  assert.equal(judged(WAIT, [result()]).act, LOOK, "the wait is in the issue itself");
+  assert.deepEqual(judged(`The wait ends when #12 merges.${AHEAD}`, [result()], TWELVE).names, ["ourostack/app#12"], "what it names has finished too");
+  assert.equal(judged("A bug.", [wait, result()], { labelled: "2026-12-31T11:50:00Z" }).act, LOOK, "the label has only just gone on");
+});
+
+test("only news from somebody who can write, more than two minutes after the wait, counts", () => {
+  const quiet = (why, ...comments) => assert.equal(judged("A bug.", comments).act, LEAVE, why);
+  quiet("nothing new", result(RESULT, "2026-12-31T08:30:00Z"), wait);
+  quiet("about the wait just written", wait, result("I changed the note above.", "2026-12-31T09:02:00Z"));
+  quiet("about the wait just edited", { ...wait, updated_at: "2026-12-31T11:59:00Z" }, result());
+  quiet("a stranger", wait, result(RESULT, undefined, { author_association: "NONE", user: { login: "someone" } }));
+  quiet("a bot", wait, result(RESULT, undefined, { user: { login: "helper[bot]", type: "Bot" } }));
+  quiet("a claim", wait, result("Claimed by mac-7: building this.\n\n<!-- ouro-claim: mac-7 -->"));
+  quiet("a release", wait, result("Released by mac-7: done here.\n\n<!-- ouro-claim-release: mac-7 -->"));
+  quiet("gh ouro-pr's own", wait, result("For mac-7: mac-8 opened https://github.com/ourostack/app/pull/9, which names this issue too. Your claim stands."));
+  quiet("gh ouro-pr's own", wait, result("For mac-7: mac-8 took this issue over from you: it had lapsed."));
+  quiet("a claim taken back", wait, result("Claimed by mac-7: building this.\n\nThis claim was taken back: another session has the issue."));
+  quiet("it sets a time itself", wait, result(`It ran out again.${AHEAD}`));
+  quiet("its own time has come already, which brings somebody", wait, result("It ran out again.\nLook again by: 2026-12-31T13:00Z"));
+  quiet("the wait's time has come, which brings somebody", said("It needs a day.\nLook again by: 2026-12-31T23:00Z"), result());
+  assert.equal(judged("A bug.", [wait, result("For mac-7: it ran out again.")]).act, LOOK, "a note somebody wrote");
+});
+
+test("one look for each wait: a new wait, or a time written into this pass's own comment, starts the next", () => {
+  const ask = ours(comment({ news: result() }, NOW), "2026-12-31T12:23:00Z");
+  const more = result("It ran out a third time.", "2026-12-31T20:00:00Z");
+  assert.equal(judged("A bug.", [wait, result(), ask, more]).act, LEAVE);
+  assert.equal(judged("A bug.", [wait, result(), ours("A pull request for this merged.", "2026-12-31T12:23:00Z")]).act, LOOK, "another note from the same bot is no ask");
+  const again = said(WAIT, "2026-12-31T15:00:00Z");
+  assert.equal(judged("A bug.", [wait, result(), ask, again]).act, LEAVE);
+  assert.equal(judged("A bug.", [wait, result(), ask, again, more]).act, LOOK);
+  const own = edited(comment({}, NOW).replace(/Look again by: .*/, AHEAD.trim()), ask.created_at, "2026-12-31T15:00:00Z");
+  assert.equal(judged("A bug.", [result(), own]).act, LEAVE);
+  assert.equal(judged("A bug.", [result(), own, more]).act, LOOK, "the only time is in its own comment");
+  for (const got of [{ news: result() }, { names: ["ourostack/app#12"] }, { asked: 0, waits: ["It waits for it."] }, { asked: 1 }, { asked: 2 }]) {
+    const text = comment(got, NOW).replace(/Look again by: .*/, AHEAD.trim());
+    assert.equal(judged("A bug.", [wait, result(), edited(text, ask.created_at, "2026-12-31T15:00:00Z"), more]).act, LOOK, `its own words are nobody's stop: ${text}`);
+  }
+  assert.equal(judged("A bug.", [edited(`${own.body}\nSam said not before the 5th.`, own.created_at, own.updated_at), more]).act, LEAVE, "with a person's date beside it");
+});
+
+test("a claim, another hold or a release that gives a time keeps news quiet; a lapsed claim doesn't", () => {
+  const act = (more) => judged("A bug.", [wait, result()], more).act;
+  for (const state of ["claimed", "unknown"]) assert.equal(act({ claim: { state } }), LEAVE, state);
+  assert.equal(act({ claim: { state: "lapsed" } }), LOOK);
+  assert.equal(act({ labels: [{ name: "waiting" }, { name: "hold" }] }), LEAVE);
+  for (const says of [`Released by mac-7: it waits for the key.${AHEAD}`, "Released by mac-7: Sam said leave it until the 5th."]) assert.equal(act({ claim: { state: "free", says } }), LEAVE, says);
+  assert.equal(act({ claim: { state: "free", says: "Released by mac-7: nothing was started." } }), LOOK);
+});
+
+test("a date or a stop a person gave stands, whatever news comes in", () => {
+  const lines = ["A person set this date.", "Sam said the 5th.", "The owner asked for that day.", "Sam's date.", "Per Sam.", "Sam has asked for that day.", "Sam: not before the 5th.", "writer asked for that date.", "Sam chose this date.", "This date is at Sam's request.", "Sam: wait until the 5th."];
+  for (const line of lines) assert.equal(judged("A bug.", [said(`${WAIT}\n${line}`), result()]).act, LEAVE, line);
+  assert.equal(judged("A bug.", [said(`It needs a day.${AHEAD}, the date Sam gave`), result()]).act, LEAVE, "beside the time itself");
+  const stops = ["Sam said to leave it until the 5th, whatever merges.", "The owner asked us not to start yet.", "Sam said no.", "Sam wants this on hold.", "Sam said to start on 5 January.", "Sam said Friday.", "This needs the owner's answer.", "Sam said:\n> not before the 5th",
+    "Sam said January 5.", "Sam said 5 Jan.", "Sam picked Jan 5, since the demo is then.", "Sam says to leave this until Friday.", "Sam says no.", "Sam said not now.", "Sam put this on hold.", "The owner paused this.", "Sam is holding this.", "Sam asked to park this.", "Sam: please wait.", "Time set by a person.", "This date was chosen by the owner.", "Sam wants this on Monday."];
+  for (const stop of stops) {
+    assert.equal(judged("A bug.", [said(stop, "2026-12-31T07:00:00Z"), wait, result()]).act, LEAVE, `in another comment: ${stop}`);
+    assert.equal(judged("A bug.", [wait, result(`${RESULT}\n\n${stop}`)]).act, LEAVE, `in the news: ${stop}`);
+  }
+});
+
+test("everyday sentences about people are no stop", () => {
+  for (const line of ["The box stayed up until morning. An owner saw it in the app and asked why.", "Something needed about many things is asked about one thing at a time.", "An owner asked about it at the time.", "Cause: not proven.", "Checked: no errors until 08:34.", "No person gave this date.", "Codex said it needs a login.", "The owner asked for it on December 27.", "The owner asked for it on the 27th.", "Result: no, it ran out before the day was over.", "The owner asked for a balance here on 27 December.", "I looked for what Sam has said about this before choosing the wording.", "Sam said it can start now.", "Please put a time back where it has to wait.", "The paused app kept running.", "The README says a locked one may need a login."])
+    for (const comments of [[said(`${line}\n${WAIT}`), result()], [wait, result(`${line} ${RESULT}`)]]) assert.equal(judged("A bug.", comments).act, LOOK, line);
+});
+
+test("two results and three waits in one morning get two looks (ourostack/.github#729)", () => {
+  const at = (time) => `2026-12-31T${time}:00Z`;
+  const thread = [said(`The fix is live. Something needed about many things is asked about one thing at a time.\n${WAIT}`, at("04:12")), result(undefined, at("08:37"))];
+  const asks = [];
+  const pass = (time, label) => {
+    const comments = [...thread, ...asks].filter((c) => c.created_at < at(time));
+    const got = judge({ issue: issue("It runs out."), comments, labelled: at(label), claim: { state: "free" }, done: new Set(), now: at(time) });
+    if (got.act === LOOK) asks.push(ours(comment(got, at(time)), at(time)));
+    return got.act;
+  };
+  assert.equal(pass("08:23", "04:12"), LEAVE);
+  assert.equal(pass("09:23", "04:12"), LOOK);
+  assert.equal(pass("10:23", "04:12"), LEAVE);
+  thread.push(said(WAIT, at("10:53")), result("Another counter ran out.", at("11:02")), said(WAIT, at("11:49")));
+  assert.equal(pass("11:01", "10:54"), LEAVE);
+  assert.equal(pass("11:23", "10:54"), LOOK);
+  assert.equal(pass("12:23", "10:54"), LEAVE);
+});
+
 test("a note opened inside a code block hides nothing after it", () => {
   assert.deepEqual(times("```\n<!-- x\n```\nLook again by: 2027-01-02T18:00Z"), ["2027-01-02T18:00Z"]);
 });
@@ -208,6 +311,21 @@ test("only a merge ends a wait for a pull request, and only finished work a wait
 
 test("it goes by when the label last went on", async () => {
   assert.equal((await world({ labels: ["2026-12-31T08:12:00Z", "2027-01-01T00:30:00Z"] }).go())[0].act, LEAVE);
+});
+
+test("news is asked about once, also when the label went on again after an earlier ask", async () => {
+  const ask = ours(comment({}, "2026-12-31T10:00:00Z"), "2026-12-31T10:00:00Z");
+  const act = async (labels, items = [issue(WAIT)], comments = [ask, result()]) => {
+    const it = world({ items, comments, labels });
+    const [{ act }] = await it.go();
+    assert.equal(it.writes.length, act === LOOK ? 1 : 0);
+    return act;
+  };
+  assert.equal(await act(["2026-12-31T08:12:00Z", "2026-12-31T11:00:00Z"]), LOOK, "the ask was during the wait before");
+  assert.equal(await act(["2026-12-31T08:12:00Z"]), LEAVE, "it was during this one");
+  assert.equal(await act(["2026-12-31T13:00:00Z"]), LEAVE, "the wait came after the news");
+  const since = judge({ issue: issue(WAIT), comments: [result(), ours(ask.body, "2026-12-31T13:00:00Z")], labelled: "2026-12-30T08:00:00Z", guessed: true, claim: { state: "free" }, done: new Set(), now: NOW });
+  assert.equal(since.act, LEAVE, "nothing came in after the last ask, so the label's date needn't be read");
 });
 
 test("a pull request is none of its business, and one run asks only so often", async () => {
