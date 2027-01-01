@@ -1,6 +1,6 @@
-// Who has a red main: read from the repository's own open issue about it, one titled "main is red" or labelled
-// fixes-main. No list of owners: agents share one GitHub account, so a claim's marker names the agent, and a wait is
-// the "Look again by:" line of agents/keep-the-work-moving.md, rule 5.
+// Who has a red main: read from the repository's own open issue about it, one titled "main is red" or "Main red: ...",
+// or labelled fixes-main. No list of owners: agents share one GitHub account, so a claim's marker names the agent, and a
+// wait is the "Look again by:" line of agents/keep-the-work-moving.md, rule 5.
 
 export const NOBODY = "**Nobody has it**";
 const UNREAD = "could not read its issues";
@@ -18,7 +18,7 @@ const AGAIN = /^[\s>*_-]*Look again by:[\s*_]*(\d{4}-\d\d-\d\dT[\d:.]+Z)/im;
 const REASON = /^(?:blocked(?: by)?|blocker|waiting (?:on|for))(?:[:. ]|$)/i;
 const NO_USE = /taking the change out (wouldn't|won't|would not|will not) turn main green/i;
 
-export const aboutRedMain = (issue) => /\bmain is red\b/i.test(issue.title) || (issue.labels?.nodes ?? []).some((l) => l.name === "fixes-main");
+export const aboutRedMain = (issue) => /\bmain is red\b|^main red:/i.test(issue.title) || (issue.labels?.nodes ?? []).some((l) => l.name === "fixes-main");
 
 // A comment's lines outside its code fences: what's in one is an example.
 function unfenced(body) {

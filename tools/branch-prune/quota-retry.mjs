@@ -5,7 +5,7 @@ const MINUTE = 60_000;
 export const MAX_WAIT_MS = 200 * MINUTE;
 const FALLBACK_MS = 10 * MINUTE;
 const AFTER_RESET_MS = 10_000;
-const sleepSync = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+export const sleepSync = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 
 /** How long until the allowance is back. Reading it costs none; when it can't be read, or isn't at zero, wait a fixed time. */
 function untilReset(gh, now) {

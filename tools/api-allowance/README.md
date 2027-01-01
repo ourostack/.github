@@ -38,13 +38,21 @@ Don't write a loop around `gh pr view`, `gh pr checks` or `gh run view`: each pa
 
 ## Reading a lot of runs, jobs or logs
 
-**For more than about ten addresses, use `gh-cache read` instead of a loop around `gh` or a downloader of your own:**
+**For the jobs of more than a few runs, use `gh-cache jobs`.** It reads 100 runs for about 2 points, where a loop or `gh-cache read` takes 100 calls. On 31 December 2026, loops over runs' jobs were the biggest single use of the allowance:
+
+```sh
+gh-cache jobs runs.txt > jobs.jsonl
+```
+
+`runs.txt` has a run's link on each line, and `--steps` adds the steps. [What comes out](../gh-cache/README.md#reading-the-jobs-of-many-runs).
+
+**For more than about ten other addresses, use `gh-cache read` instead of a loop around `gh` or a downloader of your own:**
 
 ```sh
 gh-cache read --paginate -o answers.jsonl addresses.txt
 ```
 
-`addresses.txt` has one address on each line, such as `repos/<owner>/<repo>/actions/runs/<id>/jobs?per_page=100` or `repos/<owner>/<repo>/actions/jobs/<id>/logs`. All of them are read by one process, over eight connections that stay open. The answers are kept, so the next agent on this Mac that reads the same runs pays almost nothing, until `gh` renews its sign-in (ours does every 8 hours): then they count once more. If the allowance runs out, it says what it didn't read, and the same command goes on from there. [What comes out, and how to use it](../gh-cache/README.md#reading-a-long-list).
+`addresses.txt` has one address on each line, such as `repos/<owner>/<repo>/pulls/<number>/files?per_page=100` or `repos/<owner>/<repo>/actions/jobs/<id>/logs`. All of them are read by one process, over eight connections that stay open. The answers are kept, so the next agent on this Mac that reads the same addresses pays almost nothing, until `gh` renews its sign-in (ours does every 8 hours): then they count once more. If the allowance runs out, it says what it didn't read, and the same command goes on from there. [What comes out, and how to use it](../gh-cache/README.md#reading-a-long-list).
 
 For a few addresses, `gh` itself is fine. However many there are, read logs only for the jobs that failed.
 

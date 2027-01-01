@@ -231,6 +231,16 @@ for (const { says, comments, pushed, fails = [], asks, is, main: name = "main" }
   }), () => {});
   assert.match(m.who, { live: /has it/, lapsed: /stopped/, unknown: /^could not read its issues$/ }[is]);
   if (asks) assert.deepEqual(asked.sort(), [...asks].sort());
+
+test("a \"Main red: ...\" issue counts without the label, and its claim is read", async () => {
+  const titled = { title: "Main red: the soak lost the reader's place" };
+  const other = "A one-off failure keeps main red in most repositories, because the central reporter isn't allowed to rerun it";
+  const m = main();
+  await findOwners([m], [], NOW, async (query) => ({ repository: query.includes("issue(number:26)")
+    ? { issue: issue([claim("drain-1", "2026-12-27T03:00:00Z")], titled) }
+    : { labelled: { nodes: [] }, recent: { nodes: [{ number: 25, title: other }, { number: 26, ...titled }] } } }), inRef([]));
+  assert.equal(m.who, `\`drain-1\` has it: ${LINK}`);
+  assert.ok(!aboutRedMain({ title: other }));
 });
 
 test("issues it can't read are said, never called nobody's", async () => {

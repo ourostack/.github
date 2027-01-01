@@ -144,8 +144,8 @@ function saysSo(body) {
 }
 
 // Whether an issue shows that a test fails by chance: the recorder saw the same code fail and pass, a person's issue gives the
-// test's whole name and links a failed run, or somebody answers the recorder's record of the test. When an issue has records of
-// more than one test, the answer has to name the one it's about. Many issues only plan a test, and other tests share the short
+// test's whole name and links a failed run, or somebody answers the recorder's record of the test. When the answer came before that
+// record, or the issue has records of more than one test, it has to name the one it's about. Many issues only plan a test, and other tests share the short
 // names, so neither counts. Nor does the recorder's "not known": the builds on top of a change that broke a test get one too, once that change is out.
 export function saysChance(issue, test) {
   const byBot = (t) => t.author?.__typename === "Bot";
@@ -154,7 +154,9 @@ export function saysChance(issue, test) {
   if (recorded.some((r) => r.chance)) return true;
   if (!byBot(issue) && mentions(`${issue.title}\n${issue.body}`, test) && /\/actions\/runs\/\d/.test(issue.body ?? "")) return true;
   const alone = records.every((r) => r.id === testId(test));
-  return recorded.length > 0 && issue.comments.nodes.some((t) => !byBot(t) && saysSo(t.body ?? "") && (alone || [test, plain(test)].some((name) => mentions(asRecorded(t.body), asRecorded(name)))));
+  const first = issue.comments.nodes.findIndex((t) => byBot(t) && [...(t.body ?? "").matchAll(RECORD)].some((m) => m[2] === testId(test)));
+  const inBody = byBot(issue) && [...(issue.body ?? "").matchAll(RECORD)].some((m) => m[2] === testId(test));
+  return recorded.length > 0 && issue.comments.nodes.some((t, at) => !byBot(t) && saysSo(t.body ?? "") && ((alone && (inBody || at > first)) || [test, plain(test)].some((name) => mentions(asRecorded(t.body), asRecorded(name)))));
 }
 
 // A pull request's author writes this text, and it goes into a comment and the run's summary: no Markdown, no mentions, one line.
@@ -164,11 +166,17 @@ export const plain = (text) => asRecorded(text).replaceAll("##[", "[").slice(0, 
 
 // The merge keeper's app may not read job logs, but the workflow's own token can read a public repository's.
 const readText = (...args) => execFileSync("gh", ["api", ...args, "--allow-escape-sequences"], { encoding: "utf8", maxBuffer: 256 * 1024 * 1024, env: { ...process.env, ...(process.env.READ_TOKEN && { GH_TOKEN: process.env.READ_TOKEN }) } });
-export function jobLog(url) {
-  const [, repo, id] = /github\.com\/([^/]+\/[^/]+)\/actions\/runs\/\d+\/job\/(\d+)/.exec(url);
-  return readText(`repos/${repo}/actions/jobs/${id}/logs`);
+// A job's page is usually .../actions/runs/<run>/job/<id>, but a check GitHub made for a job that never started is .../runs/<id>
+// (ourostack/ouroboros run 53028426620, 2026-12-31): reading it asks for the log, whose 404 the callers already handle.
+export function jobLogPath(url) {
+  const [, repo, id] = /github\.com\/([^/]+\/[^/]+)\/(?:actions\/runs\/\d+\/job|runs)\/(\d+)/.exec(url ?? "") ?? [];
+  if (!id) throw new Error(`not a job's page: ${url}`);
+  return `repos/${repo}/actions/jobs/${id}/logs`;
 }
-const pullDiff = ({ url }) => readText("-H", "Accept: application/vnd.github.v3.diff", url.replace("https://github.com/", "repos/").replace("/pull/", "/pulls/"));
+export function jobLog(url) {
+  return readText(jobLogPath(url));
+}
+export const pullDiff = ({ url }) => readText("-H", "Accept: application/vnd.github.v3.diff", url.replace("https://github.com/", "repos/").replace("/pull/", "/pulls/"));
 
 // Whether a diff brings a Rust test that wasn't there before. The test has to be in a file its module can be in, because others may
 // share its last name. When that file loses a function too, it may be the same test under a new name, so that doesn't count.

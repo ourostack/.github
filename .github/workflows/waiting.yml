@@ -2,13 +2,14 @@ name: Waiting too long
 
 # Keeps one issue current: what has waited over 8 hours for an answer in our public repositories, oldest first.
 # It only shows, and no check depends on it. tools/waiting/waiting.mjs says how it decides.
-# Its tests run in brand-audit.yml's red-main-tests, before a merge. Here a failing one would stop the job (#1263).
+# A second job brings somebody to issues whose `waiting` label would keep them from everybody: tools/waiting-label/waiting-label.mjs (#1350).
+# The tests of both run in brand-audit.yml's red-main-tests, before a merge. Here a failing one would stop the jobs (#1263).
 on:
   schedule:
     - cron: "23 * * * *"
   workflow_dispatch:
   pull_request:
-    paths: ["tools/waiting/**", "tools/pr-clock/**", "tools/infra/**", "tools/red-main/**", ".github/workflows/waiting.yml"]
+    paths: ["tools/waiting/**", "tools/waiting-label/**", "tools/pr-clock/**", "tools/infra/**", "tools/red-main/**", ".github/workflows/waiting.yml"]
 
 permissions:
   contents: read
@@ -42,3 +43,39 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: node tools/waiting/waiting.mjs ${{ github.event_name != 'pull_request' && '--update-issue' || '' }} | tee -a "$GITHUB_STEP_SUMMARY"
+
+  labels:
+    if: github.event_name != 'pull_request' # Reading them all takes hundreds of calls. --dry-run on a branch lists them.
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          sparse-checkout: tools
+      - name: The checkout failed or hung, so move it aside and try once more
+        if: steps.checkout.outcome != 'success'
+        run: mkdir "$RUNNER_TEMP/stalled" && find . -mindepth 1 -maxdepth 1 -exec mv {} "$RUNNER_TEMP/stalled/" \;
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
+        with:
+          sparse-checkout: tools
+      # The workflow's own token can write to this repository only. This app can comment on issues in each of ours.
+      - name: Sign in as the Ouro Merge Keeper app
+        id: app
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          client-id: Iv23lieT9cDMxqkJuA11
+          private-key: ${{ secrets.MERGE_KEEPER_PRIVATE_KEY }}
+          owner: ourostack
+          permission-contents: read
+          permission-pull-requests: read
+          permission-issues: write
+      - name: Ask for a look where nothing would bring anybody
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+        shell: bash
+        run: node tools/waiting-label/waiting-label.mjs | tee -a "$GITHUB_STEP_SUMMARY"

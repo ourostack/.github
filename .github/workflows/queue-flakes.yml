@@ -2,15 +2,17 @@ name: Queue flakes
 
 # A required check that fails in a merge queue build and later passes with nothing repaired leaves its failed test and a
 # run link on that test's open issue, or on a new one (#1140, ourostack/ouroboros#5386). Every three hours this looks at the
-# last 12 hours of queue builds in each public ourostack repository that has a merge queue. It runs after the fact, so it holds up no
+# last 12 hours of queue builds in each public ourostack repository that has a merge queue, and of pull request runs that were run again
+# in each public one. It runs after the fact, so it holds up no
 # merge, and what's already recorded isn't written again. What it did is in the run's log and summary.
 #
 # To read back further, or to see what it would write:
 #   gh workflow run queue-flakes.yml -R ourostack/.github -f since=2026-12-30T07:10:00Z
 #   gh workflow run queue-flakes.yml -R ourostack/.github -f dry-run=true
 #
-# It writes as the Ouro Merge Keeper app, which has issues write on every ourostack repository. A pull request that changes
-# it gets a dry run, which writes nothing.
+# It writes as the Ouro Merge Keeper app, which has issues write on every ourostack repository. Pull requests get no dry run:
+# each read 12 hours of every repository on this repository's shared hourly allowance, and on 1 January eight in an hour
+# helped use it up (#1364). Start one by hand with dry-run=true.
 # Its tests run in brand-audit.yml's red-main-tests, before a merge. Here a failing one would stop the job (#1263).
 on:
   schedule:
@@ -23,20 +25,18 @@ on:
       dry-run:
         description: Say what it would record, and write nothing.
         type: boolean
-  pull_request:
-    paths: ["tools/queue-flakes/**", "tools/rearm-merges/**", "tools/infra/**", ".github/workflows/queue-flakes.yml"]
 
 permissions:
   contents: read
 
 concurrency:
-  group: queue-flakes-${{ github.event_name == 'pull_request' && github.ref || 'main' }}
+  group: queue-flakes
   cancel-in-progress: false
 
 jobs:
   record:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         id: checkout
@@ -52,18 +52,8 @@ jobs:
         timeout-minutes: 1
         with:
           sparse-checkout: tools
-      - name: Dry run on the last 12 hours
-        if: github.event_name == 'pull_request'
-        # GitHub's trouble, or a used-up allowance, doesn't fail the pull request: red-main-tests does that.
-        continue-on-error: true
-        env:
-          GH_TOKEN: ${{ github.token }}
-          READ_TOKEN: ${{ github.token }}
-        shell: bash
-        run: node tools/queue-flakes/queue-flakes.mjs --dry-run 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Sign in as the Ouro Merge Keeper app
         id: app
-        if: github.event_name != 'pull_request'
         uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
         with:
           client-id: Iv23lieT9cDMxqkJuA11
@@ -71,7 +61,6 @@ jobs:
           owner: ourostack
           permission-issues: write
       - name: Record
-        if: github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
           # Reads runs and job logs in public repositories, which the app may not.
