@@ -14,6 +14,7 @@ rm -rf "$work"; mkdir -p "$work/bin" "$work/stub"
 trap 'rm -rf "$work"' EXIT
 real_gh=$(command -v gh)
 export OURO_PR_CLAIMS_GIT="$work/no-git"
+export OURO_PR_DISCOVERY_SECONDS=0 # each case answers which repository this is its own way; the retry tests keep it
 ln -s "$here/stub-gh.sh" "$work/bin/gh"
 fails=0
 ok() { echo "ok   $1"; }
@@ -2371,8 +2372,51 @@ done
 echo "not JSON" >"$work/stub/rest-own"
 expect 1 "one that can't be looked up at all stops there" all_refused reads4
 check "nothing is opened" lacks "pr create --base"
-check "and it says so" outputs "nothing was pushed or opened"
-rm -f "$work/stub/rest-own"; merges_by '{"id":"q"}'
+check "and it says so" outputs "this run pushed and opened nothing"
+rm -f "$work/stub/rest-own"
+# A publish that failed is run again at once, and the same reads asked again then look like polling: MS Desk's gh refuses a
+# third identical read within ten minutes (.github#1399). Which repository this is is kept for a while; whether it has a pull
+# request isn't.
+again() { # again <clone>: publishes from it, keeping what it found in $work/kept
+  HOME="$work/kept" OURO_PR_DISCOVERY_SECONDS=290 ouro "$1" s --title "Add one" --body-file "$work/read-body.md"
+}
+printf 'What it does.\n' >"$work/read-body.md"; rm -rf "$work/kept"
+new_repo "$work/retry"; echo one >"$work/retry/clone/one"; git -C "$work/retry/clone" add one; git -C "$work/retry/clone" commit -q -m "Add one"
+stub ""; echo 1 >"$work/stub/create-fails"; echo "HTTP 502" >"$work/stub/create-error"
+expect 1 "a publish that fails after finding its repository" again "$work/retry/clone"
+check "asked which repository it is" logged "repo view"
+check "and whether it's public" logged "api repos/ourostack/example --jq .private"
+: >"$work/stub/log"
+expect 0 "is run again at once and publishes" again "$work/retry/clone"
+check "without asking which repository it is again" lacks "repo view"
+check "or whether it's public" lacks "api repos/ourostack/example --jq .private"
+check "but asks again whether the branch has a pull request" logged "pr view feature --json url,state,baseRefName"
+check "and opens it" logged "pr create --base main --head feature"
+: >"$work/stub/log"
+NOW=$((NOW + 300)) again "$work/retry/clone" >"$work/out" 2>&1
+check "five minutes later it asks again" logged "repo view"
+rm -f "$work/stub/create-fails" "$work/stub/create-error"
+# Only gh's own "no pull requests found" says the branch has none. A lookup refused any other way, such as the third within ten
+# minutes by MS Desk's gh, is asked of REST, and if that fails too, it stops before the push.
+new_repo "$work/unknown"; echo one >"$work/unknown/clone/one"; git -C "$work/unknown/clone" add one; git -C "$work/unknown/clone" commit -q -m "Add one"
+stub ""; refuse '^pr view feature '; echo "MS Desk gh: the same read was sent 2 times in the last 10 min, so this one is refused (exit 3)" >"$work/stub/refuse-says"
+own '{"full_name": "ourostack/example"}'; new_repo "$work/guarded"
+expect 0 "a branch whose lookup MS Desk's gh refuses" ouro "$work/guarded/clone" s --title "Add one" --body-file "$work/read-body.md"
+check "is looked up over REST" logged "api -X GET repos/ourostack/example/pulls -f state=open -f head=ourostack:feature"
+check "and goes to the pull request it has" outputs "PR already open: https://github.com/ourostack/example/pull/5"
+check "with no second opened" lacks "pr create"
+rm -f "$work/stub/rest-own"
+stub ""; refuse '^pr view feature |pulls -f state=open'
+expect 1 "a branch whose pull request can't be looked up" ouro "$work/unknown/clone" s --title "Add one" --body-file "$work/read-body.md"
+check "gets none opened" lacks "pr create"
+check "and nothing pushed" not_pushed "$work/unknown" feature
+check "and is told why" outputs "so this one is refused (exit 3)"
+check "and that an earlier run may have opened one" outputs "An earlier run may have opened one: look at https://github.com/ourostack/example/pulls?q=head:feature"
+rm -f "$work/stub/refuse-says"
+stub ""
+expect 0 "one gh says has none gets one" ouro "$work/unknown/clone" s --title "Add one" --body-file "$work/read-body.md"
+check "opened" logged "pr create --base main --head feature"
+merges_by '{"id":"q"}'
 refused="pr merge --auto"; expect 1 "one the queue won't take says so" published last3 "What it does."
 check "with the message before the wait" told_first
 refused="refUpdateRule|rules/branches/main --jq .*merge_queue"; expect 1 "one whose repository can't be read says so" published last4 "What it does."
@@ -3377,7 +3421,7 @@ one_writer_tests() (
 case "$*" in *refUpdateRule*) echo "false false --squash 0"; exit ;; esac
 case "$1 $2" in
   "repo view") echo "o/r main" ;;
-  "pr view") exit 1 ;;
+  "pr view") echo "no pull requests found for branch \"$3\"" >&2; exit 1 ;;
   "pr list") echo "${FAKE_OPEN_PRS:-[]}" ;;
   *) exit 0 ;;
 esac
@@ -3448,7 +3492,7 @@ case "$*" in
   "api --paginate --slurp repos/o/r/pulls/4565/files?per_page=100 "*) cat "${FAKE_FILES:-/dev/null}" ;;
   "pr view "*"--json title,body"*) echo 'titled "x", and its description starts "y"' ;;
   "pr view "*"--json "*files*) cat "$FAKE_MINE" ;;
-  "pr view "*) exit 1 ;;
+  "pr view "*) echo "no pull requests found for branch \"$3\"" >&2; exit 1 ;;
   "pr create "*) echo "https://github.com/o/r/pull/$FAKE_NEW" ;;
   "pr list "*changedFiles*) [ -z "${FAKE_NO_READ:-}" ] || exit 1; [ -z "${FAKE_SLOW:-}" ] || exec sleep 60; cat "$FAKE_OPEN" ;;
   "pr list "*) echo "[]" ;;
@@ -3581,8 +3625,8 @@ case "$*" in
   "repo view "*) echo "o/r main" ;;
   "pr view "*"--json comments"*) [ -n "${FAKE_OPEN:-}" ] || exit 1 ;;
   "pr view "*"--json title,body"*) echo 'titled "x", and its description starts "y"' ;;
-  "pr view "*"--json url,state,baseRefName"*) [ -n "${FAKE_OPEN:-}" ] || exit 1; echo "https://github.com/o/r/pull/50 main" ;;
-  "pr view "*) exit 1 ;;
+  "pr view "*"--json url,state,baseRefName"*) [ -n "${FAKE_OPEN:-}" ] || { echo "no pull requests found for branch \"$3\"" >&2; exit 1; }; echo "https://github.com/o/r/pull/50 main" ;;
+  "pr view "*) echo "no pull requests found for branch \"$3\"" >&2; exit 1 ;;
   "pr create "*) echo "https://github.com/o/r/pull/50" ;;
   "pr list "*) echo "[]" ;;
 esac
@@ -3723,7 +3767,7 @@ names_tests() (
 case "$*" in
   *refUpdateRule*) echo "false false --squash 0" ;;
   "repo view "*) echo "${FAKE_REPO:-ourostack/example} main" ;;
-  "pr view "*) exit 1 ;;
+  "pr view "*) echo "no pull requests found for branch \"$3\"" >&2; exit 1 ;;
   "pr list "*) echo "[]" ;;
   "api repos/ourostack/example --jq .private") echo "${FAKE_PRIVATE:-false}" ;;
   *contents/tools/internal-names/check.mjs) cat "$NAMES_TOOLS/check.mjs" ;;
@@ -3772,7 +3816,7 @@ case "$*" in
   *refUpdateRule*) echo "true true --squash 1" ;;
   "repo view "*) echo "o/r main" ;;
   "pr view "*"--json title,body"*) echo 'titled "x", and its description starts "y"' ;;
-  "pr view "*) exit 1 ;;
+  "pr view "*) echo "no pull requests found for branch \"$3\"" >&2; exit 1 ;;
   "pr create "*) echo "https://github.com/o/r/pull/9" ;;
   "pr list "*) echo "[]" ;;
 esac

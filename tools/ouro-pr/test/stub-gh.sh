@@ -15,8 +15,9 @@ gh_jq() { # gh_jq <filter> [file]
 }
 # A $STUB_DIR/clock file holds the time, for a test in which it moves.
 [ ! -f "$STUB_DIR/clock" ] || export OURO_PR_NOW="$(cat "$STUB_DIR/clock")"
-# A $STUB_DIR/refuse file holds a pattern: calls that match it are refused, as GitHub does when an allowance runs out.
-if [ -f "$STUB_DIR/refuse" ] && [[ "$*" =~ $(cat "$STUB_DIR/refuse") ]]; then echo "API rate limit already exceeded" >&2; exit 1; fi
+# A $STUB_DIR/refuse file holds a pattern: calls that match it are refused, as GitHub does when an allowance runs out, or with
+# what a $STUB_DIR/refuse-says file says.
+if [ -f "$STUB_DIR/refuse" ] && [[ "$*" =~ $(cat "$STUB_DIR/refuse") ]]; then cat "$STUB_DIR/refuse-says" >&2 2>/dev/null || echo "API rate limit already exceeded" >&2; exit 1; fi
 # A $STUB_DIR/stall file holds part of a call that isn't answered for a minute.
 if [ -f "$STUB_DIR/stall" ] && [[ "$*" == *"$(cat "$STUB_DIR/stall")"* ]]; then sleep 60; exit 1; fi
 # With a $STUB_DIR/comments file, issue 7's comments are kept there as GitHub returns them, and the script's own jq reads them. A
@@ -218,7 +219,7 @@ case "$*" in
       echo '{"number":8,"state":"OPEN","url":"https://github.com/ourostack/example/pull/8","baseRefName":"main"}' | gh_jq "${@: -1}"
       exit
     fi
-    [ -f "$STUB_DIR/pr" ] || exit 1
+    [ -f "$STUB_DIR/pr" ] || { echo "no pull requests found for branch \"$3\"" >&2; exit 1; }
     if [[ "$*" == *"headRefOid,changedFiles,statusCheckRollup"* || "$*" == *"headRefOid,statusCheckRollup"* ]]; then
       if [ -f "$STUB_DIR/late-check" ] || [ -f "$STUB_DIR/moved-base" ]; then
         n=$(($(cat "$STUB_DIR/workflow-reads" 2>/dev/null || echo 0) + 1)); echo "$n" >"$STUB_DIR/workflow-reads"

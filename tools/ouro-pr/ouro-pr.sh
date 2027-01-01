@@ -2778,6 +2778,28 @@ origin_repo() {
   else gh repo view "$at" --json nameWithOwner --jq .nameWithOwner; fi
 }
 
+# Runs a discovery read ($@: which repository this is, its default branch, whether it is a fork or public) and keeps its
+# answer for OURO_PR_DISCOVERY_SECONDS (290; 0 keeps nothing), for this folder and account. A run that failed is usually run
+# again at once, and asking the same again then looks like polling: MS Desk's gh refuses a third identical read within ten
+# minutes (.github#1399). Kept for a little under half that (the guard dates a read a moment after this does), a read is sent
+# at most twice in any ten minutes. A failure is never kept.
+remembered() {
+  local ttl=${OURO_PR_DISCOVERY_SECONDS:-290} dir="${HOME:-/nowhere}/.cache/ouro-pr-discovery" key file at now out
+  if ! [[ $ttl =~ ^[0-9]+$ ]] || [ "$ttl" = 0 ] || ! mkdir -p "$dir" 2>/dev/null ||
+    ! key=$(printf '%s\n' "$PWD" "${GH_HOST:-}" "${GH_REPO:-}" "${GH_CONFIG_DIR:-}" "${GH_TOKEN:-}${GITHUB_TOKEN:-}" "$@" | git hash-object --stdin 2>/dev/null); then
+    "$@"; return
+  fi
+  file=$dir/$key now=$(now_epoch)
+  if { read -r at && [[ $at =~ ^[0-9]+$ ]] && [ "$at" -le "$now" ] && [ $((now - at)) -lt "$ttl" ] && out=$(cat) && [ -n "$out" ]; } 2>/dev/null <"$file"; then
+    printf '%s\n' "$out"; return 0
+  fi
+  out=$("$@") || return
+  [ -n "$out" ] || return 0
+  find "$dir" -type f -mmin +60 -exec rm -f {} + 2>/dev/null || true
+  { printf '%s\n%s\n' "$now" "$out" >"$file.$$" && mv -f "$file.$$" "$file"; } 2>/dev/null || rm -f "$file.$$"
+  printf '%s\n' "$out"
+}
+
 # A probe PR carries the probe label, and gh pr create fails on a label the repository lacks, so make it first. --force
 # only updates the label's colour and description; a failure here is said, and gh pr create reports it if it matters.
 ensure_probe_label() {
@@ -3908,27 +3930,37 @@ fi
 branch=$(git symbolic-ref --short HEAD 2>/dev/null) || { say "not on a branch"; exit 2; }
 # A branch named probe/... is a probe, the same as --probe.
 case $branch in probe/*) probe=1 ;; esac
-# Each of these asks REST when GraphQL won't answer, which has its own hourly allowance.
-repo=$(gh repo view "$(git remote get-url origin)" --json nameWithOwner,defaultBranchRef,isFork --jq '[.nameWithOwner, .defaultBranchRef.name, .isFork] | join(" ")') ||
-  repo=$(gh api "repos/$(origin_repo)" --jq '"\(.full_name) \(.default_branch) \(.fork)"')
+# Each of these asks REST when GraphQL won't answer, which has its own hourly allowance. A retry reuses their answers.
+repo=$(remembered gh repo view "$(git remote get-url origin)" --json nameWithOwner,defaultBranchRef,isFork --jq '[.nameWithOwner, .defaultBranchRef.name, .isFork] | join(" ")') ||
+  repo=$(remembered gh api "repos/$(remembered origin_repo)" --jq '"\(.full_name) \(.default_branch) \(.fork)"')
 read -r origin_name default_base fork <<<"$repo"
 name=$origin_name
 pr_head=$branch
 if [ "$fork" = true ] || [ -n "${GH_REPO:-}" ]; then
   # Unlike gh pr, an unqualified gh repo view can ignore GH_REPO.
-  repo=$(gh repo view ${GH_REPO:+"$GH_REPO"} --json nameWithOwner,defaultBranchRef --jq '.nameWithOwner + " " + .defaultBranchRef.name') ||
+  repo=$(remembered gh repo view ${GH_REPO:+"$GH_REPO"} --json nameWithOwner,defaultBranchRef --jq '.nameWithOwner + " " + .defaultBranchRef.name') ||
     { say "couldn't read which repository this goes to, so nothing was pushed or opened. Try again."; exit 1; }
   read -r name default_base <<<"$repo"
   # A bare branch selects the upstream's own PR if it has a branch by that name.
   if [ "$name" != "$origin_name" ]; then pr_head="${origin_name%%/*}:$branch"; fi
 fi
+# GitHub opens no second pull request for a branch, but one that opened in a run cut off since would have a second one made
+# for it here, so only gh's own "no pull requests found" means there is none (.github#1399). Any other failure stops this.
+unknown_pr() {
+  say "couldn't read whether $branch has a pull request already, so this run pushed and opened nothing. An earlier run may have opened one: look at https://github.com/$name/pulls?q=head:$branch before you run this again."
+  exit 1
+}
 if ! pr=$(gh pr view "$pr_head" --json url,state,baseRefName --jq 'select(.state == "OPEN") | [.url, .baseRefName] | join(" ")' 2>&1); then
-  if grep -qiE "$CALLS_SPENT" <<<"$pr"; then
+  if grep -q '^no pull requests found for branch ' <<<"$pr"; then pr=""
+  else
+    # Asked again over REST, whatever the refusal: GraphQL's allowance spent, MS Desk's gh refusing a third identical read, or a
+    # branch named with only digits, which gh pr view takes for a pull request's number.
+    lookup_said=$pr
     # The filter names only an owner, who can have a branch by this name in another repository too.
     pr=$(gh api -X GET "repos/$name/pulls" -f state=open -f "head=${origin_name%%/*}:$branch" --jq '.[] | "\(.head.repo.full_name // "") \(.html_url) \(.base.ref)"') ||
-      { say "couldn't read whether $branch has a pull request already, so nothing was pushed or opened. Try again."; exit 1; }
+      { printf '%s\n' "$lookup_said" >&2; unknown_pr; }
     pr=$(awk -v from="$origin_name" 'tolower($1) == tolower(from) {print $2, $3; exit}' <<<"$pr")
-  else pr=""; fi
+  fi
 fi
 read -r url pr_base <<<"$pr"
 # Updating a PR does not retarget it.
@@ -4082,7 +4114,7 @@ fi
 # A public ourostack repository names no internal app, repository or organization, and its CI says so only once the
 # text is public. So read the title, body and commit messages here first, with main's copy of the same check and list
 # (.github#528). An open pull request's title and body are already public, so only its commits are read.
-if [[ "$name" == ourostack/* ]] && [ "$(gh api "repos/$name" --jq .private 2>/dev/null)" = false ]; then
+if [[ "$name" == ourostack/* ]] && [ "$(remembered gh api "repos/$name" --jq .private 2>/dev/null)" = false ]; then
   if names_checker; then
     named=""
     [ -n "$url" ] || names_in_text "$title" "$body_file"
