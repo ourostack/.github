@@ -1840,7 +1840,7 @@ test("a dropped PR isn't offered while somebody is on it, it's on hold, or a box
     ["an old commit, force-pushed less than an hour ago", { forcePushed: { nodes: [{ createdAt: "2026-12-29T02:30:00Z" }] } }],
     ["its writer said something less than an hour ago, before the drop", and(writer("Nearly there.", "2026-12-29T01:30:00Z")), { now: "2026-12-29T02:05:00Z" }],
     ["somebody else took it out", { lastMove: { nodes: [{ __typename: "RemovedFromMergeQueueEvent", createdAt: "2026-12-29T02:00:00Z", actor: { login: "somebody" } }] } }],
-    ["it failed its own tests", and(keeperSaid("<!-- ourostack:rearm-merges:own-tests -->", "2026-12-29T01:59:58Z"))],
+    ["it failed its own tests, and its writer may still be there", and(keeperSaid("<!-- ourostack:rearm-merges:own-tests -->", "2026-12-29T01:59:58Z")), { now: "2026-12-29T03:55:00Z" }],
     ["a draft", { isDraft: true }],
     ["a fork", { isCrossRepository: true }],
     ["comments that weren't read", { comments: { ...takenOut().comments, totalCount: 101 } }],
@@ -1888,6 +1888,7 @@ test("a dropped PR isn't offered while somebody is on it, it's on hold, or a box
     ["its issue's claim lapsed, whatever a drain asked its holder since", {}, { issue: [writer(claim("a"), "2026-12-28T08:38:00Z"), writer("In hand: I'm following #8.\n\n<!-- ouro-drain-status -->", "2026-12-29T00:30:00Z"), writer("For a: #8 conflicts now. Please settle it.\n\n<!-- ouro-drain-status: ourostack-tooling-drain -->", "2026-12-29T03:00:00Z")] }],
     ["a drain's older note is nobody", and(writer("Please reconcile.\n<!-- ouro-drain-status -->", "2026-12-29T02:10:00Z"))],
     ["what its writer said is an hour old", and(writer("Settling this now.", "2026-12-29T02:10:00Z")), { now: "2026-12-29T03:11:00Z" }],
+    ["it failed its own tests two hours ago, and conflicts since", and(keeperSaid("<!-- ourostack:rearm-merges:own-tests -->", "2026-12-29T01:59:58Z")), { now: "2026-12-29T04:05:00Z" }],
     ["a claim that was released", and(writer(claim("a"), "2026-12-28T12:00:00Z"), writer("Released by a.\n\n<!-- ouro-claim-release: a -->", "2026-12-28T12:30:00Z"))],
     ["a claim in a commit that was released", {}, { refs: { 8: inGit([claim("a"), "2026-12-28T12:00:00Z"], [released("a"), "2026-12-28T12:30:00Z"]) } }],
     ["a claim in a comment that was released in a commit", and(writer(claim("a"), "2026-12-28T12:00:00Z")), { refs: { 8: inGit([released("a"), "2026-12-28T12:30:00Z"]) } }],
@@ -1991,6 +1992,27 @@ test("pull-request dependency reads do not fail the keeper, and shared blockers 
 // One the queue dropped at that time.
 const droppedOn = (at, over = {}) => dropped({
   timelineItems: { nodes: [{ createdAt: at }] }, lastMove: { nodes: [{ __typename: "RemovedFromMergeQueueEvent", createdAt: at, actor: { login: "ouro-merge-keeper" } }] }, ...over,
+});
+
+test("one that failed its own tests and then conflicts is offered with both said, once, and the log says why another is passed over (#1411)", (t) => {
+  const failed = and(keeperSaid("<!-- ourostack:rearm-merges:own-tests -->", "2026-12-29T01:59:58Z"));
+  const now = "2026-12-29T04:05:00Z";
+  for (const mergeMethod of ["MERGE", "REBASE"]) {
+    const [, [, { b }]] = offers(t, dropped({ ...failed, mergeQueue: { configuration: { mergeMethod } } }), { now });
+    assert.match(b, /^\*\*This is out of the merge queue because its own tests failed there.*also makes sure that what failed there passes now, and then runs `gh ouro-pr merge https:\/\/github\.com\/o\/r\/pull\/8`/);
+    assert.doesNotMatch(b, /turns auto-merge back on/, mergeMethod);
+  }
+  const given = (over) => offers(t, dropped({ ...failed, ...offeredBy("2026-12-29T04:05:00Z"), mergeable: "MERGEABLE", ...over }), { now: "2026-12-29T09:00:00Z" });
+  assert.deepEqual(given(), [], "its conflict is gone, its failure isn't");
+  assert.equal(given(offeredBy("2026-12-29T01:30:00Z")).length, 1, "offered in the queue, for a conflict that is gone");
+  const answered = { comments: { totalCount: 3, nodes: [...failed.comments.nodes, writer("Fixing that test now.", "2026-12-29T02:50:00Z")] } };
+  assert.deepEqual(offers(t, dropped(answered), { now }), [], "its writer answered less than two hours ago");
+  assert.equal(given({ commits: { nodes: [{ commit: { oid: "n", committedDate: "2026-12-29T05:00:00Z" } }] } }).length, 1, "somebody pushed, so the offer ends");
+  const why = (over, at = now) => { const logs = []; offers(t, dropped(over), { now: at, log: (line) => logs.push(line) }); return logs.join("\n"); };
+  assert.match(why({ labels: { nodes: [{ name: "hold" }] } }), /didn't look at o\/r#8: it's labelled as on hold/);
+  assert.match(why({ assignees: { totalCount: 1 } }), /o\/r#8: it's assigned/);
+  assert.match(why(failed, "2026-12-29T03:30:00Z"), /o\/r#8: it failed its own tests, and its writer may still be there/);
+  assert.match(why(and(writer("Look again by: 2026-12-29T09:00Z", "2026-12-28T13:00:00Z"))), /o\/r#8: it's to be looked at later/);
 });
 
 test("every one that nobody has is offered, urgent ones first, then the longest wait, ten in a run (#1346)", (t) => {
