@@ -28,8 +28,8 @@ def flags(args):
     return given
 
 
-def repository(given):
-    """owner/name, from the flag, GH_REPO, or the folder's remotes in the order gh looks at them."""
+def address(given):
+    """The repository as it's written in the flag, GH_REPO, or the folder's remotes in the order gh looks at them."""
     named = given.get("--repo") or os.environ.get("GH_REPO")
     if not named:
         lines = subprocess.run(["git", "config", "--get-regexp", r"^remote\..*\.(url|gh-resolved)$"], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=5).stdout.splitlines()
@@ -45,7 +45,12 @@ def repository(given):
         if not named:
             order = [chosen, "upstream", "github", "origin"] + sorted(urls)
             named = next(urls[r] for r in order if r in urls)
-    return re.search(r"([\w.-]+/[\w.-]+?)(?:\.git)?/?$", named)[1]
+    return named
+
+
+def repository(given):
+    """owner/name of that one."""
+    return re.search(r"([\w.-]+/[\w.-]+?)(?:\.git)?/?$", address(given))[1]
 
 
 def query(title, repo):
