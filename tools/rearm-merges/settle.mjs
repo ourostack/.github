@@ -99,7 +99,7 @@ function freeLeftovers(repo, log) {
     const kept = claimsAt(repo, tip);
     if (claimOn(kept)?.session !== SESSION) continue;
     const head = /<!-- ouro-settle: ([0-9a-f]+) trying -->/.exec(kept.findLast((c) => c.body.includes(`<!-- ouro-claim: ${SESSION} -->`)).body)?.[1];
-    if (release(repo, number, tip, head, "unfinished", "trying it was cut off. Nothing was pushed.")) log(`#${number}: freed it from a pass that was cut off`);
+    if (release(repo, number, tip, head, "unfinished", "trying it was cut off.")) log(`#${number}: freed it from a pass that was cut off`);
   }
 }
 

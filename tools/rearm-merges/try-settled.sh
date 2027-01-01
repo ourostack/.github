@@ -15,7 +15,7 @@ compiles() { cargo clippy --workspace --all-targets --locked -- -D warnings > "$
 if ! compiles "$results/clippy.log"; then
   tail -n 100 "$results/clippy.log"
   # Cargo says "error" for a failed download or a full disk too, but only the compiler gives a line of code.
-  grep -qE '^ +--> ' "$results/clippy.log" || exit 1
+  grep -qE '^ +--> |lock file .* needs to be updated|failed to parse (lock file|manifest)' "$results/clippy.log" || exit 1
   git checkout -q --detach "$base"
   compiles "$results/clippy-base.log" || exit 1 # main is broken, and this can't be judged
   verdict "no: it doesn't compile cleanly"

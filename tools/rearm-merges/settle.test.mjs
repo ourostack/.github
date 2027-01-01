@@ -194,13 +194,15 @@ test("what the script wrote in its claim doesn't keep a box from being offered i
   assert.equal(wrote.length, 2);
 });
 
-test("the script's own claim doesn't keep the offer up once its conflict is settled", () => {
+test("the offer stays after the script settled it, in case its checks fail, until it's queued", () => {
   const kept = [{ sha: "1".repeat(40), commit: { message: claimText("c"), committer: { date: ago(0.3) } }, author: { login: "ouro-merge-keeper" } }];
   const wrote = [];
   setTransport((query) => query.startsWith("GET") ? kept : query.startsWith("mutation") ? (wrote.push(query), {}) : { repository: { label: { id: "L" } } });
   const offered = { labels: { nodes: [{ name: "dev-box" }] }, labelled: { nodes: [{ label: { name: "dev-box" }, actor: { login: "ouro-merge-keeper" }, createdAt: ago(1) }] } };
-  offerDropped([pull("c", { id: "P", mergeable: "MERGEABLE", ...offered })], { now, log() {}, repos: [REPO] });
-  assert.equal(wrote.filter((query) => query.includes("removeLabels")).length, 1);
+  for (const [isInMergeQueue, ended] of [[false, 0], [true, 1]]) {
+    offerDropped([pull("c", { id: "P", mergeable: "MERGEABLE", isInMergeQueue, ...offered })], { now, log() {}, repos: [REPO] });
+    assert.equal(wrote.filter((query) => query.includes("removeLabels")).length, ended);
+  }
 });
 
 test("the workflow gives no token to the job that runs a pull request's code", () => {
