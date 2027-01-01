@@ -7,7 +7,7 @@ import { mock, test } from "node:test";
 import { recordText } from "../queue-flakes/queue-flakes.mjs";
 import { baseConflictChecker, checkBaseConflict } from "./base-conflicts.mjs";
 import { queueClashes } from "./queue-clashes.mjs";
-import { addsTest, blamedByAMac, failsItsOwnTests as judgeQueue, removals, removeOwnFailures, saysChance, whatFailed, whyItLeft } from "./own-tests.mjs";
+import { addsTest, blamedByAMac, failsItsOwnTests as judgeQueue, jobLogPath, removals, removeOwnFailures, saysChance, whatFailed, whyItLeft } from "./own-tests.mjs";
 import {
   RULESET,
   CLOUD_LINE,
@@ -3076,4 +3076,12 @@ test("own tests: a build a Mac has blamed is taken out, and one it only failed i
   const shared = blamedByAMac(queue(build(1, piece(1, "SUCCESS", "Piece 1/8 passed"), piece(2, "NEUTRAL"), piece(3, "SUCCESS", "Piece 3/8 passed"), whole("FAILURE", "The Mac tests fail with this change"))));
   assert.deepEqual([shared.what, shared.url], ["a::broken", "https://example.test/2"], "of the Macs that shared a build, the one that failed");
   assert.equal(blamedByAMac({}), null);
+});
+
+test("a job's log is read from either form of its page, and anything else says what it got", () => {
+  assert.equal(jobLogPath("https://github.com/o/r/actions/runs/53028426620/job/164211205568"), "repos/o/r/actions/jobs/164211205568/logs");
+  // A check for a job that never started links here (ourostack/ouroboros, 2026-12-31); it threw "object null is not iterable".
+  assert.equal(jobLogPath("https://github.com/o/r/runs/164215784744"), "repos/o/r/actions/jobs/164215784744/logs");
+  assert.throws(() => jobLogPath("https://github.com/o/r/pull/7"), /not a job's page: https:\/\/github.com\/o\/r\/pull\/7/);
+  assert.throws(() => jobLogPath(undefined), /not a job's page/);
 });
