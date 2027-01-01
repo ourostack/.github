@@ -58,6 +58,18 @@ test("whichever comes first: what it names has finished, and the time is still a
   assert.equal(judged(both, [], { done: ["ourostack/app#12", "ourostack/app#13"] }).act, LOOK);
 });
 
+test("a wait Desk follows needs no time, and any other still gets a look (ourostack/poopalz#603)", () => {
+  for (const line of ["Waits for ourostack/app#12 to close", "Waits for #12 to merge and #13 to be released in v2-*.", "**Waits for https://github.com/ourostack/app/pull/12 to merge**", "Waits for https://github.com/ourostack/app/actions/runs/34", "Waits for 2027-01-05"])
+    assert.deepEqual(judged("A page.", [said(`It can't be drawn yet.\n\n${line}\n\nMore below.`)]), { act: LEAVE, why: "Desk follows what it waits for" }, line);
+  for (const line of ["Waits for the next release", "Waits for #12 and somebody to try it", "This waits for #12 to close", "> Waits for #12 to close", "```\nWaits for #12 to close\n```",
+    "Waits for #12 to merge\nWaits for the next release", "Waits for #12 to merge <!-- a note -->", "Waits for 2027-13-45", "Waits for 2027-01-05T25:00Z"])
+    assert.equal(judged("A page.", [said(line)]).why, "no time", line);
+  assert.equal(judged("A page.", [said("Waits for #12 to close", undefined, { author_association: "NONE", user: { login: "someone" } })]).why, "no time", "a stranger's");
+  const later = (count) => [said("Waits for #12 to close"), ...Array.from({ length: count }, () => said("Still here."))];
+  assert.equal(judged("A page.", later(29)).act, LEAVE);
+  assert.equal(judged("A page.", later(30)).act, LOOK, "Desk reads only the last 30 comments");
+});
+
 test("a wait that's half over keeps its time (ourostack/ouro-ui#7871)", () => {
   for (const line of ["Start once #12 is in a core release and this kit draws the list.", "#12 merging and being released ends the wait.", "The wait ends when a release has #12.", "Ends when #12 or what replaces it merges.",
     "The wait ends when #12 merges and somebody has tried it.", "Waits for #12.\nIt also waits for the 2.0 release.", "Waits for #12; then the 2.0 release.", "Waits for #12\nand the 2.0 release."]) assert.equal(judged(line + AHEAD, [], TWELVE).act, LEAVE, line);

@@ -7,7 +7,7 @@
 //
 // It asks for a look in a comment. Desk's drains wake for a bot's comment that says something new. Programs that read the newest `Look
 // again by:` in the comments find this one's, which has come. Dev Boxes do neither, so nothing is built until somebody has looked.
-//   no time    nothing on the issue gives a time a program can read
+//   no time    nothing on the issue gives a time a program can read, or a `Waits for` line that Desk follows without one
 //   finished   the newest time is still ahead, often as a guess, but all that the line beside it waits for has merged or closed
 //   news       the time is still ahead, but somebody has commented since the wait was written, maybe with what it waits for (#1415).
 //              One look for each wait, and none where a person's words may have set the date or the stop
@@ -29,8 +29,7 @@ const BOT = "ouro-merge-keeper[bot]";
 // These hold an issue for more than a wait, and some are a person's.
 const OTHER_HOLD = /\b(hold|blocked|paused?|parked|probe|needs?|do[- ]not|don'?t|question|decision|human|person)\b|\bwaiting\b.*\w/i;
 
-/** The text a reader sees as the writer's own: no code, quotes or hidden notes. */
-function prose(body) {
+function unfenced(body) {
   let fence;
   const lines = (body ?? "").split(/\r?\n/).filter((line) => {
     const ticks = line.match(/^ {0,3}(`{3,}|~{3,})/)?.[1];
@@ -38,8 +37,10 @@ function prose(body) {
     if (fence) { if (ticks?.startsWith(fence) && !line.trim().slice(ticks.length)) fence = undefined; return false; }
     return true;
   });
-  return lines.join("\n").replace(/<!--[\s\S]*?(-->|$)/g, "").split("\n").filter((line) => !/^\s*>/.test(line));
+  return lines;
 }
+/** The text a reader sees as the writer's own: no code, quotes or hidden notes. */
+const prose = (body) => unfenced(body).join("\n").replace(/<!--[\s\S]*?(-->|$)/g, "").split("\n").filter((line) => !/^\s*>/.test(line));
 
 const TIME_LINE = /^[\s*_-]*look again by\b/i;
 const TIME = /(?:^[\s*_-]*|[.,!?;][*_]*\s+[*_]*)look again by[:*_\s`]+(\d{4}-\d\d-\d\d)[T ](\d\d:\d\d)(?::\d\d)?(?:Z| UTC)\b/gi;
@@ -85,6 +86,16 @@ function onlyRefs(sentence, repo) {
 const TWO_FORMS = /^ {0,3}Look again by:[ \t]*\d{4}-\d\d-\d\d(T\d\d:\d\dZ| \d\d:\d\d(Z| UTC))\s*$/;
 /** Whether each of a text's times is in a form Desk's drains read, so that one brings them when it comes. */
 const wakes = (body) => prose(body).every((line) => !times(line).length || TWO_FORMS.test(line));
+
+const AWAITED = String.raw`(?:R(?: to (?:be )?(?:merged?|closed?|released in \S+))?|https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/actions\/runs\/\d+(?: to (?:end|finish))?|\d{4}-\d\d-\d\d(?:[T ]\d\d:\d\d)?(?:Z| UTC)?)`;
+const FOLLOWED = new RegExp(`^waits for ${AWAITED}(?:(?:,? and |, )${AWAITED})*\\.?$`, "i");
+const DESK_READS = 30; // comments, the newest
+/** Whether Desk follows what a text waits for, such as `Waits for owner/repo#12 to close` on a line of its own. It starts somebody when
+ * that has happened, so it needs no time. In each text it reads only the last such line, hidden ones too. */
+function followed(body) {
+  const line = unfenced(body).map((text) => text.replace(/\*\*|`/g, "").trim()).findLast((text) => /^waits for /i.test(text))?.replace(REF, "R");
+  return line !== undefined && FOLLOWED.test(line) && (line.match(/\b\d{4}-\d\d-\d\d(?:[T ]\d\d:\d\d)?/g) ?? []).every((at) => !Number.isNaN(Date.parse(at)));
+}
 
 // Agents post from the same account as the person they work for, so only the words tell that a person gave a date. That date stands.
 const PERSON = /\b(person|people|owner|maintainer|human|operator)('s)?\b.*\b(gave|set|said|says|asks?|asked|decided?|decision|wants?|answer|approval|yes|stop)\b|\b(?!(?:Nobody|Somebody|Whoever|Anyone|It|This|That|What|GitHub|Desk)\b)[A-Z][a-z]+ ((has|had) )?(said|asked|decided|chose|picked|wants|wanted|gave|set|told)\b|\b(?!It's)[A-Z][a-z]+'s (date|day|call|yes|answer|decision|word|request)\b|\b[Pp]er [A-Z][a-z]|^[A-Z][a-z]+: (not|no|only|wait|hold|leave)\b/;
@@ -197,6 +208,7 @@ function judgeWait({ issue, comments, labelled, claim, done, now }) {
   const ahead = all.length > 0 && isAhead(all.at(-1), now);
   if (ahead && !finished) return leave("its time is ahead");
   if (!finished && all.length && notes.filter((body) => times(body).includes(all.at(-1))).some(wakes)) return leave("its time has passed, which brings somebody by itself");
+  if (!all.length && spoken({ issue, comments: comments.slice(-DESK_READS) }).some(followed)) return leave("Desk follows what it waits for");
   const told = new Set(mine.flatMap(({ body }) => body?.match(FINISHED)?.[1].split(" ") ?? []));
   const asks = mine.filter((c) => c.body?.includes(NO_TIME) && c.created_at >= labelled);
   // Once for what has finished, whoever puts which time beside it afterwards. Three times for no time, at least a day apart.
