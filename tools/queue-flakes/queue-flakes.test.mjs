@@ -251,6 +251,24 @@ test("a pull request's failure is recorded once, and when it passes a day later"
   assert.deepEqual(look(api, { since: Date.parse("2026-12-30T10:00:00Z"), queue: false }), []);
 });
 
+test("a run GitHub can't read doesn't hide the ones after it, and one nothing happened to isn't read", () => {
+  const ours = { ...clone(rerun.failed), event: "pull_request", head_branch: "fix-it", head_repository: { full_name: repo } };
+  const big = { ...ours, id: 1, created_at: "2026-12-28T00:00:00Z" };
+  const since = Date.parse("2026-12-29T07:10:00Z");
+  const reads = (updated_at) => {
+    const api = github({ runs: [{ ...big, updated_at }, ours], jobs: rerun.jobs, logs: { 162726667365: rerun.log.join("\n") } });
+    const { get } = api, asked = [];
+    api.get = (path) => {
+      if (path.includes("/runs/1/jobs")) { asked.push(path); throw new Error("gh: Server Error (HTTP 502)"); }
+      return get(path);
+    };
+    const done = look(api, { since, queue: false });
+    return [done.length, Boolean(done.failed), asked.length];
+  };
+  assert.deepEqual(reads("2026-12-29T09:00:00Z"), [1, false, 1]);
+  assert.deepEqual(reads("2026-12-29T03:00:00Z"), [1, false, 0]);
+});
+
 test("a record on somebody's issue doesn't make their older words about another test say this one fails by chance", () => {
   const ours = { ...clone(rerun.failed), event: "pull_request", head_branch: "fix-it", head_repository: { full_name: repo } };
   const log = rerun.log.join("\n"), [name] = testsIn(log);
