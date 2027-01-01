@@ -57,8 +57,44 @@ export function settleHunk([ours, base, theirs]) {
   return merged.status === 0 ? fromLines(merged.stdout) : null;
 }
 
+// Rust's `use path::{a, b};`, with what is before it on its line. One with a comment in it is left alone.
+const IMPORTS = /^([ \t]*(?:pub(?:\([^)\n]*\))? )?use [\w:]+::)\{([^;/]*)\};$/gm;
+
+// The names in a list, split at its own commas: "a, b::{c, d}" holds two.
+function names(list) {
+  let depth = 0, name = "";
+  const all = [];
+  for (const c of `${list},`) {
+    depth += (c === "{") - (c === "}");
+    if (c === "," && !depth) { if (name.trim()) all.push(name.trim().replace(/\s+/g, " ")); name = ""; } else name += c;
+  }
+  return all;
+}
+
+// The attributes right above what starts at `index`, such as #[cfg(unix)]: a name added to the list would come under them.
+const attributes = (text, index) => /(?:(?<=^|\n)[ \t]*#\[.*\]\n)*$/.exec(text.slice(0, index).slice(-500))?.[0] ?? "";
+
+// A list both sides changed has one answer: what either added, without what either took out. Kept as text, both lists stayed, and the names in both
+// didn't compile (ourostack/ouroboros#5670). So each such list is made the same in all three texts first, and no conflict is left in it.
+export function settleImports(texts) {
+  const lists = texts.map((text) => {
+    const found = new Map();
+    for (const { 1: path, 2: list, index } of text.matchAll(IMPORTS)) found.set(path, found.has(path) ? null : Object.assign(names(list), { under: attributes(text, index) }));
+    return found;
+  });
+  const settled = new Map();
+  for (const [path, was] of lists[0]) {
+    const [ours, theirs] = [lists[1].get(path), lists[2].get(path)];
+    if (!was || !ours || !theirs || ours.under !== was.under || theirs.under !== was.under || [ours, theirs].some((list) => String(list) === String(was))) continue;
+    const all = [...new Set([...ours, ...theirs])].filter((name) => !was.includes(name) || (ours.includes(name) && theirs.includes(name)));
+    if (all.length) settled.set(path, all.sort());
+  }
+  return texts.map((text) => text.replace(IMPORTS, (all, path) => (settled.has(path) ? `${path}{${settled.get(path).join(", ")}};` : all)));
+}
+
 // The whole file, or null.
 export function settleFile(texts, path, { mergiraf = "mergiraf" } = {}) {
+  if (path.endsWith(".rs")) texts = settleImports(texts);
   for (const merge of [byStructure, byGit]) {
     const { status, stdout } = merge(texts, path, mergiraf);
     // Git's status is the number of conflicts, and a negative one (255 here) is an error, as is being stopped.

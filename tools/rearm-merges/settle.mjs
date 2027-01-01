@@ -26,6 +26,9 @@ const AT_ONCE = 3;
 // Left for the claims and the job's other steps, of its 15 minutes: Ouroboros 1-1, #1403; a guess.
 const LOOK_MS = 8 * 60 * 1000;
 const UNFINISHED_TRIES = 2;
+// Raise this when merge-words.mjs finds better answers, and what it got wrong before is tried once more.
+// 2: import lists (#1443). Before, a try that failed said only "no".
+const RULES = 2;
 
 const note = (head, how) => `<!-- ouro-settle: ${head} ${how} -->`;
 export const claimText = (head) => `Claimed by ${SESSION}: building this now.\n\nA script is settling its conflict with main.\n\n${note(head, "trying")}\n<!-- ouro-claim: ${SESSION} -->`;
@@ -80,12 +83,12 @@ export function writeClaim(repo, number, tip, text) {
   }
 }
 
-const release = (repo, number, tip, head, how, why) => writeClaim(repo, number, tip, releaseText(head, how, why));
+const release = (repo, number, tip, head, how, why) => writeClaim(repo, number, tip, releaseText(head, how === "no" ? `no ${RULES}` : how, why));
 
 // Why not to try this commit again, or null.
 export function triedBefore(kept, head) {
   const said = kept.filter((c) => /^<!-- ouro-claim-release: /m.test(c.body));
-  if (said.some((c) => c.body.includes(note(head, "no")))) return "a script tried it and couldn't";
+  if (said.some((c) => c.body.includes(note(head, `no ${RULES}`)))) return "a script tried it and couldn't";
   return said.filter((c) => c.body.includes(note(head, "unfinished"))).length >= UNFINISHED_TRIES ? "trying it never finished" : null;
 }
 
