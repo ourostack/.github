@@ -1014,6 +1014,7 @@ drop_second_claims() {
 # Takes this run's gh user off issue $2 for session $3. Sessions share GitHub accounts, so this may take off the user of a
 # session that has just claimed the issue. A claim assigns after it's posted, so one posted after the read below assigns
 # itself. One posted before it is seen here, and put back, unless it's the holder in restoring with no claim since judged_claims: it had no assignment.
+# A holder that runs claim again in the seconds before the removal assigns without claiming anew, and the same account can't tell that apart.
 restoring=""
 unassign_user() {
   local name=$1 n=$2 session=$3 got events who
