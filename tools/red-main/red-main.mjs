@@ -418,8 +418,9 @@ async function cannotRun(repo, workflows, get) {
 
 // The workflows a main is red for now, longest first: { workflow, name, sha, at, url } of each one's first failed push since it
 // last passed on main. Only a push opens a red, and a later pass clears it whatever started it, such as a schedule or a person
-// (#1328), when its commit is the failed one or comes after it. A pull request's or a merge queue's run clears nothing. It reads the failures and the last pass of each workflow that failed instead of a whole window, because
-// a busy main's last 100 runs cover a few hours.
+// (#1328), when it ran the jobs that failed, on the failed commit or a later one. A pull request's or a merge queue's run clears
+// nothing. It reads the failures and the last pass of each workflow that failed instead of a whole window, because a busy
+// main's last 100 runs cover a few hours.
 export async function redNow(repo, branch, get = ghGet) {
   const list = async (from, query) => (await get(`/repos/${repo}/actions/${from}?branch=${encodeURIComponent(branch)}&${query}`)).workflow_runs;
   const pushes = (from, query) => list(from, `event=push&${query}`);
@@ -444,21 +445,44 @@ export async function redNow(repo, branch, get = ghGet) {
   const gone = await cannotRun(repo, [...unfixed.keys()], get);
   return [...unfixed.values()].filter((f) => !gone.has(f.workflow));
 
-  // One workflow's failed pushes that no pass started another way has cleared. A pass is compared with the newest failure before
-  // it, because whatever contains that commit contains the earlier ones.
+  // One workflow's failed pushes that no pass started another way has cleared, oldest first. A pass is compared with the newest
+  // failure before it, because whatever contains that commit contains the earlier ones. It clears only what it ran: a schedule's
+  // run can succeed with every job but one skipped. Runs started the same way mostly skip the same jobs, so of each only the
+  // newest few are read.
   async function afterOtherPass(id, failed) {
+    let left = failed.sort((a, b) => ms(a.created_at) - ms(b.created_at));
+    const read = {};
     // A fork's pull request can come from a branch that is also called main.
-    const others = (await list(`workflows/${id}/runs`, "status=success&per_page=100")).filter((p) => p.event !== "push" && !p.event.startsWith("pull_request"));
-    const compared = new Set();
-    for (const p of others.sort((a, b) => ms(b.created_at) - ms(a.created_at))) {
-      const before = failed.filter((r) => ms(r.created_at) < ms(p.created_at)).sort((a, b) => ms(b.created_at) - ms(a.created_at));
+    const others = (await list(`workflows/${id}/runs`, "status=success&per_page=100"))
+      .filter((p) => p.event !== "push" && !p.event.startsWith("pull_request"))
+      .sort((a, b) => ms(b.created_at) - ms(a.created_at))
+      .filter((p) => (read[p.event] = (read[p.event] ?? 0) + 1) <= 3);
+    for (const p of others) {
+      const before = left.filter((r) => ms(r.created_at) < ms(p.created_at));
       if (!before.length) break;
-      const pair = `${before[0].head_sha}...${p.head_sha}`;
-      if (compared.has(pair)) continue;
-      compared.add(pair);
-      if (before[0].head_sha === p.head_sha || (await contains(pair))) return failed.filter((r) => !before.includes(r));
+      const newest = before.at(-1).head_sha;
+      if (newest !== p.head_sha && !(await contains(`${newest}...${p.head_sha}`))) continue;
+      const jobs = await jobsOf(p);
+      const ran = new Set(jobs.filter((j) => !["skipped", "cancelled"].includes(j.conclusion)).map((j) => j.name));
+      // A failed job it doesn't list was renamed, split or removed by the fix, but only if it skipped none: a skipped matrix is
+      // listed once, without its jobs' names.
+      const whole = jobs.every((j) => ran.has(j.name));
+      const redone = (j) => PASSED.has(j.conclusion) || ran.has(j.name) || whole;
+      // It stops at the first one that stands, because the workflow is red from there on whatever came later.
+      let cleared = 0;
+      while (cleared < before.length && (await jobsOf(before[cleared])).every(redone)) cleared++;
+      left = left.slice(cleared);
     }
-    return failed;
+    return left;
+  }
+
+  async function jobsOf(r) {
+    const all = [];
+    for (let page = 1; ; page++) {
+      const { jobs } = await get(`/repos/${repo}/actions/runs/${r.id}/attempts/${r.run_attempt ?? 1}/jobs?per_page=100&page=${page}`);
+      all.push(...jobs);
+      if (jobs.length < 100) return all;
+    }
   }
 
   async function contains(pair) {

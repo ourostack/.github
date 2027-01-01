@@ -583,6 +583,7 @@ test("a later pass on main clears a failed push whatever started it, but not fro
   const of = (id, sha, conclusion, min, event) => run(sha, "casks", conclusion, min, min + 5, { id, workflow_id: 1, path: ".github/workflows/casks.yml", event });
   const order = ["old", "bad", "worse", "fix"];
   const failed = [of(2, "bad", "failure", 10, "push"), of(3, "worse", "failure", 20, "push")];
+  const jobs = { 2: { lint: "success", test: "failure" }, 3: { lint: "failure", test: "success" } };
   const red = async (...others) => {
     const get = async (path) => {
       if (path.includes("/workflows/1/runs?")) return { workflow_runs: path.includes("event=push") ? [] : others };
@@ -590,7 +591,8 @@ test("a later pass on main clears a failed push whatever started it, but not fro
       const [, a, b] = /compare\/(\w+)\.\.\.(\w+)/.exec(path) ?? [];
       if (b === "lost") throw new Error("404 Not Found");
       if (a) return { status: order.indexOf(b) > order.indexOf(a) ? "ahead" : "behind" };
-      if (path.includes("/jobs?")) return failedJob();
+      const id = /runs\/(\d+)\/attempts\/1\/jobs/.exec(path)?.[1];
+      if (id) return { jobs: Object.entries(others.find((o) => o.id === Number(id))?.jobs ?? jobs[id] ?? { lint: "success", test: "success" }).map(([name, conclusion], i) => ({ id: i + 1, name, conclusion, runner_id: 5 })) };
       if (path.includes("/annotations")) return [];
       if (path.endsWith("/logs")) return "1 test failed";
       if (path.includes("/contents/")) return [{ path: failed[0].path }];
@@ -606,4 +608,12 @@ test("a later pass on main clears a failed push whatever started it, but not fro
   assert.deepEqual(await red(of(4, "lost", "success", 30, "workflow_dispatch")), ["bad"], "a commit GitHub no longer has");
   assert.deepEqual(await red(of(4, "fix", "success", 30, "pull_request")), ["bad"], "a fork's branch called main");
   assert.deepEqual(await red(of(5, "old", "success", 40, "workflow_dispatch"), of(4, "fix", "success", 30, "schedule")), [], "an older commit's later pass hides nothing");
+  // ouroboros's coverage.yml: its daily run succeeds with every job but one skipped.
+  const part = (ran) => ({ ...of(4, "fix", "success", 30, "schedule"), jobs: { lint: "skipped", test: "skipped", canary: "success", ...ran } });
+  assert.deepEqual(await red(part({})), ["bad"], "a pass that skipped the failed jobs");
+  assert.deepEqual(await red(part({ test: "success" })), ["worse"], "a pass that ran only the first failure's job");
+  // homebrew-tap's fix split its one job over two machines.
+  const split = (jobs) => ({ ...of(4, "fix", "success", 30, "schedule"), jobs });
+  assert.deepEqual(await red(split({ "lint (a)": "success", "lint (b)": "success", tests: "success" })), [], "the fix renamed the failed jobs");
+  assert.deepEqual(await red(split({ canary: "success", "test (${{ matrix.os }})": "skipped" })), ["bad"], "a skipped matrix is listed without its jobs' names");
 });
