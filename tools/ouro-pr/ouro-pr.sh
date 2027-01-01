@@ -66,6 +66,7 @@
 # session says who has it and tells them on the issue, with the link. --take-over "<reason>" takes the claim over instead.
 # On an open pull request, a push to its same-repository branch counts too. A lapsed claim is said, and nobody is told. Claiming over one, or over
 # one whose worker hasn't started, looks at its pushes again just before the claim goes up, and claims nothing if that session has been active since (#1428).
+# It looks once more after the claim is up, and takes it back if a push came in between (#1458).
 # OURO_PR_NOW (epoch seconds) replaces the clock; the tests use it.
 # A probe, opened only to read a CI result, is a branch named probe/... or --probe: it gets the probe label and no
 # auto-merge, and is never merged.
@@ -818,9 +819,10 @@ branch_called() {
 # branch is no push, though GitHub lists it as the branch's newest activity. Their lines have "branch" for how, because no pull
 # request is open. Anybody who can write here may link one: every agent has the same login, so nothing shows whose branch it is.
 # When they aren't read, a "linked" line says so, because the claim's last sign of life may then be later than the one given.
+# Given claim_events lines as $3, it uses those and reads only the pushes.
 issue_events() {
   local name=$1 n=$2 pushes events status now links names raw ref dated held main known seen author permission permissions="" eligible=""
-  events=$(claim_events "$name" "$n") || return 1
+  if [ $# -ge 3 ]; then events=$3; else events=$(claim_events "$name" "$n") || return 1; fi
   printf '%s\n' "$events"
   pushes=$(open_pr_pushes "$name" "$n" checked 2>/dev/null) || pushes="unread|||0||"
   case "$pushes" in *"unread|"*) say "could not read every push to the open PRs that reference #$n." ;; esac
@@ -1092,7 +1094,7 @@ may_claim() {
     if other_has "$1" "$2" "$guard"; then return 3; fi
     if [ "$held" = "$guard" ] && [ "$held_at" != "$base" ]; then return 4; fi
     if [ "${renew_claim:-0}" = 1 ] && [ -z "$held" ]; then return 3; fi
-    if [ -n "$judged" ] && [ "$held" != "$guard" ]; then (claims_from=${3:-}; still_free "$1" "$2") || return; fi
+    if [ -n "$judged" ] && [ "$held" != "$guard" ]; then claims_from=${3:-} still_free "$1" "$2" || return; fi
     return 0
   done
   return 5
@@ -1102,11 +1104,14 @@ may_claim() {
 judged=""
 # Whether that is still so on issue $2, just before the claim goes up. It was read once, and a push can land before the claim does: once the
 # claim is there, nobody can tell that the push came first, because a claim made that long after the holder's stands whatever came between (#1428).
-# Returns 0 when it is, 6 when that session has been active since, and 5 when its pushes can't be read.
+# Returns 0 when it is, 6 when that session has been active since, and 5 when its pushes can't be read. It keeps the claims it read in
+# judged_claims. Given those as $3, it reads only the pushes again, for recheck_holder.
+judged_claims=""
 still_free() {
-  local events why holder state who since
+  local events why holder state who since claims
   IFS='|' read -r why holder <<<"$judged"
-  events=$(issue_events "$1" "$2") || return 5
+  if [ $# -ge 3 ]; then claims=$3; else claims=$(claim_events "$1" "$2") || return 5; judged_claims=$claims; fi
+  events=$(issue_events "$1" "$2" "$claims") || return 5
   IFS='|' read -r state who _ <<<"$(claim_status "$(now_epoch)" "$claim_lapse_seconds" <<<"$events")"
   [ "$who" = "$holder" ] || return 0 # released, or somebody else's now, which the caller sees
   if [ "$why" = lapsed ]; then
@@ -1624,7 +1629,7 @@ say_assigned() {
 # run cut off in it left an issue claimed that looked free to everyone who searches for one (ourostack/desk#3843).
 already=""
 post_claim() {
-  local name=$1 n=$2 session=$3 round got holder holder_user
+  local name=$1 n=$2 session=$3 round got holder
   already="" mine="" late="" rival=""
   if [ "$dry" = 1 ]; then
     keep_claim "$name" "$n" "$4" "$5"
@@ -1658,21 +1663,55 @@ post_claim() {
             exit 1
           fi
         fi
-        holder_user=$(claimant_user "$holder" "$looked")
-        if [ -n "$mine" ] && [ -n "$user_login" ] && [ -n "$holder_user" ] && [ "$holder_user" != "$user_login" ] && [[ ",$6," != *",$user_login,"* ]]; then unassign_user "$name" "$n" "$session"; fi
-        if [ "${judged%%|*}" = lapsed ]; then say "$holder's claim on #$n is live again: it has been active since this run found it lapsed, so $5."
-        else say "$holder's worker may have started on #$n since this run looked, so $5."; fi
-        say "Coordinate with that session, or, once you know it has stopped, take the issue over: gh ouro-pr claim https://github.com/$name/issues/$n --as $session${handing_out:+ --handing-out} --take-over \"<reason>\" --from $holder"
-        exit 1 ;;
+        still_theirs "$name" "$n" "$session" "$5" "$6" ;;
       *) late="$late $unsure" ;;
     esac
     mine="$mine $posted $unsure"
     [ "$round" = 1 ] || say "another session claimed #$n too, and both gave way, so this claims it again."
     assign_user "$name" "$n"
     got=0; confirm_claim "$name" "$n" "$session" "$6" || got=$?
-    [ "$got" != 0 ] || return 0
+    if [ "$got" = 0 ]; then recheck_holder "$name" "$n" "$session" "$6"; return 0; fi
   done
   say_who_is_left "$name" "$n" "$session" "$6"
+}
+
+# Once this run's claim over the session in judged stands on issue $2, reads that session's pushes once more, by the same rules as just
+# before the claim went up, against the claims read then. GitHub can show a push only after that read and before it stores the claim, and
+# later nobody could tell that takeover from one of a quiet claim (#1458). When there is such a push, or the pushes can't be read, session
+# $3's claim is taken back, as release does, and the holder keeps the issue. $4 is who was assigned before.
+recheck_holder() {
+  local name=$1 n=$2 session=$3 got=0
+  [ -n "$judged" ] && [ -n "$judged_claims" ] && [ -z "$already" ] || return 0
+  still_free "$name" "$n" "$judged_claims" || got=$?
+  [ "$got" != 0 ] || return 0
+  if ! give_way "$name" "$n" "$session" "" ""; then
+    say "${judged#*|} may have been active on #$n while this run claimed it, and your claim (${stays# }) couldn't be taken back. Release it: gh ouro-pr release https://github.com/$name/issues/$n --as $session"
+    exit 1
+  fi
+  if [ "$got" = 5 ]; then
+    say "could not read ${judged#*|}'s pushes to #$n again after claiming it, so your claim was taken back, and ${judged#*|} still has it. Run the same command again."
+    unassign_for "$name" "$n" "$session" "$4"
+    exit 1
+  fi
+  still_theirs "$name" "$n" "$session" "your claim was taken back, and ${judged#*|} still has it" "$4"
+}
+
+# Takes this run's user off issue $2 after session $3's claim was taken back, unless it was assigned before ($4) or is the holder's in judged too.
+unassign_for() {
+  local holder_user
+  holder_user=$(claimant_user "${judged#*|}" "$looked")
+  if [ -n "$mine" ] && [ -n "$user_login" ] && [ -n "$holder_user" ] && [ "$holder_user" != "$user_login" ] && [[ ",$4," != *",$user_login,"* ]]; then unassign_user "$1" "$2" "$3"; fi
+}
+
+# Says that the session in judged has been active on issue $2 since this run judged it, so $4, and how session $3 can take it over, and stops this run.
+# $5 is who was assigned before.
+still_theirs() {
+  local name=$1 n=$2 session=$3 holder=${judged#*|}
+  unassign_for "$name" "$n" "$session" "$5"
+  if [ "${judged%%|*}" = lapsed ]; then say "$holder's claim on #$n is live again: it has been active since this run found it lapsed, so $4."
+  else say "$holder's worker may have started on #$n since this run looked, so $4."; fi
+  say "Coordinate with that session, or, once you know it has stopped, take the issue over: gh ouro-pr claim https://github.com/$name/issues/$n --as $session${handing_out:+ --handing-out} --take-over \"<reason>\" --from $holder"
+  exit 1
 }
 
 # When the claim that stands in the events on standard input was made for a worker who still hasn't started, or nothing when one has or may have,

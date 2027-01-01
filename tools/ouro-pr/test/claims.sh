@@ -868,6 +868,31 @@ expect 1 "when the keeper made every push that was read, status doesn't say the 
 same "but that it's unknown" 1 "$(grep -c 'has lapsed is unknown' "$work/out")"
 pushes "$keeper" 10 alice 170
 expect 0 "and a claim with only the keeper's push since goes to another session" ouro a claim "$ISSUE"
+# GitHub can show such a push only after that last look, as it takes the claim. One more look after finds it, and the claim is taken back,
+# in git as in a comment, whether the push was to the pull request or to a branch linked on the issue (#1458).
+linked_branch() { # b claimed 7 three hours ago and linked a branch, last pushed to 170 minutes ago
+  new_issue; in_ref "$(claimed b)" 180; in_comment "Its branch: https://github.com/ourostack/example/tree/lane" 179; echo '[]' >"$work/stub/open-pulls"
+  jq -nr --argjson at $((NOW - 170 * 60)) '"\($at)|\($at | todateiso8601)"' >"$work/stub/pushed-at"
+}
+shows_as_taken() { # shows_as_taken <git or comment>: a force-push to every branch, now, that GitHub shows just before it takes the next claim kept there
+  jq -n --arg at "$(jq -nr "$NOW | todateiso8601")" '[{activity_type: "force_push", timestamp: $at}]' >"$work/stub/later-activity"
+  echo "mv '$work/stub/later-activity' '$work/stub/activity'" >"$work/stub/$([ "$1" = git ] && echo meanwhile || echo on-post)"
+}
+for where in pull branch; do
+  for kept in git comment; do
+    run=ouro; [ "$kept" = git ] || run=nogit
+    if [ "$where" = pull ]; then own_push 170 7; else linked_branch; fi
+    before=$(comments)
+    expect 0 "a lapsed claim with no push on its $where is still taken, in a $kept" "$run" a claim "$ISSUE"
+    same "and stays taken" "claimed a" "$(standing)"
+    if [ "$where" = pull ]; then own_push 170 7; else linked_branch; fi
+    shows_as_taken "$kept"
+    expect 1 "but not when its $where gets a push GitHub shows just before it keeps the claim in a $kept" "$run" a claim "$ISSUE"
+    has "and says why" "b's claim on #7 is live again: it has been active since this run found it lapsed, so your claim was taken back, and b still has it."
+    same "b keeps it" "claimed b" "$(standing)"
+    same "with a's claim taken back" "$([ "$kept" = git ] && echo 3 || echo 1) $before" "$(commits) $(comments)"
+  done
+done
 own_push 10 7; echo /activity >"$work/stub/refuse"
 expect 1 "when that push can't be read, status doesn't say the claim lapsed" ouro "" status "$ISSUE"
 same "but that it's unknown" 1 "$(grep -c 'has lapsed is unknown' "$work/out")"
