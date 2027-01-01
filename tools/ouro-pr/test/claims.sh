@@ -841,6 +841,14 @@ expect 1 "and another session is refused it" ouro a claim "$ISSUE"
 own_push 170 7
 same "an old push doesn't" "lapsed b" "$(standing)"
 expect 0 "so another session gets it" ouro a claim "$ISSUE"
+# A push that lands after that read and before the claim goes up keeps it b's. It shows only in the branch's activity, whatever the branch
+# points at then, and once a claim was in git nobody could tell it came first (#1428). The second list of comments is the look just before the push.
+own_push 170 7; jq -n --arg at "$(jq -nr "$NOW | todateiso8601")" '[{activity_type: "force_push", timestamp: $at}]' >"$work/stub/later-activity"
+echo 'echo $(($(cat "$STUB_DIR/lists" 2>/dev/null || echo 0) + 1)) >"$STUB_DIR/lists"; [ "$(cat "$STUB_DIR/lists")" != 2 ] || mv "$STUB_DIR/later-activity" "$STUB_DIR/activity"' >"$work/stub/on-list"
+expect 1 "nor when b pushes while it claims" ouro a claim "$ISSUE"
+same "which keeps nothing in git" 1 "$(commits)"
+has "and says why" "b's claim on #7 is live again: it has been active since this run found it lapsed, so nothing was claimed."
+same "so b's push stays its last sign of life" "claimed b since 2027-01-15T05:00:00Z last-activity 2027-01-15T08:00:00Z" "$(ouro "" status "$ISSUE" 2>/dev/null | cut -d' ' -f1-4,7-)"
 own_push 10 7; echo /activity >"$work/stub/refuse"
 expect 1 "when that push can't be read, status doesn't say the claim lapsed" ouro "" status "$ISSUE"
 same "but that it's unknown" 1 "$(grep -c 'has lapsed is unknown' "$work/out")"

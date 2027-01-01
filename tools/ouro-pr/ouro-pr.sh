@@ -64,7 +64,9 @@
 # session took it, or an explicit renewal. Other comments and edits do not renew it.
 # A claim never stops a pull request: opening one for an open issue with a live claim by another
 # session says who has it and tells them on the issue, with the link. --take-over "<reason>" takes the claim over instead.
-# On an open pull request, a push to its same-repository branch counts too. A lapsed claim is said, and nobody is told. OURO_PR_NOW (epoch seconds) replaces the clock; the tests use it.
+# On an open pull request, a push to its same-repository branch counts too. A lapsed claim is said, and nobody is told. Claiming over one, or over
+# one whose worker hasn't started, looks at its pushes again just before the claim goes up, and claims nothing if that session has been active since (#1428).
+# OURO_PR_NOW (epoch seconds) replaces the clock; the tests use it.
 # A probe, opened only to read a CI result, is a branch named probe/... or --probe: it gets the probe label and no
 # auto-merge, and is never merged.
 #
@@ -788,8 +790,9 @@ open_pr_pushes() {
   while IFS=$'\t' read -r url head_repo ref how; do
     [ -n "$url" ] || continue
     [ "${3:-}" != checked ] || printf 'checked|%s|%s|0||\n' "$ref" "$head_repo"
+    # Asked of GitHub every time, as every_page's lists are: claim reads the pushes again seconds before it claims (still_free).
     # shellcheck disable=SC2016 # jq variables, not shell ones
-    dated=$(gh api --method GET "repos/$head_repo/activity" -f ref="refs/heads/$ref" -F per_page=1 --jq '.[0].timestamp // empty | [(fromdateiso8601), .] | join("|")') || { printf 'unread|%s||0||%s\n' "$how" "$url"; continue; }
+    dated=$(MS_DESK_GH_CACHE_TTL=1 gh api --method GET "repos/$head_repo/activity" -f ref="refs/heads/$ref" -F per_page=1 --jq '.[0].timestamp // empty | [(fromdateiso8601), .] | join("|")') || { printf 'unread|%s||0||%s\n' "$how" "$url"; continue; }
     [ -n "$dated" ] || { printf 'quiet|%s||0||%s\n' "$how" "$url"; continue; }
     printf 'push|%s||%s|%s\n' "$how" "$dated" "$url"
   done <<<"$refs"
@@ -868,7 +871,7 @@ issue_events() {
         *$'\n'"live $ref"$'\n'*) break ;;
         *$'\n'"old $ref"$'\n'*) continue ;;
       esac
-      dated=$(gh api --method GET "repos/$name/activity" -f ref="refs/heads/$ref" -F per_page=10 --jq '[.[] | select(.activity_type != "branch_deletion")][0].timestamp // empty | [(fromdateiso8601), .] | join("|")' 2>/dev/null </dev/null) || {
+      dated=$(MS_DESK_GH_CACHE_TTL=1 gh api --method GET "repos/$name/activity" -f ref="refs/heads/$ref" -F per_page=10 --jq '[.[] | select(.activity_type != "branch_deletion")][0].timestamp // empty | [(fromdateiso8601), .] | join("|")' 2>/dev/null </dev/null) || {
         printf 'unread|||0||\n'; seen+="old $ref"$'\n'; continue
       }
       [ -n "$dated" ] || { seen+="old $ref"$'\n'; continue; }
@@ -1072,8 +1075,9 @@ other_has() {
   return 1
 }
 
-# Whether session $guard may claim issue $2 now. Returns 0 when it may, 3 when somebody else has it (held), 4 when it has it already, and 5 when
-# the issue can't be read. $3 has the claims just fetched, when a push onto them is next.
+# Whether session $guard may claim issue $2 now. Returns 0 when it may, 3 when somebody else has it (held), 4 when it has it already, 5 when
+# the issue can't be read, and 6 when the session it claims over ($judged) has been active since this run judged it. $3 has the claims just
+# fetched, when a push onto them is next.
 may_claim() {
   local try
   for try in 1 2 3; do
@@ -1083,9 +1087,27 @@ may_claim() {
     if other_has "$1" "$2" "$guard"; then return 3; fi
     if [ "$held" = "$guard" ] && [ "$held_at" != "$base" ]; then return 4; fi
     if [ "${renew_claim:-0}" = 1 ] && [ -z "$held" ]; then return 3; fi
+    if [ -n "$judged" ] && [ "$held" != "$guard" ]; then (claims_from=${3:-}; still_free "$1" "$2") || return; fi
     return 0
   done
   return 5
+}
+
+# Why this run may claim over another session's claim, as "lapsed|<session>" or "unstarted|<session>": set only while it claims.
+judged=""
+# Whether that is still so on issue $2, just before the claim goes up. It was read once, and a push can land before the claim does: once the
+# claim is there, nobody can tell that the push came first, because a claim made that long after the holder's stands whatever came between (#1428).
+# Returns 0 when it is, 6 when that session has been active since, and 5 when its pushes can't be read.
+still_free() {
+  local events why holder state who since
+  IFS='|' read -r why holder <<<"$judged"
+  events=$(issue_events "$1" "$2") || return 5
+  IFS='|' read -r state who _ <<<"$(claim_status "$(now_epoch)" "$claim_lapse_seconds" <<<"$events")"
+  [ "$who" = "$holder" ] || return 0 # released, or somebody else's now, which the caller sees
+  if [ "$why" = lapsed ]; then
+    case $state in lapsed) return 0 ;; unknown) return 5 ;; *) return 6 ;; esac
+  fi
+  since=$(unstarted_since "$1" "$2" <<<"$events") && [ -n "$since" ] && [ $(($(now_epoch) - since)) -ge "$unstarted_seconds" ] || return 6
 }
 
 # Takes back all that session $3 claimed on issue $2 in this run, for the session in $4. When git can't take its own claim back, a comment gives the issue to the
@@ -1597,7 +1619,7 @@ say_assigned() {
 # run cut off in it left an issue claimed that looked free to everyone who searches for one (ourostack/desk#3843).
 already=""
 post_claim() {
-  local name=$1 n=$2 session=$3 round got
+  local name=$1 n=$2 session=$3 round got holder holder_user
   already="" mine="" late="" rival=""
   if [ "$dry" = 1 ]; then
     keep_claim "$name" "$n" "$4" "$5"
@@ -1622,6 +1644,21 @@ post_claim() {
       5)
         [ -z "$unsure" ] || { say "GitHub didn't say whether git took this claim on #$n ($unsure), and #$n can't be read now, so it isn't known whether this was done: it may be there, or may still appear. Run the same command again before you build."; exit 1; }
         say "could not read #$n just before claiming it, so $5. Run the same command again."; exit 1 ;;
+      6)
+        holder=${judged#*|}
+        if [ -n "$unsure" ]; then
+          mine="$mine $unsure" late="$late $unsure" posted=$unsure
+          if ! give_way "$name" "$n" "$session" "" ""; then
+            say "$holder has been active on #$n since this run looked, and GitHub didn't say whether git took your claim ($unsure), which couldn't be taken back. If gh ouro-pr status https://github.com/$name/issues/$n shows it, release it: gh ouro-pr release https://github.com/$name/issues/$n --as $session"
+            exit 1
+          fi
+        fi
+        holder_user=$(claimant_user "$holder" "$looked")
+        if [ -n "$mine" ] && [ -n "$user_login" ] && [ -n "$holder_user" ] && [ "$holder_user" != "$user_login" ] && [[ ",$6," != *",$user_login,"* ]]; then unassign_user "$name" "$n" "$session"; fi
+        if [ "${judged%%|*}" = lapsed ]; then say "$holder's claim on #$n is live again: it has been active since this run found it lapsed, so $5."
+        else say "$holder's worker may have started on #$n since this run looked, so $5."; fi
+        say "Coordinate with that session, or, once you know it has stopped, take the issue over: gh ouro-pr claim https://github.com/$name/issues/$n --as $session${handing_out:+ --handing-out} --take-over \"<reason>\" --from $holder"
+        exit 1 ;;
       *) late="$late $unsure" ;;
     esac
     mine="$mine $posted $unsure"
@@ -2581,6 +2618,8 @@ do_claim() {
       exit 1
     elif [ "$claim_state" = lapsed ]; then
       say "the claim on #$n by $who lapsed (no activity since $last)."
+      # One told to take it over anyway needn't look again.
+      [ "$take_over_set" = 1 ] || judged="lapsed|$who"
     elif [ "$take_over_set" = 1 ]; then
       take_over_issue "$name" "$n" "$session" "$who" "$take_over" "$assigned" "$url" "" "${handing_out:+B$not_begun}"
       settle_begun "$name" "$n" "$session"
@@ -2590,7 +2629,9 @@ do_claim() {
     elif [ "$handing_out" != 1 ] && unstarted=$(unstarted_since "$name" "$n" <<<"$events") && [ -n "$unstarted" ] && [ $((now - unstarted)) -ge "$unstarted_seconds" ]; then
       # Its worker still waits in line, on a Mac that may have no room for hours, and this session can start now (arimendelow/desk#891).
       say "#$n was claimed for $who ($url), and nobody has started on it since $(utc_when "$unstarted" "$now") UTC, so it's yours to take."
+      judged="unstarted|$who"
       take_over_issue "$name" "$n" "$session" "$who" "nobody had started on it" "$assigned" "$url"
+      judged=""
       settle_begun "$name" "$n" "$session"
       say_saved "$name"
       [ "$dry" = 1 ] || { say_assigned "$n" "gh ouro-pr claim https://github.com/$name/issues/$n --as $session"; what_next "$name" "$n" "$session"; }
@@ -2617,6 +2658,7 @@ do_claim() {
   base=$url
   [[ $opening != *"$not_begun" ]] || offer=$(say_takeable "$name" "$n")
   post_claim "$name" "$n" "$session" "$(printf '%s%s%s\n\n<!-- ouro-claim: %s -->' "$opening" "${saved_note:+ $saved_note}" "$offer" "$session")" "nothing was claimed" "$assigned"
+  judged=""
   settle_begun "$name" "$n" "$session"
   say_saved "$name"
   if [ "$dry" = 1 ]; then say "dry run: nothing was posted on #$n."; return 0; fi
