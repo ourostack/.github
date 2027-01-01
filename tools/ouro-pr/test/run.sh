@@ -1364,7 +1364,7 @@ refused 'help goes first' --title Add help
 for flag in --draft=true -d=true -fd; do refused 'no drafts' "$flag"; done
 refused '--dry-run is true or false' --dry-run=yes
 refused '--done-waiting goes with a command' --done-waiting "all fixed"
-refused '--hold goes with a command' --hold 5 --done-waiting "all fixed"
+refused '--which goes with a command' --which 5 --done-waiting "all fixed"
 refused 'merge goes first: gh ouro-pr merge' merge 12
 for words in help "--dry-run help" "help claim" "help help" --help=true; do
   stub ""
@@ -2780,7 +2780,7 @@ expect 0 "a wait on the other pull request" ouro "$clone" s wait 6 "pull request
 check "it says so from the other side" outputs "The wait on #5 $mutual"
 check "it writes the other wait" logged "pr comment https://github.com/ourostack/example/pull/6"
 rm -f "$work/stub/rest-pull"
-expect 0 "a wait written again with --hold" ouro "$clone" s wait 5 "$needs_6" --hold 101
+expect 0 "a wait written again with --which" ouro "$clone" s wait 5 "$needs_6" --which 101
 check "it says so again" outputs "The wait on #6 $mutual"
 check "it rewrites the wait" logged "--method PATCH repos/ourostack/example/issues/comments/101"
 # says_nothing_new <what the other pull request is>: the wait is written, with no word on the other one.
@@ -2797,7 +2797,7 @@ rm -f "$work/stub/target-pr-state"; refuse 'pull/6 --json comments'; says_nothin
 rm -f "$work/stub/refuse"
 for read in "pulls/6 --jq .state" "pull/6 --json comments"; do
   stub ""; waiting_pr "OWNER|Waiting on #6, because it needs this change"; target_pr "OWNER|Waiting on #5, because it needs this one"; echo "$read" >"$work/stub/stall"
-  for how in "" "--hold 101"; do
+  for how in "" "--which 101"; do
     : >"$work/stub/log"
     # shellcheck disable=SC2086 # two words, or none
     OURO_PR_MUTUAL_WAIT=1 expect 0 "GitHub never answers '$read' (${how:-a new wait})" ouro "$clone" s wait 5 "$needs_6" $how
@@ -2890,13 +2890,30 @@ check "for what ends it" logged "What ends the wait: ten passes in a row"
 check "and only those" lacks "What ends the wait: the outside"
 check "for who looks" lacks "anyone who finds it due"
 check "an evaluation is asked for its command" outputs "Add the command"
+# An issue once waited on three pull requests that had all closed without merging, so its wait could never end.
+for one in "#9" "#9 closing" "pull request #9 to merge first" "https://github.com/ourostack/example/pull/9 to land"; do
+  stub ""; waiting_pr
+  expect 0 "a wait for one thing ($one)" ouro "$clone" s wait 5 "$one, because this needs its change"
+  check "ends when that closes, merged or not" logged "9 closing, merged or not."
+  check "and says to look for what took its place" logged "look first for what took its place"
+  check "with no word on naming one thing" silent "A wait names one thing"
+done
+for one in "https://github.com/ourostack/example/actions/runs/7 to pass" "a reader"; do
+  stub ""; waiting_pr
+  expect 0 "a wait for $one" ouro "$clone" s wait 5 "$one, because nobody has looked"
+  check "isn't asked to name one thing" silent "A wait names one thing"
+done
+stub ""; waiting_pr
+expect 0 "a wait for a pull request and a run is written" ouro "$clone" s wait 5 "#9 to merge and https://github.com/ourostack/example/actions/runs/7 to pass, because this needs both"
+check "with the writer's words" logged "What ends the wait: #9 to merge and https://github.com"
+check "and asks for one wait each" outputs "Give several things a wait each"
 stub ""; waiting_pr "OWNER|Waiting on ten runs, because it failed once"
-expect 0 "a standing wait can be changed" ouro "$clone" s wait 5 "ten runs, because it failed once. Look again by: 2027-01-16T08:00Z" --hold 101
+expect 0 "a standing wait can be changed" ouro "$clone" s wait 5 "ten runs, because it failed once. Look again by: 2027-01-16T08:00Z" --which 101
 check "in its own comment" logged "--method PATCH repos/ourostack/example/issues/comments/101"
 check "with the new time" logged "Look again by: 2027-01-16T08:00Z"
 check "without a second wait" lacks "pr comment"
 stub ""; waiting_pr "OWNER|Waiting on ten runs, because it failed once"
-expect 1 "a comment that isn't a wait is left alone" ouro "$clone" s wait 5 "ten runs, because it failed once" --hold 999
+expect 1 "a comment that isn't a wait is left alone" ouro "$clone" s wait 5 "ten runs, because it failed once" --which 999
 check "nothing is written" lacks "PATCH"
 stub ""; waiting_pr
 expect 0 "a queue test can still be held" ouro "$clone" s wait 5 "macOS Rust tests, because they run in the merge queue"
@@ -2989,10 +3006,10 @@ stub ""; waiting_pr "$runs" "OWNER|Pushed a fix" "$answer"
 expect 1 "two holds: it is not merged" ouro "$clone" s merge 5
 check "the older hold shows" outputs "Waiting on ten runs, because it failed once"
 check "and the newer one" outputs "Waiting on GitHub Support's answer"
-check "each with its own way to end it" outputs "pull/5 --hold 101 --done-waiting"
+check "each with its own way to end it" outputs "pull/5 --which 101 --done-waiting"
 expect 1 "two holds: ending one says which" ouro "$clone" s merge 5 --done-waiting "ten of ten passed"
 check "so neither is ended" lacks "No longer waiting"
-expect 1 "one of two holds is ended" ouro "$clone" s merge 5 --hold 101 --done-waiting "ten of ten passed"
+expect 1 "one of two holds is ended" ouro "$clone" s merge 5 --which 101 --done-waiting "ten of ten passed"
 check "its comment records which" logged "<!-- ouro-hold-ended: 101 -->"
 check "the other still shows" outputs "Waiting on GitHub Support's answer"
 check "and nothing merges" lacks "pr merge"
@@ -3001,7 +3018,7 @@ expect 1 "the hold that is left still holds" ouro "$clone" s merge 5
 check "the ended one is gone" silent "ten runs"
 expect 0 "a push still goes out" ouro "$clone" s
 check "with auto-merge left off for it" lacks "pr merge"
-expect 0 "once the last hold ends" ouro "$clone" s merge 5 --hold 102 --done-waiting "Support says yes"
+expect 0 "once the last hold ends" ouro "$clone" s merge 5 --which 102 --done-waiting "Support says yes"
 check "it merges" logged "pr merge --squash"
 stub ""; waiting_pr "$runs" "$answer" "$(ended 102)" "$(ended 101)"
 expect 0 "two holds, both ended, in either order: it merges" ouro "$clone" s merge 5
@@ -3031,9 +3048,9 @@ same "and the PR clock reads it as one that ended, with its own words" $'true Wa
   "$(clock_reads)"
 first_read=$(clock_reads)
 stub ""; waiting_pr "OWNER|$wait_text|alice" "$answer"; refuse '^pr comment'
-expect 1 "one of two waits ends in its own comment" ouro "$clone" s merge 5 --hold 101 --done-waiting "#9 merged"
+expect 1 "one of two waits ends in its own comment" ouro "$clone" s merge 5 --which 101 --done-waiting "#9 merged"
 same "the other's stays as it was" "${answer#*|}" "$(comment_of 102)"
-expect 1 "running that again without --hold doesn't end the other" ouro "$clone" s merge 5 --done-waiting "#9 merged"
+expect 1 "running that again without --which doesn't end the other" ouro "$clone" s merge 5 --done-waiting "#9 merged"
 same "which still stands" "${answer#*|}" "$(comment_of 102)"
 stub ""; waiting_pr "OWNER|$wait_text|alice"; refuse '^pr comment|^pr view .*--json comments'
 expect 0 "a wait read over REST ends in its own comment too" ouro "$clone" s merge 5 --done-waiting "#9 merged"
@@ -3058,7 +3075,7 @@ for by in "|bob" "" "|alice"; do
   stub ""; waiting_pr "OWNER|$typed$by"
   expect 0 "a wait typed by hand ends (author: ${by#|})" ouro "$clone" s merge 5 --done-waiting "they are fine"
   same "with its words as they were" "$typed" "$(comment_of 101)"
-  same "in a new comment, as before" $'No longer waiting: they are fine\n\nThat ends [this hold]('"$pull"$'#issuecomment-101).\n\n<!-- ouro-hold-ended: 101 -->' "$(comment_of 102)"
+  same "in a new comment, as before" $'No longer waiting: they are fine\n\nThat ends [this wait]('"$pull"$'#issuecomment-101).\n\n<!-- ouro-hold-ended: 101 -->' "$(comment_of 102)"
   check "and it merges" logged "pr merge --squash"
 done
 hand_edits() { jq --arg by "$1" '.comments[0] |= (.edits = [{diff: .body, editor: {login: $by}}, {diff: "older", editor: {login: "alice"}}])' "$work/stub/pr" >"$work/stub/pr-new"; mv "$work/stub/pr-new" "$work/stub/pr"; }
@@ -3100,12 +3117,12 @@ done
 # A wait set again while another run ends it.
 for at in while-stopping before-edit; do
   stub ""; waiting_pr "OWNER|$wait_text|alice"; end_text "#9 merged" >"$work/stub/$at"
-  expect 1 "a wait that ended meanwhile isn't set again ($at)" ouro "$clone" s wait 5 "#9 to merge, because its test still fails. Look again by: 2027-01-16T09:00Z" --hold 101
+  expect 1 "a wait that ended meanwhile isn't set again ($at)" ouro "$clone" s wait 5 "#9 to merge, because its test still fails. Look again by: 2027-01-16T09:00Z" --which 101
   same "it stays ended" "$(end_text "#9 merged")" "$(comment_of 101)"
-  check "and it says what to do" outputs "without --hold if that wait has ended"
+  check "and it says what to do" outputs "without --which if that wait has ended"
 done
 stub ""; waiting_pr "OWNER|$wait_text|alice"
-expect 0 "a wait nobody else touches is set again" ouro "$clone" s wait 5 "#9 to merge, because its test still fails. Look again by: 2027-01-16T09:00Z" --hold 101
+expect 0 "a wait nobody else touches is set again" ouro "$clone" s wait 5 "#9 to merge, because its test still fails. Look again by: 2027-01-16T09:00Z" --which 101
 expect 0 "and ends in its own comment later" ouro "$clone" s merge 5 --done-waiting "#9 merged"
 check "without a new one" lacks "pr comment"
 
@@ -3120,9 +3137,9 @@ check "and doesn't say that it still stands" silent "still stands"
 rm -f "$work/stub/refuse"
 expect 0 "running it again merges" ouro "$clone" s merge 5 --done-waiting "#9 merged"
 stub ""; waiting_pr "$runs" "$answer"
-expect 1 "a hold that isn't there can't be ended" ouro "$clone" s merge 5 --hold 999 --done-waiting "done"
+expect 1 "a hold that isn't there can't be ended" ouro "$clone" s merge 5 --which 999 --done-waiting "done"
 check "and nothing is said on the pull request" lacks "pr comment"
-expect 2 "--hold says what came of it" ouro "$clone" s merge 5 --hold 101
+expect 2 "--which says what came of it" ouro "$clone" s merge 5 --which 101
 stub ""; waiting_pr "$runs" "$answer" "$(ended 102)" "OWNER|No longer waiting on Support: they said yes"
 expect 1 "a second note about a hold already ended doesn't end the other" ouro "$clone" s merge 5
 stub ""; waiting_pr; cp "$work/stub/pr" "$work/free-pr"; waiting_pr "$runs"; mv "$work/stub/pr" "$work/stub/pr-after-checks"; cp "$work/free-pr" "$work/stub/pr"
