@@ -6,9 +6,9 @@
 // The rule: agents/prs-merge-within-30-minutes.md ("Merge with an explicit message").
 // It also merges green Dependabot PRs labelled merge-when-green, a label their repository's dependabot.yml sets, and green Ouro
 // Current updates whose auto-merge couldn't be turned on.
-// A PR it took out of a merge queue gets its auto-merge back, since leaving the queue turns that off, or is told to queue
+// A PR it took out of a merge queue, or GitHub dropped over a conflict, gets its auto-merge back, since leaving the queue turns that off, or is told to queue
 // itself again (ourostack/ouro-ui#7606).
-// One it took out over a conflict that nobody takes up is offered to a Dev Box, with the `dev-box` label (#1155).
+// One that is out with a conflict, or can't get in over one, and that nobody has is offered to a Dev Box, with the `dev-box` label (#1155).
 // A queued PR that conflicts with one ahead of it is told which one, and offered while it's still queued (#1156).
 // Where branches must be up to date and there is no queue, it updates only the PR that lands next (ourostack/ouro-md#433).
 //
@@ -196,8 +196,9 @@ export function isPassedUpdate(pr) {
 }
 
 // GitHub's own queue drops a PR whose merge with those ahead fails. That one may be clean on its base, as ourostack/ouroboros#5887 was, so
-// the keeper puts it back like its own. After failed checks it doesn't, because the change itself may be what fails: that stays with its writer.
+// the keeper puts it back like its own. After failed checks it does so only once somebody has pushed, because the change itself may be what fails.
 const QUEUE_CONFLICT = ["merge_conflict", "invalid_merge_commit"];
+const QUEUE_DROP = [...QUEUE_CONFLICT, "failed_checks", "checks_timed_out"];
 const droppedBy = (pr, ...reasons) => {
   const last = pr.lastMove?.nodes?.[0];
   return last?.__typename === "RemovedFromMergeQueueEvent" && (last.actor?.login === KEEPER || (last.actor?.login === "github-merge-queue" && reasons.includes(last.reason)));
@@ -222,9 +223,13 @@ function leftToKeeper(pr, now, reasons = QUEUE_CONFLICT) {
 }
 const keeperSaid = (pr, marker) => (pr.comments?.nodes ?? []).filter((c) => c.author?.login === KEEPER && c.body?.includes(marker));
 
+// A commit can be older than its push, so its first checks and a force push count as well.
+const pushedAt = (pr) => Math.max(...[headCommit(pr)?.committedDate, headCommit(pr)?.checkSuites?.nodes?.[0]?.createdAt, pr.forcePushed?.nodes?.[0]?.createdAt].filter(Boolean).map((at) => Date.parse(at)));
+
 export function owedAutoMerge(pr, now = Date.now()) {
   const method = pr.mergeQueue?.configuration?.mergeMethod;
-  return pr.mergeable === "MERGEABLE" && Boolean(method) && leftToKeeper(pr, now) && !queueGaveUp(pr) && !whyNotKeeper(pr, method);
+  const pushedSince = pushedAt(pr) > Date.parse(pr.lastMove?.nodes?.[0]?.createdAt);
+  return pr.mergeable === "MERGEABLE" && Boolean(method) && leftToKeeper(pr, now, pushedSince ? QUEUE_DROP : QUEUE_CONFLICT) && !queueGaveUp(pr) && !whyNotKeeper(pr, method);
 }
 
 // Why the keeper can't put a PR back itself, or null. Throws when GitHub is briefly unable to say.
@@ -920,10 +925,10 @@ export function processPrs(open, args, opts = {}) {
       } else if (owedAutoMerge(pr, opts.now)) {
         acted++;
         const { headline, body } = messageFor(pr);
-        if (opts.dryRun) log(`would turn auto-merge back on for ${label(pr)}, which this took out of the queue`);
+        if (opts.dryRun) log(`would turn auto-merge back on for ${label(pr)}, which the queue dropped`);
         else {
           gql(ENABLE, { id: pr.id, m: "SQUASH", h: headline, b: body });
-          log(`turned auto-merge back on for ${label(pr)}, which this took out of the queue`);
+          log(`turned auto-merge back on for ${label(pr)}, which the queue dropped`);
         }
       } else if ((args.has("--merge-ready") || wantsMergeWhenGreen(pr) || isPassedUpdate(pr)) && readyWithoutAutoMerge(pr)) {
         acted++;
@@ -1350,18 +1355,16 @@ const settlesItself = (pr) => isDependabot(pr) || pr.author?.login === "ouro-cur
 // auto-merge back on and left, and then main moved again (ourostack/ouroboros#5776).
 const isShutOut = (pr) => !settlesItself(pr) && !pr.isDraft && !pr.isInMergeQueue && Boolean(pr.autoMergeRequest && pr.mergeQueue) && !standingWaits(pr).length;
 
-// When its writer last did something to it: a push, or turning auto-merge on, if it wasn't the keeper that turned it on. A commit can be older than its
-// push, so its first checks and a force push count as well.
+// When its writer last did something to it: a push, or turning auto-merge on, if it wasn't the keeper that turned it on.
 function touchedAt(pr) {
   const armed = (pr.lastArmed?.nodes ?? []).findLast((e) => e?.actor?.login !== KEEPER);
-  const times = [headCommit(pr)?.committedDate, headCommit(pr)?.checkSuites?.nodes?.[0]?.createdAt, pr.forcePushed?.nodes?.[0]?.createdAt, armed?.createdAt];
-  return Math.max(...times.filter(Boolean).map((at) => Date.parse(at)));
+  return Math.max(pushedAt(pr), Date.parse(armed?.createdAt) || 0);
 }
 
-// Out of the queue with a conflict: the keeper or GitHub dropped it, whatever for, or it can't get in. Nobody has touched it for an hour, or said anything on it
+// Out of the queue with a conflict: the keeper dropped it, GitHub did for one of QUEUE_DROP, or it can't get in. Nobody has touched it for an hour, or said anything on it
 // that stops an offer. takenHere looks for a claim, because one may be kept as a commit, which takes a read of its own.
 function lies(pr, now) {
-  if (pr.mergeable !== "CONFLICTING" || !(leftToKeeper(pr, now, [...QUEUE_CONFLICT, "failed_checks", "checks_timed_out"]) || isShutOut(pr))) return false;
+  if (pr.mergeable !== "CONFLICTING" || !(leftToKeeper(pr, now, QUEUE_DROP) || isShutOut(pr))) return false;
   const touched = touchedAt(pr), moved = Date.parse(pr.lastMove?.nodes?.[0]?.createdAt) || 0;
   if (now - (settlesItself(pr) ? Math.max(touched, moved) : touched) < QUIET_MS) return false;
   // What makes it news since the last offer: a push, a drop, auto-merge turned on, or the keeper ending that offer because the conflict was gone.

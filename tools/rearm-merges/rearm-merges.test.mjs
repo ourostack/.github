@@ -1700,6 +1700,12 @@ test("one that GitHub's own queue dropped over a conflict is put back once it's 
   assert.equal(owedAutoMerge(clean(byGitHub("invalid_merge_commit"))), true);
   const drainNote = writer("Please post the replay result before this goes back in.\n\n<!-- ouro-drain-status: ourostack-tooling-drain -->", "2026-12-29T02:30:00Z");
   assert.equal(owedAutoMerge(clean(and(drainNote))), true, "a drain's note is no hold, and the queue tests it again");
+  for (const reason of ["failed_checks", "checks_timed_out"]) {
+    assert.equal(owedAutoMerge(clean({ ...byGitHub(reason), forcePushed: { nodes: [{ createdAt: "2026-12-29T02:30:00Z" }] } })), true, `${reason}: somebody pushed, as an offer promises`);
+  }
+  const writes = recordMutations(t, () => assert.fail("no reads"));
+  processPrs([clean()], new Set(), { log: () => {} });
+  assert.deepEqual(writes.map(([op]) => op), ["enablePullRequestAutoMerge"]);
   const pushed = clean().commits.nodes[0].commit.committedDate;
   const after = (ms) => ({ createdAt: new Date(Date.parse(pushed) + ms).toISOString() });
   for (const [why, over] of [
