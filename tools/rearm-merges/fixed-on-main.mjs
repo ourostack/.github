@@ -8,9 +8,9 @@
 // counted again from the start once it passes or the author pushes. A real failure costs one extra run in its first hours and few
 // after that. When main itself fails the check and is fixed again, the next run doesn't wait.
 //
-// A test that the passing job on main doesn't have came with the pull request, so main can't have fixed it. Its check gets no run,
-// because an unreliable test could pass by luck and then fail on main (#1321), and its owner is told which test it is. That's known
-// only when both jobs' logs name their tests (named-tests.mjs).
+// A failed test that the pull request adds and main's passing job doesn't have can't be fixed by main. Its check gets no run, because
+// an unreliable test could pass by luck and then fail on main (#1321), and its owner is told which test it is. That's known only when
+// both jobs' logs name their tests (named-tests.mjs).
 //
 // The comment that explains a run is written before main is merged in, and names the commit it's merged into. So a run that stops
 // halfway is neither lost nor counted twice, and the merge keeper can tell this run from a pull request's turn.
@@ -23,9 +23,9 @@
 
 import { pathToFileURL } from "node:url";
 import { standingWaits } from "../pr-clock/pr-clock.mjs";
-import { notOnMain } from "./named-tests.mjs";
+import { namedTests, notOnMain } from "./named-tests.mjs";
 import { comparePath, hasNewVersion, isWorkflow, versionsQuery } from "./new-workflow.mjs";
-import { jobLog, plain } from "./own-tests.mjs";
+import { jobLog, plain, pullDiff } from "./own-tests.mjs";
 import {
   ALREADY_CURRENT, HEAD_MOVED, HOLD_LABEL, NO_WORKFLOW_SCOPE, ORG, QUOTA_OUT, TRANSIENT,
   errorText, failedRuns, gql, isUnfinished, isUrgent, label, main, passedRuns, rest, unfinishedRuns, withRequiredContexts,
@@ -268,18 +268,20 @@ function offLimits(pr) {
 }
 
 const BROUGHT = "<!-- ourostack:fixed-on-main-own-test -->";
+const MOST_TESTS = 20;
 // Each failed job is read and told once: running it again makes another job.
 const wasTold = (pr, { url }) => (pr.comments?.nodes ?? []).some((c) => RETRIERS.includes(c.author?.login) && c.body?.includes(BROUGHT) && c.body.includes(`](${url})`));
 
 function tellBrought(pr, { dryRun, log }) {
   const base = `\`${pr.baseRefName}\``;
-  const tests = pr.brought.map(({ name, url, test }) => `- \`${plain(test)}\`, in [\`${name}\`](${url})`).join("\n");
+  const more = pr.brought.length - MOST_TESTS;
+  const tests = pr.brought.slice(0, MOST_TESTS).map(({ name, url, test }) => `- \`${plain(test)}\`, in [\`${name}\`](${url})`).join("\n") + (more > 0 ? `\n- and ${more} more` : "");
   if (dryRun) return log(`would tell the owner of ${label(pr)}:\n${tests}`);
-  gql(ADD, { id: pr.id, b: `**This failed a test that ${base} doesn't have, so the merge keeper leaves it red:**\n\n${tests}\n\nThe same check passes on ${base}, but without that test. Merging ${base} in can't fix it, and another run could only pass by luck. Fix the test, or what it tests, and push. If ${base} has removed or renamed the test since, merge ${base} in yourself.\n\n${BROUGHT}` });
+  gql(ADD, { id: pr.id, b: `**This failed a test that it adds itself, so the merge keeper leaves it red:**\n\n${tests}\n\nThe same check passes on ${base}, which doesn't have that test, so merging ${base} in wouldn't fix it, and another run could only pass by luck. Fix the test, or what it tests, and push.\n\n${BROUGHT}` });
 }
 
 // Why this one gets no new run now, or null. Leaves what it found out on the pull request.
-export function whyNot(pr, main, now, { readLog = jobLog, log = console.log } = {}) {
+export function whyNot(pr, main, now, { testsIn, readDiff, log }) {
   if (offLimits(pr)) return offLimits(pr);
   if (pr.mergeable !== "MERGEABLE") return "GitHub doesn't say yet whether it has a conflict";
   const failed = failedRuns(pr);
@@ -300,12 +302,14 @@ export function whyNot(pr, main, now, { readLog = jobLog, log = console.log } = 
   const next = at + waitAfter(most);
   if (at && most && now < next && !find(names.filter((name) => tries[name]), (name) => main.fixedSince(...where, name, at))) return `it failed again after ${most} new run(s), so the next one is due at ${new Date(next).toISOString().slice(0, 16)}Z`;
   if (failed.some((it) => wasTold(pr, it))) return "it failed a test of its own, and its owner was told";
-  pr.brought = failed.flatMap((it) => notOnMain(it.url, passed[it.name].url, readLog, log).map((test) => ({ ...it, test })));
-  if (pr.brought.length) return `${pr.baseRefName} doesn't have the test it failed: ${plain(pr.brought[0].test)}`;
   const { told } = lastNote(pr);
   pr.told = told && names.every((name) => told.checks.includes(name)) && !find(names, (name) => main.fixedSince(...where, name, told.at)) ? told : undefined;
   pr.obstacle = obstacle(pr);
-  return pr.obstacle && pr.told ? "this app can't update it, and its owner was told" : null;
+  if (pr.obstacle && pr.told) return "this app can't update it, and its owner was told";
+  let diff;
+  const reading = { testsIn, readDiff: () => (diff ??= readDiff(pr)), log };
+  pr.brought = failed.flatMap((it) => notOnMain(it.url, passed[it.name].url, reading).map((test) => ({ ...it, test })));
+  return pr.brought.length ? `it failed a test that it adds itself: ${plain(pr.brought[0].test)}` : null;
 }
 
 // Our note, while it's about what the author last pushed.
@@ -407,7 +411,7 @@ function isGoing(pr, now) {
   return isExtraRun(pr) && (contexts.length ? age < STUCK_MS && contexts.some(isUnfinished) : age < NEW_RUN_STARTS_MS);
 }
 
-export function run({ dryRun = process.argv.includes("--dry-run"), now = Date.now(), log = console.log, clock = Date.now, readLog = jobLog } = {}) {
+export function run({ dryRun = process.argv.includes("--dry-run"), now = Date.now(), log = console.log, clock = Date.now, readLog = jobLog, readDiff = pullDiff } = {}) {
   const started = clock();
   const look = { clock };
   const { open, red, updated: ours } = candidates();
@@ -431,6 +435,12 @@ export function run({ dryRun = process.argv.includes("--dry-run"), now = Date.no
       }
       return null;
     }
+  };
+  // Many may have failed what the same job on main passed.
+  const tests = new Map();
+  const testsIn = (url) => {
+    if (!tests.has(url)) tests.set(url, namedTests(readLog(url)));
+    return tests.get(url);
   };
   const read = new Map();
   const whole = ({ id }) => {
@@ -471,7 +481,7 @@ export function run({ dryRun = process.argv.includes("--dry-run"), now = Date.no
       try {
         each(it, () => {
           const pr = whole(it);
-          const why = pr ? whyNot(pr, passing, now, { readLog, log }) : "it's gone";
+          const why = pr ? whyNot(pr, passing, now, { testsIn, readDiff, log }) : "it's gone";
           if (why) log(`left ${label(it)} alone: ${why}`);
           if (pr?.brought?.length) tellBrought(pr, { dryRun, log });
           if (!why) ready.push(pr);

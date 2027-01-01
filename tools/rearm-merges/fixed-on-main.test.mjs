@@ -35,7 +35,7 @@ const pageOf = (commits, after) => {
 };
 
 // A pull request that failed "Tests" three hours ago; main was fixed an hour ago and passes it.
-function world({ prs = [{}], main = FIXED, beforeUpdate = () => {}, others = {}, going = [], onCommit = {}, files = [], versions = {}, now = NOW, fail = () => {}, readLog = () => "" } = {}) {
+function world({ prs = [{}], main = FIXED, beforeUpdate = () => {}, others = {}, going = [], onCommit = {}, files = [], versions = {}, now = NOW, fail = () => {}, readLog = () => "", diff = "" } = {}) {
   const calls = [];
   const lines = [];
   const make = ({ checks = [["Tests", "FAILURE", ago(180), ago(170)]], comments = [], commits = [authors(AUTHOR)], pushed = ago(180), ...rest }, i) => ({
@@ -93,7 +93,7 @@ function world({ prs = [{}], main = FIXED, beforeUpdate = () => {}, others = {},
     clock = 0;
     seen.clear();
     const before = process.exitCode;
-    const result = run({ dryRun: false, now: at, log: (line) => lines.push(line), clock: () => clock, readLog });
+    const result = run({ dryRun: false, now: at, log: (line) => lines.push(line), clock: () => clock, readLog, readDiff: () => diff });
     process.exitCode = before;
     return { names: calls.map(([name]) => name), calls: [...calls], ...result, minutes: clock / 60_000 };
   };
@@ -115,15 +115,31 @@ const AT = "2026-12-31T09:26:27.4341880Z ";
 const xctest = (name, ended) => `${AT}Test Case '-[AppTests.EditorTests ${name}]' ${ended} (7.069 seconds).`;
 const logs = (failed, passed) => (url) => ({ [FAILED_JOB]: failed, [PASSED_JOB]: passed })[url];
 
-test("a failing test that main doesn't have gets no new run, and its owner is told once which one it is (#1321)", () => {
+const NEW = "+++ b/Tests/EditorTests.swift\n+  func testNew() {";
+
+test("a failing test that it adds and main doesn't have gets no new run, and its owner is told once which one it is (#1321)", () => {
   const read = [];
   const answer = logs([xctest("testOld", "passed"), xctest("testNew", "failed")].join("\n"), xctest("testOld", "passed"));
-  const it = world({ readLog: (url) => { read.push(url); return answer(url); } });
+  const it = world({ readLog: (url) => { read.push(url); return answer(url); }, diff: NEW });
   assert.deepEqual(it.names, ["addComment"]);
   assert.ok(it.calls[0][1].b.includes(`- \`-[AppTests.EditorTests testNew]\`, in [\`Tests\`](${FAILED_JOB})`), it.calls[0][1].b);
   assert.equal(retryNote(it.open[0]), null, "it isn't taken for a run");
   assert.deepEqual(it.again(NOW + 600_000).names, []);
   assert.deepEqual(read, [FAILED_JOB, PASSED_JOB], "and the logs are read once");
+  assert.deepEqual(world({ prs: [{}, {}], readLog: (url) => { read.push(url); return answer(url); }, diff: NEW }).names, ["addComment", "addComment"]);
+  assert.equal(read.length, 4, "and once for all that failed it");
+});
+
+test("a comment that names hundreds of tests stays short enough for GitHub", () => {
+  const names = Array.from({ length: 600 }, (_, i) => `testNew${i}${"x".repeat(50)}`);
+  const { calls } = world({ readLog: logs(names.map((name) => xctest(name, "failed")).join("\n"), xctest("testOld", "passed")), diff: names.map((name) => `+  func ${name}() {`).join("\n") });
+  assert.ok(calls[0][1].b.length < 65_536);
+  assert.match(calls[0][1].b, /- and 580 more/);
+});
+
+test("a test that main has removed or renamed since isn't the pull request's own", () => {
+  const readLog = logs(xctest("testNew", "failed"), xctest("testOld", "passed"));
+  for (const diff of ["+  let a = 1", "-  func testNew() {\n+  func testNew() async {", "+  func testNewer() {", "   func testNew() {"]) assert.deepEqual(world({ readLog, diff }).names, RAN, diff);
 });
 
 test("a failure main could have fixed still gets its run", () => {
@@ -140,15 +156,15 @@ test("a log GitHub can't serve right now waits for the next run", () => {
   assert.deepEqual({ names, failed }, { names: [], failed: 0 });
 });
 
-test("the same test is known by one name in both logs, whatever its time or line", () => {
-  for (const [failed, passed, added] of [
-    ["test a::b ... FAILED", "test a::b ... ok", "test a::c ... FAILED"],
-    ["test src/lib.rs - f (line 12) ... FAILED", "test src/lib.rs - f (line 9) ... ok", "test src/lib.rs - g (line 12) ... FAILED"],
-    ["✖ keeps (12.5ms)", "\x1b[32m✔ keeps (3ms)\x1b[39m", "  ✖ adds (1ms)"],
-    ["not ok 4 - keeps", "ok 7 - keeps # SKIP", "    not ok 1 - adds"],
+test("the same test is known by one name in both logs, whatever its time", () => {
+  for (const [failed, passed, added, line] of [
+    ["test a::b ... FAILED", "test a::b ... ok", "test a::c ... FAILED", "+    fn c() {"],
+    ["✖ keeps (12.5ms)", "\x1b[32m✔ keeps (3ms)\x1b[39m", "  ✖ adds (it) (1ms)", '+  test("adds (it)", () => {'],
+    ["not ok 4 - keeps", "ok 7 - keeps # SKIP", "    not ok 1 - adds", "+  it('adds', () => {"],
   ]) {
-    assert.deepEqual(world({ readLog: logs(AT + failed, AT + passed) }).names, RAN, failed);
-    assert.deepEqual(world({ readLog: logs(AT + added, AT + passed) }).names, ["addComment"], added);
+    assert.deepEqual(world({ readLog: logs(AT + failed, AT + passed), diff: line }).names, RAN, failed);
+    assert.deepEqual(world({ readLog: logs(AT + added, AT + passed), diff: line }).names, ["addComment"], added);
+    if (!added.startsWith("test ")) assert.deepEqual(world({ readLog: logs(`${AT}${added} # TODO`, AT + passed), diff: line }).names, RAN, "a failing todo fails no job");
   }
   assert.deepEqual(world({ readLog: logs("✖ tools/a.test.mjs (30ms)", "✔ keeps (3ms)") }).names, RAN, "a file that didn't load isn't a test");
 });
