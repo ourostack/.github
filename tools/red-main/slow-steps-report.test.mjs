@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { makeGet } from "./red-main.mjs";
-import { every, groupIncidents, limited, main, overdue, readLines, reconcile, runMonitor, saveLines, searchRelated, searcher, updateSection } from "./slow-steps-report.mjs";
+import { budgets, every, groupIncidents, limited, main, overdue, readLines, reconcile, runMonitor, saveLines, searchRelated, searcher, updateSection } from "./slow-steps-report.mjs";
 
 const NOW = Date.parse("2026-12-28T12:00:00Z");
 const event = (run, options = {}) => ({
@@ -241,6 +241,14 @@ test("a scan leaves the other jobs what they spend until the allowance refills",
     const get = limited(read, { maxReads: 6000, until: Infinity, spare: 3000, othersPerMinute: 170 }, () => clock);
     const got = await get("/x").then(() => true, (error) => (assert.match(error.message, /kept for this repository's other jobs/), false));
     assert.equal(got, reads, `${remaining} left, resetting in ${reset && (reset * 1000 - clock) / 60000} minutes`);
+  }
+  // The finder stops first, but still reads in a new hour: keeping 1.5 times the rate asked for 15,300, so on 1 January it read nothing.
+  const { stall, finder } = budgets(6000, Infinity);
+  for (const [remaining, reset, finds, scans] of [[14999, minutes(59), true, true], [11000, minutes(59), false, true], [9000, minutes(59), false, false], [4000, minutes(5), false, true]]) {
+    for (const [budget, reads] of [[finder, finds], [stall, scans]]) {
+      read.calls = { total: 0, remaining, reset };
+      assert.equal(await limited(read, budget, () => clock)("/x").then(() => true, () => false), reads, `${budget === finder ? "finder" : "stall scan"}, ${remaining} left`);
+    }
   }
   // Of two counts, the one with more left can be the one short of what the others need before it refills.
   read.calls = { total: 0, remaining: 5000, reset: minutes(5), counts: [{ remaining: 6000, reset: minutes(50) }, { remaining: 5000, reset: minutes(5) }] };
