@@ -683,7 +683,7 @@ a_claims=$'Claimed by session-a: building this now.\n\n<!-- ouro-claim: session-
 # (ourostack/desk#4338). Two days on, one claim says so and an ordinary one beside it doesn't.
 at7() { jq -nr "$1 | todateiso8601"; }
 later=$(at7 $((NOW + 172800)))
-waits_claim() { printf 'Claimed by session-a: building this now.\n\n%s\n%s\n\n<!-- ouro-claim: session-a -->' "${2-Waiting for its coordinator to hand it on. It isn\'t free to take.}" "${1-Look again by: ${later%:00Z}Z}"; }
+waits_claim() { printf 'Claimed by session-a: building this now.\n\n%s\n%s\n\n<!-- ouro-claim: session-a -->' "${2-Waiting for a date: its coordinator hands it on then.}" "${1-Look again by: ${later%:00Z}Z}"; }
 stub ""; said7 0 "$(waits_claim)" | said
 same "a claim that waits is live two days on" "live|session-a" "$(holds7 $((NOW + 172800)))"
 same "and lapses when two hours pass after its time" "lapsed|session-a" "$(holds7 $((NOW + 172800 + 7201)))"
@@ -693,12 +693,12 @@ check "and nothing is posted" lacks "--method POST"
 stub ""; said7 0 "$a_claims" | said
 same "an ordinary claim has lapsed by then" "lapsed|session-a" "$(holds7 $((NOW + 172800)))"
 expect_waits() { stub ""; said7 0 "$2" "${4:-alice}" | said; same "$1" "$3|session-a" "$(holds7 $((NOW + 90000)))"; }
-expect_waits "Blocked counts too" "$(waits_claim "Look again by: ${later%:00Z}Z" "Blocked: the key is its owner's to turn.")" live
+expect_waits "Blocked names nothing that can happen, so it keeps nothing" "$(waits_claim "Look again by: ${later%:00Z}Z" "Blocked: the key is its owner's to turn.")" lapsed
 expect_waits "a time alone keeps nothing" "$(waits_claim "Look again by: ${later%:00Z}Z" "Building the second half.")" lapsed
 expect_waits "nor does a reason alone" "$(waits_claim "I'll look again soon.")" lapsed
 expect_waits "nor a time that isn't one" "$(waits_claim "Look again by: 2027-13-45T99:99Z")" lapsed
 expect_waits "nor an example in a code fence" "$(waits_claim $'```\nLook again by: '"${later%:00Z}Z"$'\n```')" lapsed
-stub ""; { said7 0 "$a_claims"; said7 0 $'Waiting for its next owner.\nLook again by: '"${later%:00Z}Z"; } | said
+stub ""; { said7 0 "$a_claims"; said7 0 $'Waiting for a date: its next owner starts then.\nLook again by: '"${later%:00Z}Z"; } | said
 same "nor another comment of the same writer" "lapsed|session-a" "$(holds7 $((NOW + 90000)))"
 stub ""; said7 5 "$(waits_claim)" | said
 expect 0 "a claim that waits is handed on" hand session-a session-b
@@ -761,7 +761,7 @@ one indented as code doesn't~    Look again by: 2027-04-30T10:00Z~lapsed
 EOF
 cr=$(printf '\r')
 expect_waits "a Windows line ending is fine" "$(waits_claim "Look again by: 2027-04-30T10:00Z$cr")" live
-expect_waits "a reason that's indented is no line of its own" "$(waits_claim "Look again by: 2027-04-30T10:00Z" "  Waiting for its coordinator.")" lapsed
+expect_waits "a reason that's indented is no line of its own" "$(waits_claim "Look again by: 2027-04-30T10:00Z" "  Waiting for a date: its coordinator is back then.")" lapsed
 # Older versions handed a claim on by editing it (#963), and those still count.
 handed=$(printf 'Claimed by session-b: building this now.\n\nHanded on by session-a at %s: yours\n\n<!-- ouro-claim: session-b -->' "$(at7 $((NOW - 120)))")
 stub ""; said7 40 "$handed" | jq --argjson now "$NOW" '.updated_at = ($now - 120 | todateiso8601)' | said

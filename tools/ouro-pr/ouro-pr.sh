@@ -1586,6 +1586,27 @@ say_on_claim() {
   if [ "$dry" = 1 ]; then say "dry run: nothing was changed on #$n."; return 0; fi
   if [ -n "$left" ]; then say "your claim on #$n now says it: $posted. But the time it waited until is still in a comment, and counts until you take it out there:$left"; exit 1; fi
   say "your claim on #$n now says it: $posted. It lapses when it would have."
+  say_wait_kept "$name" "$n" "$session" "$sha" "$kept" "${texts[@]}"
+}
+
+# Tells session $3 when the wait it has just written on its claim $4 on issue $2 of $1 doesn't keep the claim, and what to write. $5 has the
+# claims as they were, and the rest are the new texts for them. Told at once, because nobody looks at a claim again before it has lapsed.
+say_wait_kept() {
+  local name=$1 n=$2 session=$3 sha=$4 was=$5 events until kept kind text; shift 5
+  for text in "$@"; do
+    was=$(jq -c --arg text "$text" --arg at "$(utc_time "$(now_epoch)" %Y-%m-%dT%H:%M:%SZ)" '($text | capture("^ouro-claim says (?<sha>[0-9a-f]+)\n(?<text>[\\s\\S]*)$")) as $new
+      | map(if .sha == $new.sha then .was += [{body, at: .updated_at}] | .body = $new.text | .updated_at = $at else . end)' <<<"$was") || return 0
+  done
+  [ "$(now_epoch)" -ge "$waits_strict_from" ] || return 0
+  events=$(jq -r "$comment_jq" <<<"$was") || return 0
+  IFS='|' read -r kind until <<<"$(awk -F'|' -v sha="$sha" '$1 == "said" && $7 == "now" && substr($6, length($6) - 39) == sha { print $3 "|" $5 }' <<<"$events")"
+  [ "${until:-0}" -gt 0 ] || return 0
+  kept=$(claim_waits "$name" "$n" <<<"$events" | awk -F'|' -v sha="$sha" '$1 == "unread" { print "unread"; exit } $1 == "waits" && substr($6, length($6) - 39) == sha { print $4 }')
+  [ "$kept" != unread ] && [ "${kept:-0}" -lt "$until" ] || return 0
+  if [ -z "$kept" ] && [[ $kind != issue* && $kind != run* && $kind != time ]]; then
+    say "that wait doesn't keep your claim, because its first line doesn't name one thing that can happen. Start it with one of these, and run this again: Waiting for #12 (or an issue's, pull request's or run's link) / Waiting for a release: <which, and what must be in it> / Waiting for a person: <who, and the link of the question> / Waiting for a date: <why that date> / Waiting for something outside GitHub: <what>. What your own worker or author owes you never counts."
+  elif [[ $kind = issue* || $kind = run* ]] && { [ -z "$kept" ] || [ "$kept" -le "$(now_epoch)" ]; }; then say "that wait doesn't keep your claim: what it names has ended, or is #$n itself. Look whether the work can go on."
+  else say "the later time doesn't count yet, so your claim is kept only as long as before. Add a new line that says what you looked at, and run this again: Checked: <what you looked at, and why it still isn't there>"; fi
 }
 
 # gh pr create with "$@". GitHub refuses every new post from our shared account for about half an hour once it has posted too

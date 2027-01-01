@@ -979,6 +979,20 @@ new_issue; in_comment "$(waiting "Waiting for a date: x" 2027-01-15T12:00Z)"$'\n
 same "a comment's wait counts by the same words" "claimed a" "$(standing)"
 new_issue; in_comment "$(waiting "Waiting for the author." 2027-01-15T12:00Z)"$'\n\n'"$(claimed a)" 600
 same "and only by them" "lapsed a" "$(standing)"
+# Whoever writes a wait that doesn't keep the claim hears it at once.
+new_issue; in_ref "$(claimed a)" 10
+expect 0 "a wait with no one thing in it is written" ouro a claim "$ISSUE" --says "$(waiting "Waiting for the author." 2027-01-15T12:00Z)"
+has "and says how to write one that counts" "its first line doesn't name one thing that can happen"
+things issue 12 open
+expect 0 "one that names a pull request is written" ouro a claim "$ISSUE" --says "$(waiting "Waiting for #12" 2027-01-15T12:00Z)"
+same "and hears nothing of that" 0 "$(grep -c "doesn't keep\|doesn't count" "$work/out")"
+expect 0 "its time is moved" ouro a claim "$ISSUE" --says "$(waiting "Waiting for #12" 2027-01-15T18:00Z)"
+has "and hears what a later time needs" "Checked: <what you looked at, and why it still isn't there>"
+expect 0 "with what was checked" ouro a claim "$ISSUE" --says "$(waiting "Waiting for #12" 2027-01-15T18:00Z "Checked: #12 still runs its tests.")"
+same "it hears nothing" 0 "$(grep -c "doesn't keep\|doesn't count" "$work/out")"
+things issue 12 5
+expect 0 "a wait for something that has ended" ouro a claim "$ISSUE" --says "$(waiting "Waiting for #12" 2027-01-15T18:00Z "Checked: again.")"
+has "is told so" "what it names has ended"
 # One written before the rule keeps the time it had, and only that.
 NOW=1798905600 # 2027-01-02T16:00:00Z, four hours after it
 began; says 590 "$(waiting "Waiting for the author." 2027-01-02T18:00Z)"
