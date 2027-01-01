@@ -1822,23 +1822,48 @@ settle_begun() {
 
 # Every hold on pull request $1, oldest first, as "on <comment id> <its first line>", then those that ended, as "off ...", and
 # last "is <comment id> <its node id> <its whole text as JSON>" for each that stands.
-# A hold is a "Waiting on ..." comment by somebody with write access. A "No longer waiting ..." one ends the hold its marker
-# names (<!-- ouro-hold-ended: id -->), or the only one standing when it names none and no end before it did. A quoted line is neither. One
+# A hold is a "Waiting on ..." comment by somebody with write access, or a "Waiting for ..." one with a "Look again by: <time>" line of its own,
+# passed or not, since people also write "Waiting for CI" and mean no hold, and a claim's wait keeps only the claim. A "No longer waiting ..." one ends the hold its marker
+# names (<!-- ouro-hold-ended: id -->), or the only one standing when it names none and no end before it did, but "No longer waiting for CI" may mean something else, so that one has to name it. One in a sentence or a code block may be an example, and ends nothing. A quoted line is neither. One
 # whose marker names itself is a wait that ended in its own comment (end_wait). The PR clock's everyWait reads them the same way. A failed read is said and fails, since what it missed may be a hold.
 holds() {
   local found pick
   # shellcheck disable=SC2016 # jq variables, not shell ones
   pick='
+    # The lines of a comment outside its code blocks. plain is false when a fence is indented, quoted, in a list or never closed, or when there is HTML: then
+    # nobody can tell here what is code, so every line is given, and that doubt leaves a hold standing. Desk reads it the same way (relays.js).
+    def outside_code: (gsub("\r\n?"; "\n") | split("\n")) as $all
+      | reduce $all[] as $l ({open: null, lines: [], plain: true}; .open as $open
+        | if .plain | not then .
+          elif ($l | test("^[\\s>*+\\-\\d.)]+(`{3}|~{3})")) or ($open == null and ($l | test("^[\\s>*+\\-\\d.)]*<")) and ($l | test("^ {0,3}<!-- [^<>]* -->[ \\t]*$") | not)) then .plain = false
+          else ([$l | capture("^(?<f>`{3,})[^`]*$").f, capture("^(?<f>~{3,})").f][0]) as $fence
+            | if $open then (if $fence and ($fence | startswith($open)) and ($l[($fence | length):] | test("^[ \\t]*$")) then .open = null else . end)
+              elif $fence then .open = $fence else .lines += [$l] end end)
+      | if .plain and .open == null then {lines, plain} else {lines: $all, plain: false} end;
+    def holds_for: outside_code | any(.lines[]; test("^ {0,3}Look again by:[ \\t]*[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}Z[ \\t]*$"))
+      and ((.plain and any(.lines[]; test("^ {0,3}<!-- ouro-claim: [A-Za-z0-9._-]+ -->[ \\t]*$"))) | not);
+    def marked: capture("^ {0,3}<!-- ouro-hold-ended: (?<id>[0-9]+) -->[ \\t]*$").id;
+    # The hold that comment $id ends: null for the only one standing, or "" when it may mean another than it shows. What somebody typed stands above the
+    # marker and can hold an open code block, so the two forms end_wait writes are known by what else they say.
+    def hold_ended($id): . as $body | (sub("\\s+$"; "") | gsub("\r\n?"; "\n") | split("\n")) as $all
+      | (if $all[0] | startswith("No longer waiting: ") | not then null
+          elif any($all[]; . == "<!-- ouro-hold-ended: \($id) -->") then $id
+          else ([$all[-1:][] | marked][0]) as $last
+            | if $last and $all[-2:-1] == [""] and ($all[-3:-2][0] // "" | startswith("That ends [this wait](") and endswith("#issuecomment-\($last)).")) then $last else null end end) as $own
+      | if $own then $own else ($body | outside_code) as $o | ([$o.lines[] | marked][0]) as $named
+          | if $named and $o.plain then $named elif $body | contains("ouro-hold-ended:") then "" else null end end;
     [.comments[] | select((.authorAssociation | IN("OWNER", "MEMBER", "COLLABORATOR")) or .author.login == "arimendelow")
      | {id: (.url | split("-") | last), node: .id, body, said: (.body | split("\n")[0] | gsub("[*]{2}|^[\\s_*]+|\\s+$"; ""))}]
     | reduce .[] as $c ({on: [], off: [], named: false};
-        if ($c.said | test("^waiting on"; "i")) then .on += [$c]
-        elif ($c.said | test("^no longer waiting( on|:|$)"; "i")) then
-          [$c.body | capture("<!-- ouro-hold-ended: (?<id>[0-9]+) -->").id][0] as $end
-          | ($end // (if (.on | length) == 1 and (.named | not) then .on[0].id else null end)) as $id
-          | .named = (.named or $end != null) | .off += [(.on[], (select($end == $c.id) | $c)) | select(.id == $id)] | .on |= map(select(.id != $id))
+        if ($c.said | test("^waiting on"; "i")) or (($c.said | test("^waiting for([^a-z]|$)"; "i")) and ($c.body | holds_for)) then .on += [$c]
+        elif $c.said | test("^no longer waiting( (on|for)([^a-z]|$)|:|$)"; "i") then
+          ($c.body | hold_ended($c.id)) as $end
+          | if $end == "" or ($end == null and (($c.said | test("^no longer waiting for"; "i")) or (.on | length) != 1 or .named)) then
+              .on |= map(.unended = " (\"\($c.said)\" came later, and ended nothing, because it does not say clearly which wait it means)") | .named = (.named or $end != null)
+            else ($end // .on[0].id) as $id
+              | .named = (.named or $end != null) | .off += [(.on[], (select($end == $c.id) | $c)) | select(.id == $id)] | .on |= map(select(.id != $id)) end
         else . end)
-    | (.on[] | "on \(.id) \(.said)"), (.off[] | "off \(.id) \(.said)"), (.on[] | "is \(.id) \(.node) \(.body | tojson)")'
+    | (.on[] | "on \(.id) \(.said)\(.unended // "")"), (.off[] | "off \(.id) \(.said)"), (.on[] | "is \(.id) \(.node) \(.body | tojson)")'
   if ! found=$(gh pr view "$1" --json comments --jq "$pick" 2>/dev/null) && ! found=$(rest_comments "$1" | jq -r "$pick" 2>/dev/null); then
     say "could not read the comments on $1, so a wait on it can't be seen. Try again."
     return 1
@@ -1893,7 +1918,7 @@ wait_now() {
     | ($c.body | plain) as $is | ($is | split("\n")) as $lines
     | if $is == $was then
         if $c.viewerDidAuthor and ([$c.userContentEdits.nodes[].editor.login] | all(. == $me)) and ($c.body | contains("\r") | not)
-          and ($lines[0] | startswith("Waiting on ")) and $lines[1] == "" and (($lines[2] // "") | test("^Look again by: [0-9T:-]+Z$"))
+          and ($lines[0] | test("^Waiting (on|for) ")) and $lines[1] == "" and (($lines[2] // "") | test("^Look again by: [0-9T:-]+Z$"))
           and ($lines[-2:][0] | startswith("Once that has happened, or if nobody is on it any more") and endswith(", anyone can end the wait: `gh ouro-pr merge \($url) --done-waiting \"<what came of it>\"`"))
           and ($lines[-1:][0] | sub(" --stay-for [0-9,]+`$"; "`") | sub(" --hold (?=<the link of this comment>`$)"; " --which ")) == "To set a new time or change what it says: `gh ouro-pr wait \($url) \"<all of it again>\" --which <the link of this comment>`"
         then "ours" else "same" end
@@ -1921,6 +1946,7 @@ put_back() {
 end_wait() {
   local url=$1 id=$2 came=$3 node was text now out="" posted link="$1#issuecomment-$2" marker="<!-- ouro-hold-ended: $2 -->" try
   local changed="not merged: somebody changed the waiting comment while this ran, so it still waits. Read it, then run the same command again if that has ended too: $link"
+  came=${came//<!-- ouro-/<!-- ouro } # another wait's marker, copied in, could be taken for this end's own
   read -r node was <<<"$(sed -n "s/^is $id //p" <<<"$4")"
   now=$(wait_now "$node" "$was" "$url")
   case ${now%%$'\n'*} in
@@ -2386,7 +2412,7 @@ post_wait() {
   fi
   # The time leaves the text where it starts a line or is a sentence of its own at the end of one. Inside a sentence it stays, with the words around it.
   text=$(printf '%s\n' "$text" | sed -E -e "s/$marker$again$time[.,;]*[[:space:]]*//I" -e "s/([.;])[[:space:]]+$again$time[.]?[[:space:]]*$/\1/I" |
-    sed '/[^[:space:]]/,$!d' | sed -E -e "1s/$marker//" -e '1s/^[*_]*waiting on[*_]*[[:space:]]+//I' -e '1s/^[*_]*what ends the wait[*_]*:[*_]*[[:space:]]*//I')
+    sed '/[^[:space:]]/,$!d' | sed -E -e "1s/$marker//" -e '1s/^[*_]*waiting (on|for)[*_]*[[:space:]]+//I' -e '1s/^[*_]*what ends the wait[*_]*:[*_]*[[:space:]]*//I')
   first=${text%%$'\n'*}
   if [[ "$text" == *$'\n'* ]]; then rest=$(sed '/[^[:space:]]/,$!d' <<<"${text#*$'\n'}"); fi
   # A wait for one pull request or issue ends when that closes, merged or not. An issue once waited on three that had closed unmerged.
