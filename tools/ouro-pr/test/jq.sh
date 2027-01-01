@@ -21,6 +21,7 @@ case $(uname -s) in
     bare status https://github.com/o/r/issues/7 >"$work/said" 2>&1; same "without jq, a Mac or Linux stops" 1 $?
     same "and says what to install" 1 "$(grep -c 'Install jq' "$work/said")"
     bare claim --help >"$work/help" 2>&1; same "help needs no jq" 0 $?
+    bare status o/r#7 --as "x --help" >"$work/said" 2>&1; same "words that end like a call for help aren't one" "1 1" "$? $(grep -c 'Install jq' "$work/said")"
     uname() { echo MINGW64_NT-10.0; }
     builtin type -P sha256sum >/dev/null || sha256sum() { shasum -a 256; }
     # As jq for Windows does: \r\n, unless it's given -b.

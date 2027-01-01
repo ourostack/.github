@@ -4100,8 +4100,8 @@ echo "$url"
 # Read the whole script before running any of it. A test that needs only the functions loads it with OURO_PR_LIB=1.
 if [ -z "${OURO_PR_LIB:-}" ]; then
   run_main_copy "$@"
-  # Help needs no jq, and watch can do without it.
-  case "${1:-} ${*: -1}" in help*|*" -h"|*" --help") ;; *) jq_ready || [ "${1:-}" = watch ] || exit 1 ;; esac
+  # Help needs no jq, and watch can do without it. main gives a command's help when its second word asks.
+  case "${1:-}|${2:-}" in "|"*|help"|"*|-h"|"*|--help"|"*|*"|-h"|*"|--help") ;; watch"|"*) jq_ready 2>/dev/null || true ;; *) jq_ready || exit 1 ;; esac
   trap leave EXIT
   stop_on_interrupt
   claims_tmp=$(claims_dir) && git_silent=$claims_tmp/silent || claims_tmp=""
