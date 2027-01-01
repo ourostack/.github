@@ -453,7 +453,7 @@ stub "$(claim7 session-a)"
 expect 1 "another session cannot hand over the claim" ouro "$work/c1/clone" session-b release 7 --to session-c "their work"
 check "a non-holder changes nothing" lacks "--method POST"
 stub "$(claim7 session-a)"
-refuse 'api --paginate repos/ourostack/example/issues/7/comments'
+refuse 'api repos/ourostack/example/issues/7/comments'
 expect 1 "unreadable comments prevent a handover" ouro "$work/c1/clone" session-a release 7 --to session-b "their work"
 check "an unreadable claim is not changed" lacks "--method POST"
 stub "$(claim7 session-a)"
