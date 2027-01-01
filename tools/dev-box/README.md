@@ -30,5 +30,7 @@ powershell -ExecutionPolicy Bypass -File tools/dev-box/install.ps1   # starts it
 
 It updates Desk and this repository by itself. In `%LOCALAPPDATA%\dev-box-work`, `serve.log` says what it opened and how each one ended. A `box.json` there replaces any key of that box's config, such as `agent` for another model or `room` for another check.
 
+To keep one box to some of the listed repositories, write `{ "repositories": ["desk"] }` in its `box.json`. It still takes only issues by our own accounts, and nothing with a label that holds work back. Don't write `issues` for this: that replaces the whole search, and then an issue by a stranger could start an agent on the box.
+
 - **Stop one box:** `Unregister-ScheduledTask dev-box-work -Confirm:$false`, then end the `node` process that runs `work serve`. Running agents finish.
 - **Stop every box:** empty the list in `repositories.json`. They stop opening agents within about ten minutes.

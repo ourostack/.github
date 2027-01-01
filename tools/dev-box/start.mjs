@@ -33,11 +33,12 @@ export function copilot(found, exists = existsSync) {
   throw new Error('Copilot CLI isn\'t on the PATH as copilot.exe or as npm\'s copilot.cmd. Install it, or set "agent" in box.json.')
 }
 
-export function configFor({ repositories, hostname, agent, version, own = {} }) {
+/** `own` is the box's own box.json. Its `repositories` only narrows the shared list, so who wrote an issue still counts, and emptying the shared list still stops this box. */
+export function configFor({ repositories, hostname, agent, version, own: { repositories: only, ...own } = {} }) {
   return {
     // Claims are public, so this box's real name stays out of them.
     host: `dev-box-${createHash("sha256").update(hostname).digest("hex").slice(0, 6)}`,
-    issues: issuesFor(repositories),
+    issues: issuesFor(only === undefined ? repositories : repositories.filter((name) => only.includes(name))),
     room: [process.execPath, path.join(here, "room.mjs")],
     agent: [...agent, "--yolo", "--no-ask-user", "-p", "{brief}"],
     claim: ["gh", "ouro-pr", "claim", "{issue}", "--as", "{worker}"],
