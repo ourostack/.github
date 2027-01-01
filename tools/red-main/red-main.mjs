@@ -251,7 +251,7 @@ export function makeGet(cache = null) {
     if (left !== null && left !== undefined) {
       const told = { remaining: Number(left), reset: Number(res.headers.get("x-ratelimit-reset")) };
       counts = [...counts.filter((c) => Math.abs(c.reset - told.reset) > 5 && c.reset * 1000 > Date.now()), told];
-      Object.assign(calls, counts.reduce((low, c) => (c.remaining < low.remaining ? c : low)));
+      Object.assign(calls, counts.reduce((low, c) => (c.remaining < low.remaining ? c : low)), { counts });
     }
     if (res.status === 304 && tagged) {
       calls.notModified++;
