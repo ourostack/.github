@@ -42,6 +42,7 @@ export function configFor({ repositories, hostname, agent, version, own: { repos
     room: [process.execPath, path.join(here, "room.mjs")],
     agent: [...agent, "--yolo", "--no-ask-user", "-p", "{brief}"],
     claim: ["gh", "ouro-pr", "claim", "{issue}", "--as", "{worker}"],
+    holder: ["gh", "ouro-pr", "status", "{issue}"], // a worker that wakes up after another took its issue can't push any more
     brief: path.join(here, "worker-notes.md"),
     githubSeconds: 300, // every machine of ours shares one GitHub allowance
     version,

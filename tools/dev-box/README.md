@@ -19,7 +19,7 @@ The list holds names only, in small letters, each once, 50 at most. If it can't 
 
 [`start.mjs`](start.mjs) runs [Desk's `work`](https://github.com/ourostack/desk/blob/main/plugins/desk/docs/work.md) on a box. It opens an agent for every ready issue in the listed repositories, newest first, `dev-box` label or not, while the box has memory, processor and disk to spare. Each agent claims its issue with `gh ouro-pr claim` before it starts. It takes only issues written by our own accounts and bots, because agents act on what an issue says and a box holds sign-ins. Pull requests, and issues in `friends`, still go by the label.
 
-The box needs Node 22.18 or newer, Git, `gh` signed in with the `gh ouro-pr` alias, and Copilot CLI signed in. In PowerShell, as the user who is signed in to those:
+The box needs Node 22.18 or newer, Git 2.54 or newer that can push to GitHub over HTTPS (`gh auth setup-git` sees to that), `gh` signed in with the `gh ouro-pr` alias, and Copilot CLI signed in. In PowerShell, as the user who is signed in to those:
 
 ```powershell
 git clone --filter=blob:none --sparse https://github.com/ourostack/.github.git "$env:LOCALAPPDATA\dev-box-work\.github"
