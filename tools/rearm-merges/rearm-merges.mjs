@@ -1314,14 +1314,16 @@ const SIGN_MS = 2 * 60 * 60 * 1000;
 // How many wait for a box at once, so that a backlog can't take every box. Those the queue dropped and those still queued behind one they
 // conflict with have as many each: 18 dropped ones waited on 30 December 2026, and either kind could keep the other out for hours.
 // An urgent one waits only for other urgent ones, since a person is waiting for it.
-// One that no box has claimed after two hours stays offered but no longer counts, so it can't keep the next ones out.
+// One that no box has claimed after half an hour stays offered but no longer counts, so it can't keep the next ones out. Boxes take the
+// offer with the oldest label first, and take turns between pull requests and issues, so a label that comes late only loses its place in
+// their line. At two hours, 42 waited for a place on 1 January 2027 while the queue dropped about 7 an hour and boxes claimed none.
 const OFFERS_OUT = 5;
 // After the urgent ones, two of those places are for the drops that have waited longest, once they have waited this long. The queue drops
 // PRs faster than boxes claim them (about 2.6 claims an hour on 30 December 2026), so with the newest always first, an old one never got its turn: at 02:35Z on the
 // 31st, ten that nobody had were 11 to 55 hours out of the queue and had not been offered since.
 const LONG_WAITS_OUT = 2;
 const LONG_WAIT_MS = 6 * 60 * 60 * 1000;
-const OFFER_COUNTS_MS = 2 * 60 * 60 * 1000;
+const OFFER_COUNTS_MS = 30 * 60 * 1000;
 const BOX_LABEL = "dev-box";
 const OFFERED_MARKER = "<!-- ourostack:rearm-merges:offered -->";
 export const HOLD_LABEL = /^(hold|on-hold|waiting|blocked|probe)\b/i;
@@ -1569,7 +1571,7 @@ export function offerDropped(prs, { now = Date.now(), dryRun = false, log = cons
   }
   const unclaimed = offers.filter((pr) => !isOver(pr) && !isClaimed(pr));
   const waiting = unclaimed.filter((pr) => now - offeredAt(pr) < OFFER_COUNTS_MS);
-  if (unclaimed.length > waiting.length) log(`${unclaimed.length - waiting.length} offer(s) no box has claimed in two hours: ${unclaimed.filter((pr) => now - offeredAt(pr) >= OFFER_COUNTS_MS).map(label).join(", ")}`);
+  if (unclaimed.length > waiting.length) log(`${unclaimed.length - waiting.length} offer(s) no box has claimed in half an hour: ${unclaimed.filter((pr) => now - offeredAt(pr) >= OFFER_COUNTS_MS).map(label).join(", ")}`);
   // The newest drop first: least has changed under it, and it's the likeliest still to be wanted.
   // A conflict with one ahead dates from when the PR was told of it.
   const toldAt = (pr) => told.has(pr.id) ? now : clashes.has(pr.id) ? Date.parse(clashNotes(pr).at(-1)?.createdAt) : NaN;
