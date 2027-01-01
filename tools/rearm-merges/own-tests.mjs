@@ -166,11 +166,17 @@ export const plain = (text) => asRecorded(text).replaceAll("##[", "[").slice(0, 
 
 // The merge keeper's app may not read job logs, but the workflow's own token can read a public repository's.
 const readText = (...args) => execFileSync("gh", ["api", ...args, "--allow-escape-sequences"], { encoding: "utf8", maxBuffer: 256 * 1024 * 1024, env: { ...process.env, ...(process.env.READ_TOKEN && { GH_TOKEN: process.env.READ_TOKEN }) } });
-export function jobLog(url) {
-  const [, repo, id] = /github\.com\/([^/]+\/[^/]+)\/actions\/runs\/\d+\/job\/(\d+)/.exec(url);
-  return readText(`repos/${repo}/actions/jobs/${id}/logs`);
+// A job's page is usually .../actions/runs/<run>/job/<id>, but a check GitHub made for a job that never started is .../runs/<id>
+// (ourostack/ouroboros run 53028426620, 2026-12-31): reading it asks for the log, whose 404 the callers already handle.
+export function jobLogPath(url) {
+  const [, repo, id] = /github\.com\/([^/]+\/[^/]+)\/(?:actions\/runs\/\d+\/job|runs)\/(\d+)/.exec(url ?? "") ?? [];
+  if (!id) throw new Error(`not a job's page: ${url}`);
+  return `repos/${repo}/actions/jobs/${id}/logs`;
 }
-const pullDiff = ({ url }) => readText("-H", "Accept: application/vnd.github.v3.diff", url.replace("https://github.com/", "repos/").replace("/pull/", "/pulls/"));
+export function jobLog(url) {
+  return readText(jobLogPath(url));
+}
+export const pullDiff = ({ url }) => readText("-H", "Accept: application/vnd.github.v3.diff", url.replace("https://github.com/", "repos/").replace("/pull/", "/pulls/"));
 
 // Whether a diff brings a Rust test that wasn't there before. The test has to be in a file its module can be in, because others may
 // share its last name. When that file loses a function too, it may be the same test under a new name, so that doesn't count.
