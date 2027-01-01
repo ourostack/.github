@@ -1,0 +1,47 @@
+name: Report checks over ten minutes (reusable)
+
+# For a repository the issue reporter's app isn't installed in: it looks for its own slow checks with its own token.
+# tools/red-main/README.md has the caller file and says what is reported.
+on:
+  workflow_call:
+
+permissions: {}
+
+jobs:
+  report:
+    concurrency:
+      group: slow-checks-${{ github.repository }}
+      cancel-in-progress: false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      actions: read
+      checks: read
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        id: tools
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          repository: ourostack/.github
+          ref: main
+          path: .ouro-tools
+          sparse-checkout: tools
+      - name: The checkout failed or hung, so move it aside and try once more
+        if: steps.tools.outcome != 'success'
+        run: if [ -e .ouro-tools ]; then mv .ouro-tools .ouro-tools-stalled; fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.tools.outcome != 'success'
+        timeout-minutes: 1
+        with:
+          repository: ourostack/.github
+          ref: main
+          path: .ouro-tools
+          sparse-checkout: tools
+      - name: Look for checks over ten minutes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RED_MAIN_FLOOR: "100" # the shared floor of 500 is half of what a repository's own token has in an hour
+        run: node .ouro-tools/tools/red-main/slow-checks-self.mjs

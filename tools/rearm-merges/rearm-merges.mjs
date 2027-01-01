@@ -27,7 +27,7 @@ import { standingWaits } from "../pr-clock/pr-clock.mjs";
 import { COMMITS_PAGE, UNSTARTED_MS, aboutRedMain, claimOn, claimsPath, inOrder, keptClaims, mayDecide, waitOn } from "../pr-clock/red-owner.mjs";
 import { BUILDING, baseConflictChecker, isKnownClean } from "./base-conflicts.mjs";
 import { queueClashes } from "./queue-clashes.mjs";
-import { MARKER as OWN_TESTS_MARKER, UNSAY, removeOwnFailures } from "./own-tests.mjs";
+import { MARKER as OWN_TESTS_MARKER, UNSAY, onlyRanOutOfTime, removeOwnFailures } from "./own-tests.mjs";
 import { comparePath, hasNewVersion, isWorkflow, versionsQuery } from "./new-workflow.mjs";
 import { isExtraRun } from "./retry-note.mjs";
 
@@ -204,7 +204,8 @@ function passedEverything(pr, now) {
 }
 
 // GitHub's own queue drops a PR whose merge with those ahead fails. That one may be clean on its base, as ourostack/ouroboros#5887 was, so
-// the keeper puts it back like its own. After failed checks it does so only once somebody has pushed, because the change itself may be what fails.
+// the keeper puts it back like its own. After failed checks it does so only once somebody has pushed, because the change itself may be what fails,
+// or, in the queues of SLOW_QUEUES, when a slow machine ran out of time and no test failed (#1438).
 const QUEUE_CONFLICT = ["merge_conflict", "invalid_merge_commit"];
 const QUEUE_DROP = [...QUEUE_CONFLICT, "failed_checks", "checks_timed_out"];
 const droppedBy = (pr, ...reasons) => {
@@ -234,9 +235,24 @@ const keeperSaid = (pr, marker) => (pr.comments?.nodes ?? []).filter((c) => c.au
 // A commit can be older than its push, so its first checks and a force push count as well.
 const pushedAt = (pr) => Math.max(...[headCommit(pr)?.committedDate, headCommit(pr)?.checkSuites?.nodes?.[0]?.createdAt, pr.forcePushed?.nodes?.[0]?.createdAt].filter(Boolean).map((at) => Date.parse(at)));
 
-export function owedAutoMerge(pr, now = Date.now()) {
+// Its author may be gone, and its own checks are green, so nobody would look (ourostack/ouro-ui#7991). queueGaveUp stops this after one more
+// try of the same commit. Each look reads the build's checks again, so it ends after three hours.
+const SLOW_BUILD_MS = 3 * 60 * 60 * 1000;
+function hadASlowBuild(pr, now, readLog) {
+  const last = pr.lastMove?.nodes?.[0];
+  if (last?.reason !== "failed_checks" || !last.beforeCommit || now - Date.parse(last.createdAt) > SLOW_BUILD_MS || !leftToKeeper(pr, now, ["failed_checks"])) return false;
+  try {
+    return onlyRanOutOfTime(gql, pr.repository.nameWithOwner, last.beforeCommit.oid, { readLog }).length > 0;
+  } catch (err) {
+    if (passes(err)) throw err;
+    console.log(`::warning title=slow build::couldn't read why the queue dropped ${label(pr)}: ${errorText(err).trim().split("\n")[0]}`);
+    return false;
+  }
+}
+
+export function owedAutoMerge(pr, now = Date.now(), readLog = undefined) {
   const method = pr.mergeQueue?.configuration?.mergeMethod;
-  return pr.mergeable === "MERGEABLE" && Boolean(method) && leftToKeeper(pr, now) && !queueGaveUp(pr) && !whyNotKeeper(pr, method)
+  return pr.mergeable === "MERGEABLE" && Boolean(method) && !queueGaveUp(pr) && (leftToKeeper(pr, now) || hadASlowBuild(pr, now, readLog)) && !whyNotKeeper(pr, method)
     // Auto-merge waits only for required checks, so an update gets it back once the others have passed too. Not by isUpdate:
     // Ouro Current takes the keeper's removal for somebody's choice, and rewrites the description to say so (ourostack/ouroboros#5506).
     && (pr.author?.login !== "ouro-current" || passedEverything(pr, now));
@@ -331,7 +347,7 @@ const QUERY = `query($q:String!,$first:Int!,$after:String){search(query:$q,type:
     autoMergeRequest{mergeMethod commitHeadline commitBody}
     timelineItems(last:2,itemTypes:[REMOVED_FROM_MERGE_QUEUE_EVENT]){nodes{... on RemovedFromMergeQueueEvent{createdAt}}}
     joined:timelineItems(last:1,itemTypes:[ADDED_TO_MERGE_QUEUE_EVENT]){nodes{... on AddedToMergeQueueEvent{createdAt}}}
-    lastMove:timelineItems(last:1,itemTypes:[REMOVED_FROM_MERGE_QUEUE_EVENT,ADDED_TO_MERGE_QUEUE_EVENT,AUTO_MERGE_ENABLED_EVENT,AUTO_MERGE_DISABLED_EVENT]){nodes{__typename ... on RemovedFromMergeQueueEvent{createdAt reason actor{login}} ... on AddedToMergeQueueEvent{createdAt} ... on AutoMergeEnabledEvent{createdAt} ... on AutoMergeDisabledEvent{createdAt reasonCode}}}
+    lastMove:timelineItems(last:1,itemTypes:[REMOVED_FROM_MERGE_QUEUE_EVENT,ADDED_TO_MERGE_QUEUE_EVENT,AUTO_MERGE_ENABLED_EVENT,AUTO_MERGE_DISABLED_EVENT]){nodes{__typename ... on RemovedFromMergeQueueEvent{createdAt reason actor{login} beforeCommit{oid}} ... on AddedToMergeQueueEvent{createdAt} ... on AutoMergeEnabledEvent{createdAt} ... on AutoMergeDisabledEvent{createdAt reasonCode}}}
     lastArmed:timelineItems(last:20,itemTypes:[AUTO_MERGE_ENABLED_EVENT]){nodes{... on AutoMergeEnabledEvent{createdAt actor{login}}}}
     forcePushed:timelineItems(last:1,itemTypes:[HEAD_REF_FORCE_PUSHED_EVENT]){nodes{... on HeadRefForcePushedEvent{createdAt}}}
     unlabelled:timelineItems(last:20,itemTypes:[UNLABELED_EVENT]){nodes{... on UnlabeledEvent{createdAt actor{login} label{name}}}}
@@ -370,7 +386,10 @@ export function setTransport(fn) {
 // gh sends -f as a string and -F as a typed value; an Int! variable (the PR number) fails as a string.
 export function ghArgs(query, vars) {
   const args = ["api", "graphql", "-f", `query=${query}`];
-  for (const [k, v] of Object.entries(vars)) args.push(typeof v === "number" ? "-F" : "-f", `${k}=${v}`);
+  for (const [k, v] of Object.entries(vars)) {
+    if (Array.isArray(v)) args.push(...v.flatMap((one) => ["-f", `${k}[]=${one}`]));
+    else args.push(typeof v === "number" ? "-F" : "-f", `${k}=${v}`);
+  }
   return args;
 }
 
@@ -432,12 +451,12 @@ const SMALLEST_PAGE = 12;
 // TRANSIENT without its rate limits: smaller pages mean more requests, which is wrong for those.
 const TOO_HEAVY = /Something went wrong while executing your query|\bHTTP 50[0234]\b|unexpected end of JSON input/i;
 
-export function openPrs() {
+export function openPrs(where = `org:${ORG}`) {
   const out = [];
   let after = "";
   let first = PAGE;
   for (;;) {
-    const vars = { q: `org:${ORG} is:pr is:open draft:false`, first, ...(after ? { after } : {}) };
+    const vars = { q: `${where} is:pr is:open draft:false`, first, ...(after ? { after } : {}) };
     let d;
     try {
       d = gql(QUERY, vars, first > SMALLEST_PAGE ? { delays: RETRY_DELAYS_MS.slice(0, 1) } : {}).search;
@@ -1210,7 +1229,7 @@ export function processQueue(entries, { dryRun = false, now = Date.now(), log = 
         if (why === "failed-checks") {
           comment(pr, `Taken out of the merge queue: required checks failed (see the PR's Checks tab). Fix them and push; ${comesBack(entry)}`, log);
         } else if (why === "conflict") {
-          const action = entry.queueMethod === "REBASE" ? afterDrop(pr, entry.base)
+          const action = entry.queueMethod === "REBASE" ? afterDrop(pr, entry.base, entry.repo)
             : `${blocker ? "Rebase onto" : "Rebase or merge"} \`${entry.base}\` and resolve the conflict; `;
           comment(pr, `Taken out of the merge queue: it conflicts with \`${entry.base}\`. ${action}${comesBack(entry)}`, log);
         } else {
@@ -1251,8 +1270,9 @@ export function processQueue(entries, { dryRun = false, now = Date.now(), log = 
 
 // Its writer hears of the conflict here first. Told only to rebase, most opened a new pull request instead (ourostack/ouroboros#4394). The lease
 // names the writer's own last push: any other could write over another agent's commit, since agents share an account. The branch is pushed by name,
-// because HEAD in the middle of a rebase would leave the pull request empty.
-const afterDrop = (pr, base) => `If you pushed this branch's last commit yourself, keep this pull request: rebase onto \`${base}\`, resolve the conflict and run \`git push --force-with-lease=${pr.headRefName}:<the commit you last pushed> origin ${pr.headRefName}\`. If you only fetched that commit, open a replacement that says \`Replaces #${pr.number}\` in its description, unless you took this one from an offer here: then follow the offer. After a push here, `;
+// because HEAD in the middle of a rebase would leave the pull request empty. Whoever claims it may do the same, offered or not: the claim keeps
+// others off, and a lease on the commit from then is refused if anybody has pushed since.
+const afterDrop = (pr, base, repo) => `If you pushed this branch's last commit yourself, keep this pull request: rebase onto \`${base}\`, resolve the conflict and run \`git push --force-with-lease=${pr.headRefName}:<the commit you last pushed> origin ${pr.headRefName}\`. If you only fetched that commit, claim this pull request first (\`gh ouro-pr claim https://github.com/${repo}/issues/${pr.number}\`), and right after that read which commit the branch is at (\`git ls-remote origin ${pr.headRefName}\`). Start from that commit, do the same, and name it in the lease. Open a replacement that says \`Replaces #${pr.number}\` in its description only if somebody else has pushed since, GitHub won't take the push for another reason than the queue, or somebody else has the claim or is still on the branch and this can't wait. After a push here, `;
 
 // One comment per PR is enough: a PR that was already told stays quiet.
 function comment(pr, text, log) {
@@ -1287,8 +1307,9 @@ function clashText(pr, numbers, urgent = isUrgent(pr)) {
     `**If you're on it,** run \`gh ouro-pr claim https://github.com/${pr.repository.nameWithOwner}/issues/${pr.number}\`. Otherwise a Dev Box may be offered it.`,
     `**To get it ready:** don't push here or take it out of the queue. Start a new branch from the latest ${base}. Bring in ${them} first, ${many ? "in that order and each " : ""}as a commit of its own: \`git fetch origin pull/<number>/head\`, \`git merge --squash FETCH_HEAD\`, commit. Then do the same with this one, settle the conflict, keep what each side does, test it and commit once, so that this one's whole change is the last commit. Push the branch without opening a pull request, and say here which branch and commit it is, and which commit of this pull request it was made from. If this pull request changes after that, or conflicts with another one ahead, make a new branch the same way instead of adding to it.`,
     `**Once ${them} ${many ? "have" : "has"} merged:** start another branch from the latest ${base}, \`git cherry-pick\` only that last commit onto it, unless this pull request has newer commits than it was made from: then settle it again from here. Finish the cherry-pick, check that \`git diff origin/${pr.baseRefName ?? "main"}...<new branch>\` shows this one's whole change and nothing else, and test it.`,
-    `**If you pushed this pull request's last commit yourself, or claimed it after an offer here, keep it.** Never name any other commit in the lease: ${NOT_YOURS.replace(/^A/, "a")} Wait until it's out of the queue, because GitHub refuses a push before that. Then run \`git push --force-with-lease=<this one's branch>:<the commit you last pushed there, or the one it was at when you claimed it> origin <new branch>:<this one's branch>\`.`,
-    `**If you didn't, or that push is refused as stale,** open a replacement. A stale refusal means somebody has pushed since, so first settle it again from this pull request's newest commit. Publish the new branch with \`gh ouro-pr\`. Write \`Replaces #${pr.number}\` and the issues this one names in its description, then close this one without a comment: GitHub shows the link by itself.`,
+    `**If you pushed this pull request's last commit yourself, or hold its claim, keep it.** Never name any other commit in the lease: ${NOT_YOURS.replace(/^A/, "a")} Wait until it's out of the queue, because GitHub refuses a push before that. Then run \`git push --force-with-lease=<this one's branch>:<the commit you last pushed there, or the one it was at right after you claimed it> origin <new branch>:<this one's branch>\`.`,
+    `**If it's neither, claim it first,** and right after that read which commit its branch is at (\`git ls-remote origin <this one's branch>\`). If the new branch wasn't made from that commit, settle it again from there. Then push as above and name that commit.`,
+    `**If that push is refused as stale,** open a replacement. A stale refusal means somebody has pushed since, so first settle it again from this pull request's newest commit. Publish the new branch with \`gh ouro-pr\`. Write \`Replaces #${pr.number}\` and the issues this one names in its description, then close this one without a comment: GitHub shows the link by itself.`,
     `**If ${them} ${many ? "leave" : "leaves"} without merging,** this one needs nothing.`,
   ].join("\n\n") + `\n\n${CLASH(numbers)}`;
 }
@@ -1343,7 +1364,7 @@ const OFFERED_MARKER = "<!-- ourostack:rearm-merges:offered -->";
 const PAUSED_MARKER = "<!-- ourostack:rearm-merges:paused -->";
 export const HOLD_LABEL = /^(hold|on-hold|waiting|blocked|probe)\b/i;
 // Notes that scripts leave on a PR. They say what is wrong, not that anybody is on it.
-const SCRIPT_NOTE = /<!-- (pr-route |ouro-drain-status)/;
+const SCRIPT_NOTE = /<!-- (pr-route |ouro-drain-status|ouro-settle:)/;
 const boxRepos = () => JSON.parse(readFileSync(new URL("../dev-box/repositories.json", import.meta.url), "utf8")).repositories.map((name) => `${ORG}/${name}`);
 
 const BOX_LABEL_ID = `query($owner:String!,$name:String!){repository(owner:$owner,name:$name){label(name:"${BOX_LABEL}"){id}}}`;
@@ -1357,7 +1378,7 @@ function issuesOf(pr) {
   return [...new Set([...found].map(([, number]) => Number(number)))].slice(0, 5);
 }
 
-const comments = (pr) => (pr.comments?.nodes ?? []).filter(mayDecide).map((c) => ({ ...c, body: c.body ?? "" }));
+export const comments = (pr) => (pr.comments?.nodes ?? []).filter(mayDecide).map((c) => ({ ...c, body: c.body ?? "" }));
 const isPutOff = (said, now) => said.some((c) => Date.parse(waitOn([c])?.until) > now);
 const isTalkedOf = (said, out, now) => said.some((c) => Date.parse(c.createdAt) > out && now - Date.parse(c.createdAt) < SIGN_MS && !SCRIPT_NOTE.test(c.body));
 function dependencyRelease(pr, said = comments(pr)) {
@@ -1389,10 +1410,20 @@ function droppedAt(pr) {
   return out > (Date.parse(pr.joined?.nodes?.[0]?.createdAt) || 0) ? out : NaN;
 }
 
+const isOutWithConflict = (pr, now) => pr.mergeable === "CONFLICTING" && (leftToKeeper(pr, now, QUEUE_DROP) || isShutOut(pr));
+
+// Whether settle.mjs may try it: out with a conflict, and nobody touched it in the last hour or is on it. An offer to a Dev Box stops nothing,
+// because a box that has begun shows in its claim. settle.mjs reads the claims on the PR itself, from git, just before it makes its own.
+export function mayTryToSettle(pr, now = Date.now()) {
+  // One the keeper can't queue again would lie there without its conflict, and without a box.
+  if (!pr.autoMergeRequest && (pr.files?.totalCount > 100 || !["MERGE", "REBASE"].includes(pr.mergeQueue?.configuration?.mergeMethod))) return false;
+  return isOutWithConflict(pr, now) && !settlesItself(pr) && now - touchedAt(pr) >= QUIET_MS && !showsSomebody(pr, signsFrom(pr, now), now);
+}
+
 // Out of the queue with a conflict: the keeper dropped it, GitHub did for one of QUEUE_DROP, or it can't get in. Nobody has touched it for an hour, or said anything on it
 // that stops an offer. takenHere looks for a claim, because one may be kept as a commit, which takes a read of its own.
 function lies(pr, now) {
-  if (pr.mergeable !== "CONFLICTING" || !(leftToKeeper(pr, now, QUEUE_DROP) || isShutOut(pr))) return false;
+  if (!isOutWithConflict(pr, now)) return false;
   const touched = touchedAt(pr), moved = Date.parse(pr.lastMove?.nodes?.[0]?.createdAt) || 0;
   if (now - (settlesItself(pr) ? Math.max(touched, moved) : touched) < QUIET_MS) return false;
   // What makes it news since the last offer: a push, a drop, auto-merge turned on, or the keeper ending that offer because the conflict was gone.
@@ -1431,17 +1462,25 @@ function clashesNow(pr, told, due, now) {
 
 // Whether nothing on the PR stops an offer: no sign of somebody since `from`, and no offer since `news`.
 function isFree(pr, from, news, now) {
-  if (pr.isCrossRepository || pr.comments?.totalCount > 100) return false;
-  if ((pr.labels?.nodes ?? []).some((l) => l?.name === BOX_LABEL || HOLD_LABEL.test(l?.name))) return false;
+  if (labelled(pr, [BOX_LABEL])) return false;
   const offered = keeperSaid(pr, OFFERED_MARKER).findLast((c) => Date.parse(c.createdAt) > news);
+  // Only an offer the keeper paused for a blocker, and then took its label off, may be made again for the same conflict.
   const ended = (pr.unlabelled?.nodes ?? []).findLast((event) => event?.label?.name === BOX_LABEL);
   const paused = ended?.actor?.login === KEEPER && keeperSaid(pr, PAUSED_MARKER).some((comment) =>
     Date.parse(comment.createdAt) > Date.parse(offered?.createdAt) && Date.parse(comment.createdAt) <= Date.parse(ended.createdAt));
   if (offered && !paused) return false;
+  return !showsSomebody(pr, from, now);
+}
+
+// Whether the PR shows that somebody has it since `from` or put it off, or may show it where this can't see. A box's release that
+// waits for another pull request is no such sign.
+function showsSomebody(pr, from, now) {
+  if (pr.isCrossRepository || pr.comments?.totalCount > 100) return true;
+  if ((pr.labels?.nodes ?? []).some((l) => HOLD_LABEL.test(l?.name))) return true;
   const said = comments(pr);
   const dependencyNote = dependencyRelease(pr, said)?.released;
   const available = dependencyNote ? said.filter((comment) => comment !== dependencyNote) : said;
-  return !pr.assignees?.totalCount && !isPutOff(available, now) && !isTalkedOf(available, from, now);
+  return Boolean(pr.assignees?.totalCount) || isPutOff(available, now) || isTalkedOf(available, from, now);
 }
 
 const ISSUE_COMMENTS = `query($owner:String!,$name:String!,$n:Int!){repository(owner:$owner,name:$name){issue(number:$n){comments(last:100){nodes{body createdAt updatedAt authorAssociation author{login}}}}}}`;
@@ -1478,8 +1517,7 @@ function issueComments(repo, n, read = gql, claims = commitClaims) {
 }
 
 // Whether somebody has the PR itself. A box takes no PR with a claim nobody released, however old.
-function takenHere(pr, now, claims = commitClaims) {
-  const kept = claims(pr.repository.nameWithOwner, pr.number);
+export function takenHere(pr, now, kept = commitClaims(pr.repository.nameWithOwner, pr.number)) {
   if (claimOn(inOrder([...comments(pr), ...kept]))) return "it has a claim nobody released";
   return isPutOff(kept, now) || isTalkedOf(kept, signsFrom(pr, now), now) ? "somebody was on it since" : null;
 }
@@ -1496,7 +1534,7 @@ export function saysItReplaces({ title, body }, repo, number) {
 }
 
 // Whether its issue has a live claim, or another PR replaces it: neither shows on the PR.
-function takenElsewhere(pr, now, read = gql, claims = commitClaims, replacements = true) {
+export function takenElsewhere(pr, now, read = gql, claims = commitClaims, replacements = true) {
   const repo = pr.repository.nameWithOwner;
   for (const n of issuesOf(pr)) {
     const claim = claimOn(issueComments(repo, n, read, claims).filter(mayDecide));
@@ -1536,8 +1574,8 @@ function waitsForOpenPullRequest(pr, read = gql) {
 // On a REBASE queue a push on top doesn't help: the keeper only drops a PR there when its commits don't replay, and a later commit can't repair an earlier one (ourostack/ouroboros#5031).
 function keepIt(pr, base, hasSettled) {
   const settled = hasSettled ? "If a comment here names a branch as already settled, and it was made from this pull request's newest commit, `git cherry-pick` only its last commit onto that base instead of rebasing. " : "";
-  return `**How to settle it:** keep this pull request. Nobody is on it, so whoever holds its claim may rebase its branch. Claim it first, read which commit the branch is at (\`git ls-remote origin <branch>\`) and start from that one. Rebase on the latest ${base}, settle the conflict, finish the rebase, test it and, while it's out of the queue, run \`git push --force-with-lease=<branch>:<the commit it was at when you claimed it> origin <branch>\`. Never name one you fetched later: it isn't yours, even under our shared account's name. An ordinary push doesn't help, because this queue replays each commit on ${base} by itself, even once GitHub calls this mergeable. ${settled}\n\n` +
-    `**Open one replacement only if** that push is refused as stale and this hasn't merged, GitHub won't take it for another reason than the queue, or somebody is still working on the branch. Start a new branch from the latest ${base}, run \`git fetch origin pull/${pr.number}/head\` and \`git merge --squash FETCH_HEAD\`, settle the conflict, test it and commit once. Publish it with \`gh ouro-pr\`, and write \`Replaces #${pr.number}\` and the issues this one names in its description. Then close this one without a comment: GitHub shows the link by itself. If somebody still uses this one, leave it open and take its \`${BOX_LABEL}\` label off.`;
+  return `**How to settle it:** keep this pull request. Nobody is on it, so whoever holds its claim may rebase its branch. Claim it first, read which commit the branch is at (\`git ls-remote origin <branch>\`) and start from that one. Rebase on the latest ${base}, settle the conflict, finish the rebase, test it and, while it's out of the queue, run \`git push --force-with-lease=<branch>:<the commit it was at right after you claimed it> origin <branch>\`. Never name one you fetched later: it isn't yours, even under our shared account's name. An ordinary push doesn't help, because this queue replays each commit on ${base} by itself, even once GitHub calls this mergeable. ${settled}\n\n` +
+    `**Open one replacement only if** that push is refused as stale and this hasn't merged, GitHub won't take it for another reason than the queue, or somebody else has the claim or is still on the branch and this can't wait. Start a new branch from the latest ${base}, run \`git fetch origin pull/${pr.number}/head\` and \`git merge --squash FETCH_HEAD\`, settle the conflict, test it and commit once. Publish it with \`gh ouro-pr\`, and write \`Replaces #${pr.number}\` and the issues this one names in its description. Then close this one without a comment: GitHub shows the link by itself. If somebody still uses this one, leave it open and take its \`${BOX_LABEL}\` label off.`;
 }
 
 function mergeIt(pr, base, method) {
@@ -1650,7 +1688,7 @@ export function offerDropped(prs, { now = Date.now(), dryRun = false, log = cons
     return since(comments(pr)) || tryOn(pr, () => since(claims(pr.repository.nameWithOwner, pr.number)));
   };
   // The offer has done its work once the PR is queued again, or somebody settled the conflict before any box claimed it. A worker who
-  // claimed it may stop before the checks pass, and then the next one needs the label.
+  // claimed it may stop before the checks pass, and then the next one needs the label. So it does after settle.mjs, which always stops there.
   // While a queued PR waits behind one it conflicts with, the offer stands until GitHub builds it after all, or it conflicts with nothing ahead any more.
   const settled = (pr) => pr.isInMergeQueue ? building.has(pr.id) || clear.has(pr.id) || !clashNotes(pr).length : (pr.mergeable === "MERGEABLE" && isClaimed(pr) === false);
   const isOver = (pr) => settled(pr) || (pr.number % 6 === Math.floor(now / 600000) % 6 && Boolean(blockedBy(pr)));
@@ -1673,7 +1711,7 @@ export function offerDropped(prs, { now = Date.now(), dryRun = false, log = cons
       log(`${OFFER_AT_ONCE} PRs were offered; the next run goes on from there`);
       break;
     }
-    const why = tryOn(pr, () => takenHere(pr, now, claims) ?? takenElsewhere(pr, now, read, claims) ?? waitsForOpenPullRequest(pr, read) ?? "", { reads: true });
+    const why = tryOn(pr, () => takenHere(pr, now, claims(pr.repository.nameWithOwner, pr.number)) ?? takenElsewhere(pr, now, read, claims) ?? waitsForOpenPullRequest(pr, read) ?? "", { reads: true });
     if (why) log(`didn't offer ${label(pr)}: ${why}`);
     if (why !== "") continue;
     tryOn(pr, () => {
@@ -1717,7 +1755,7 @@ export function asWordedNow(pr, said, createdAt) {
     const numbers = (named?.match(/\d+/g) ?? []).map(Number);
     return numbers.length ? clashOffer(pr, numbers) : body;
   }
-  return body.replace(DROPPED, (_, start, base) => `${start}${afterDrop(pr, base)}`);
+  return body.replace(DROPPED, (_, start, base) => `${start}${afterDrop(pr, base, pr.repository.nameWithOwner)}`);
 }
 
 // As many as are told of a conflict in one run, for the same reason.

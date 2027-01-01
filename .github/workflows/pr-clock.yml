@@ -5,20 +5,20 @@ name: PR clock
 # The rule: agents/prs-merge-within-30-minutes.md. It also leads the issue with the seat guard's
 # line (agents/one-paid-seat.md): one license-consuming account across ourostack and spoonjoy.
 # Its tests run in brand-audit.yml's red-main-tests, before a merge. Here a failing one would stop the job (#1263).
+# Pull requests get no dry run: each read every repository, about 400 calls, on this repository's shared hourly allowance,
+# and on 1 January five in an hour helped use it up (#1364). For one, run node tools/pr-clock/pr-clock.mjs, which only prints.
 on:
   schedule:
     # Off the hour: GitHub delays or drops scheduled runs at busy times, worst at minute 0.
     - cron: "4-59/10 * * * *"
   workflow_dispatch:
-  pull_request:
-    paths: ["tools/pr-clock/**", "tools/infra/**", "tools/red-main/**", ".github/workflows/pr-clock.yml"]
 
 permissions:
   contents: read
   issues: write
 
 concurrency:
-  group: pr-clock-${{ github.event_name == 'pull_request' && github.ref || 'main' }}
+  group: pr-clock
   cancel-in-progress: true
 
 jobs:
@@ -52,14 +52,7 @@ jobs:
           client-id: ${{ vars.PR_CLOCK_APP_CLIENT_ID }}
           private-key: ${{ secrets.PR_CLOCK_APP_PRIVATE_KEY }}
           owner: arimendelow
-      - name: Read every open PR (dry run on pull requests)
-        if: github.event_name == 'pull_request'
-        env:
-          GH_TOKEN: ${{ steps.app.outputs.token || github.token }}
-        shell: bash
-        run: node tools/pr-clock/pr-clock.mjs 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Update the pinned issue
-        if: github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ steps.app.outputs.token || github.token }}
           ISSUE_TOKEN: ${{ github.token }}

@@ -883,6 +883,34 @@ echo closed >"$work/stub/state"
 expect 0 "a closed pull request's claims don't matter" nogit "" status "$ISSUE"
 same "so nothing is said about them" 0 "$(grep -c "7's claims" "$work/out")"
 
+# status --claim gives a program a pull request's claim in the line an issue gets, after the reader's version.
+PULL=https://github.com/ourostack/example/pull/7
+claim_answer() { ouro "" status "$@" 2>/dev/null; }
+as_issue() { rm -f "$work/stub/is-pull"; ouro "" status "$ISSUE" 2>/dev/null; }
+own_push 170 7; open_pull
+same "a lapsed claim on a pull request, with its own push as the last sign of life" "ouro-claim-reader 1
+lapsed b since 2027-01-15T05:00:00Z comment https://github.com/ourostack/example/commit/$(tip) last-activity 2027-01-15T05:10:00Z" "$(claim_answer "$ISSUE" --claim)"
+same "is the line the same claim gets on an issue" "$(as_issue)" "$(: >"$work/stub/is-pull"; claim_answer "$ISSUE" --claim | sed 1d)"
+same "from its pull request link too" "$(claim_answer "$ISSUE" --claim)" "$(claim_answer "$PULL" --claim)"
+same "and with --claim first" "$(claim_answer "$ISSUE" --claim)" "$(claim_answer --claim "$PULL")"
+own_push 10 7; open_pull
+same "a live one" "ouro-claim-reader 1
+claimed b since 2027-01-15T05:00:00Z comment https://github.com/ourostack/example/commit/$(tip) last-activity 2027-01-15T07:50:00Z" "$(claim_answer "$PULL" --claim)"
+expect 0 "without --claim, status on it still says how it merges" ouro "" status "$PULL"
+same "and no line for programs" "0 1" "$(grep -c 'ouro-claim-reader\|last-activity' "$work/out") $(grep -c 'is set to merge once green' "$work/out")"
+own_push 10 7; open_pull; echo /activity >"$work/stub/refuse"
+expect 1 "when its push can't be read, it fails" ouro "" status "$PULL" --claim
+same "and prints nothing for programs" "" "$(claim_answer "$PULL" --claim)"
+new_issue; open_pull; in_ref "$(claimed b)" 5; echo git/ref/ouro-claims >"$work/stub/refuse"
+expect 1 "when its claims can't be read, it fails" nogit "" status "$PULL" --claim
+echo closed >"$work/stub/state"
+same "a closed one is closed" "ouro-claim-reader 1
+closed ourostack/example#7" "$(claim_answer "$PULL" --claim)"
+new_issue; open_pull
+same "one nobody claimed is free" "ouro-claim-reader 1
+free no-release" "$(claim_answer "$PULL" --claim)"
+new_issue; expect 2 "--claim needs an issue or pull request" ouro "" status main --claim
+
 # GitHub takes a push whose answer never comes, and then git can't be read either. GitHub's list of commits has it, so it's done and nothing more is written.
 landed() { # landed <name> <exit> <who has it then> <commits then> <comments it tries> <session> <args...>
   local name=$1 want=$2 holder=$3 count=$4 tries=$5; shift 5

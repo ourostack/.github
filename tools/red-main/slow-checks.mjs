@@ -3,6 +3,7 @@
 // It reads only the newest runs and keeps nothing between scans, so a lost cache can't stop it from getting through them all.
 import { pathToFileURL } from "node:url";
 import { makeGet, QuotaFloor } from "./red-main.mjs";
+import { literal, measureQueue, queueChecks } from "./slow-queue.mjs";
 import { SCRATCH } from "./slow-steps-read.mjs";
 
 const time = (s) => Date.parse(s);
@@ -19,6 +20,7 @@ const often = (over, of) => over > of / 10; // more than one in ten
 // Job names and paths come from the runs, and a fork's pull request can name them, so they go into an issue only as plain, short text.
 const plain = (name) => name.replace(/[^\p{L}\p{N} ._,:;()/&+@#=-]/gu, "").trim().slice(0, 100) || "unnamed";
 const labelOf = (run, job) => `\`${plain(job.name)}\` ${WHERE[run.event]}`;
+const queueLabel = (name, kind) => `\`${plain(name)}\` ${WHERE.merge_group}, ${kind}`;
 const ON_MAIN = /^\.github\/workflows\/[\w.-]+\.ya?ml$/;
 // A fork counts once however many branches it has, so one person can't speak for a repository.
 const branchOf = (run) => (run.head_repository?.id === run.repository?.id ? `${run.head_branch ?? run.id}` : `fork:${run.head_repository?.id}`);
@@ -64,6 +66,14 @@ export async function newestRuns(repo, now, get, open = new Map(), lanes = 4) {
   return read.sort((a, b) => b.run.id - a.run.id);
 }
 
+const stopped = (error) => error instanceof QuotaFloor || /Stopped at/.test(error.message);
+
+// GitHub gives up after ten seconds, on the same run every time: one of Desk's with 152 jobs did at 100 a page, and not at 50.
+const allJobs = (repo, run, get) => jobsOf(repo, run, get, 100).catch((error) => {
+  if (/^5\d\d /.test(error.message)) return jobsOf(repo, run, get, 30);
+  throw error;
+});
+
 async function jobsOf(repo, run, get, size) {
   const jobs = [];
   for (let page = 1; ; page++) {
@@ -79,11 +89,7 @@ async function withJobs(repo, waiting, get, lanes) {
   await Promise.all(Array.from({ length: lanes }, async () => {
     while (waiting.length) {
       const run = waiting.shift();
-      // GitHub gives up after ten seconds, on the same run every time: one of Desk's with 152 jobs did at 100 a page, and not at 50.
-      const jobs = await jobsOf(repo, run, get, 100).catch((error) => {
-        if (/^5\d\d /.test(error.message)) return jobsOf(repo, run, get, 30);
-        throw error;
-      }).catch((error) => { waiting.length = 0; throw error; });
+      const jobs = await allJobs(repo, run, get).catch((error) => { waiting.length = 0; throw error; });
       read.push({ run, jobs });
     }
   }));
@@ -125,26 +131,28 @@ export function measure(read, since = 0, fewest = FEWEST) {
     return { path, label, usual: sorted[Math.floor(sorted.length / 2)], slowest: sorted.at(-1), over: sorted.filter((s) => s >= LIMIT).length, runs: newest.length, url: newest.find((x) => x.seconds >= LIMIT)?.url, missing: before };
   }).filter((c) => c.runs >= fewest);
 }
-export const isSlow = (c) => often(c.over, c.runs);
+export const isSlow = (c) => often(c.over, c.runs) && (!c.queue || c.steady);
+// One slow run keeps a job listed. A wait can be a bad hour at GitHub, so what slow-queue.mjs reads leaves the list as it came on it.
+const stays = (c) => (c.queue ? isSlow(c) : c.over > 0);
 
 const mins = (seconds) => `${(seconds / 60).toFixed(1)} min`;
 export const markerFor = (path) => `<!-- slow-checks:${path} -->`;
 export const titleFor = (path) => `Checks over ten minutes (${path})`;
 const END = "<!-- slow-checks:end -->";
-const LINE = /^- (`[^`\n]+` (?:in the merge queue|on pull requests(?: \(target\))?)):.*$/gm;
+const LINE = /^- (`[^`\n]+` (?:in the merge queue(?:, waits included|, posted by a job)?|on pull requests(?: \(target\))?)):.*$/gm;
 const line = (c, now) => `- ${c.label}: usually ${mins(c.usual)}. ${c.over} of its newest ${c.runs} passed runs took ten minutes or more, the slowest ${mins(c.slowest)} ([one of them](${c.url}), read ${new Date(now).toISOString().slice(0, 10)}).`;
 
 const SINCE = /<!-- slow-checks:since:(\S+) -->/;
 const section = (path, lines, since) => [
   markerFor(path),
   ...(since ? [`<!-- slow-checks:since:${since} -->`] : []),
-  `These checks ran on pull requests or in the merge queue, and took ten minutes or more in some or all of their newest runs when last read. [The rule](https://github.com/ourostack/.github/blob/main/agents/eng-system.md) is single-digit minutes. Only passed runs of the last ${DAYS} days count, the newest one from each branch. The time is the job's own, without its wait for a machine. This report can't tell which checks a merge has to wait for. Each scan writes this part again, so write above or below it.`,
+  `These checks ran on pull requests or in the merge queue, and took ten minutes or more in some or all of their newest runs when last read. [The rule](https://github.com/ourostack/.github/blob/main/agents/eng-system.md) is single-digit minutes. Only passed runs of the last ${DAYS} days count, the newest one from each branch. The time is the job's own, without its wait for a machine. Where it says "waits included", it's from when the merge queue asked for the build until the check passed: its jobs wait more than once, or add up. "Posted by a job" means another run tests the build and reports the time. Those two kinds are read from the newest builds that merged, and a build where a single job or a single wait took the ten minutes doesn't count. Merges wait for them. This report can't tell whether they wait for the others. Each scan writes this part again, so write above or below it.`,
   "",
   ...lines,
   "",
   "**Done when** every run of each stays under ten minutes, and every test that decides about a merge still runs before it. Look at why it's slow before splitting it: the slowest tests, fixed waits, and anything built more than once.",
   "",
-  `A check leaves this list once all of its newest runs (${FEWEST} to ${NEWEST}) are under ten minutes, and the issue closes when none is left. One with fewer runs than that, or that was renamed or removed, stays as last read: close this by hand when that's all that's left and its tests still run before the merge. It opens again only if runs created after that are slow. Closed as not planned, the checks it names aren't reported again for this workflow file.`,
+  `A check leaves this list once all of its newest runs (${FEWEST} to ${NEWEST}) are under ten minutes, and the issue closes when none is left. One with "waits included" or "posted by a job" leaves once no more than one in ten of its builds is slow, or, with waits, once fewer than three days have a slow one. One with fewer runs than that, or that was renamed or removed, stays as last read: close this by hand when that's all that's left and its tests still run before the merge. It opens again only if runs created after that are slow. Closed as not planned, the checks it names aren't reported again for this workflow file.`,
   END,
 ].join("\n");
 
@@ -161,10 +169,10 @@ const linesIn = (issue) => new Map([...(issue?.body ?? "").matchAll(LINE)].map((
  * Our issues there, open and closed: only what the reporter app opened, so a person who pastes a report into an issue of their own
  * keeps it. A list and not a search, which can lag or answer in part.
  */
-async function ourIssues(repo, get) {
+async function ourIssues(repo, get, reporter) {
   const found = [];
   for (let page = 1; ; page++) {
-    const issues = await get(`/repos/${repo}/issues?state=all&creator=${encodeURIComponent(REPORTER)}&per_page=100&page=${page}`);
+    const issues = await get(`/repos/${repo}/issues?state=all&creator=${encodeURIComponent(reporter)}&per_page=100&page=${page}`);
     if (!Array.isArray(issues)) throw new Error(`Issue list for ${repo} is incomplete`);
     found.push(...issues.filter(pathOf));
     if (issues.length < 100) return found;
@@ -174,7 +182,7 @@ async function ourIssues(repo, get) {
 const ADDED = "Checks over ten minutes, added here because this issue was already open about them";
 const comment = (path, lines) => [
   markerFor(path),
-  `**${ADDED}.** One in \`${path}\` counts when it took ten minutes or more in more than one in ten of its newest passed runs, without its wait for a machine.`,
+  `**${ADDED}.** One in \`${path}\` counts when it took ten minutes or more in more than one in ten of its newest passed runs, without its wait for a machine unless it says so.`,
   "",
   ...lines,
   "",
@@ -184,7 +192,6 @@ const comment = (path, lines) => [
 const TIMED = /\b(?:minutes|hours?)\b/i;
 const CHECKED = /\b(?:tests?|checks?|jobs?|builds?|suite|CI)\b/i;
 const TRUSTED = ["OWNER", "MEMBER", "COLLABORATOR", "CONTRIBUTOR"]; // a member whose membership is private shows as a contributor
-const literal = (words) => new RegExp(`(?<![\\w-])${words.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w-])`, "i");
 /**
  * Whether `text` names the check, with or without what's in its brackets, or its workflow. One word could be about anything, and brackets
  * often hold a kind of machine.
@@ -200,19 +207,19 @@ function names(text, { label, path }) {
  * any issue, open or closed, where we added a report. `said` is everything a trusted person said there and `ours` our comments. Answers
  * null when GitHub's search doesn't.
  */
-async function othersIssues(repo, { get, search }) {
+async function othersIssues(repo, { get, search, reporter }) {
   const found = new Map();
   for (const words of ["is:open in:title minutes OR hours OR hour", `in:comments "${ADDED}"`]) {
     const answer = await search(`/search/issues?q=${encodeURIComponent(`repo:${repo} is:issue ${words}`)}&sort=updated&per_page=100`);
     if (!Array.isArray(answer?.items) || answer.incomplete_results) return null;
-    for (const issue of answer.items) if (issue.user?.login !== REPORTER && TRUSTED.includes(issue.author_association)) found.set(issue.number, issue);
+    for (const issue of answer.items) if (issue.user?.login !== reporter && TRUSTED.includes(issue.author_association)) found.set(issue.number, issue);
   }
   const about = [];
   for (const issue of found.values()) {
     const titled = issue.state === "open" && TIMED.test(issue.title) && CHECKED.test(issue.title);
     const comments = [];
     for (let page = 1; issue.comments > (page - 1) * 100; page++) comments.push(...await get(`/repos/${repo}/issues/${issue.number}/comments?per_page=100&page=${page}`));
-    const ours = comments.filter((c) => c.user?.login === REPORTER && c.body?.includes("<!-- slow-checks:"));
+    const ours = comments.filter((c) => c.user?.login === reporter && c.body?.includes("<!-- slow-checks:"));
     const said = [issue.title, issue.body, ...comments.filter((c) => TRUSTED.includes(c.author_association)).map((c) => c.body)].join("\n");
     if (titled || ours.length) about.push({ ...issue, ours, said: titled ? said : "" });
   }
@@ -241,16 +248,21 @@ async function setLabels(repo, issue, labels, { get, send }) {
 }
 
 /** One issue for each workflow of `repo` with slow checks, or a comment where somebody has one about them. Answers what it wrote or left as it was. */
-export async function reportSlowChecks(repo, { get, send, search, now = Date.now() }) {
-  const issues = await ourIssues(repo, get);
+export async function reportSlowChecks(repo, { get, send, search, reporter = REPORTER, now = Date.now() }) {
+  const issues = await ourIssues(repo, get, reporter);
   const open = issues.filter((i) => i.state === "open");
   const named = new Map();
   for (const issue of open) named.set(pathOf(issue), new Set([...named.get(pathOf(issue)) ?? [], ...linesIn(issue).keys()]));
   const read = await newestRuns(repo, now, get, named);
-  const all = measure(read);
-  const said = [];
-  let others;
   let required;
+  const queue = await queueChecks(repo, now, get, { required: async () => (required ??= await requiredChecks(repo, get)), jobsOf: (run) => allJobs(repo, run, get), listed: (name, kind) => [...named.values()].some((its) => its.has(queueLabel(name, kind))) }).catch((error) => {
+    if (stopped(error)) throw error;
+    return { checks: [], builds: [], lost: [], error }; // the jobs are still reported, and what an issue says about the queue stays
+  });
+  const measured = (since) => [...measure(read, since), ...measureQueue(queue, since, FEWEST, queueLabel)];
+  const all = measured(0);
+  const said = queue.lost.map((name) => `nothing for \`${plain(name)}\`, slow in the merge queue, because no workflow is known to post it`);
+  let others;
   // Reading the runs takes minutes, so what's there now is read again: what somebody wrote meanwhile stays.
   const change = async (issue, text, how, data = {}) => {
     const at = `/repos/${repo}/issues/${issue.number}`;
@@ -266,9 +278,9 @@ export async function reportSlowChecks(repo, { get, send, search, now = Date.now
   for (const path of new Set([...open.map(pathOf), ...all.filter(isSlow).map((c) => c.path)])) {
     const mine = open.filter((i) => pathOf(i) === path).sort((a, b) => a.number - b.number);
     if (!mine.length && !(await onMain(path))) continue; // only a pull request has it, or it was deleted
-    const from = (at) => (at ? measure(read, at) : all).filter((c) => c.path === path);
+    const from = (at) => (at ? measured(at) : all).filter((c) => c.path === path);
     const slow = from(0).filter(isSlow);
-    if (slow.some((c) => !named.get(path)?.has(c.label)) && others === undefined) others = await othersIssues(repo, { get, search });
+    if (slow.some((c) => !named.get(path)?.has(c.label)) && others === undefined) others = await othersIssues(repo, { get, search, reporter });
     if (others === null) said.push(`nothing new for ${path}, because GitHub's search didn't answer`);
     // Our reports in other people's issues, and who closed which.
     const added = (others ?? []).flatMap((i) => i.ours.filter((c) => c.body.includes(markerFor(path))).map((c) => ({ issue: i, state: i.state, state_reason: i.state_reason, closed_at: i.closed_at, body: c.body })));
@@ -285,7 +297,8 @@ export async function reportSlowChecks(repo, { get, send, search, now = Date.now
     // a workflow with a check a merge waits for. A required check often only sums up the slow ones. One that's slow now and then gets neither.
     const urgent = new Set(later.filter((c) => c.usual >= LIMIT && c.missing < FEWEST).map((c) => c.label));
     if (urgent.size) required ??= await requiredChecks(repo, get);
-    const waited = urgent.size > 0 && read.some(({ run, jobs }) => run.path === path && jobs.some((job) => required.has(job.name)));
+    const waited = urgent.size > 0 && (later.some((c) => c.queue && urgent.has(c.label)) || required.has(/([^/]+)\.ya?ml$/.exec(path)?.[1]) // a job in rust-v2.yml posts `rust-v2`
+      || read.some(({ run, jobs }) => run.path === path && jobs.some((job) => required.has(job.name))));
     const labelsFor = (names) => ([...names].some((name) => urgent.has(name)) ? ["bug", ...(waited ? ["asked-for"] : [])] : []);
     const count = (i) => (added.some((a) => a.issue === i) ? Infinity : news.filter((c) => names(i.said, c)).length);
     const held = (i) => i.labels?.some((l) => /^(?:waiting|blocked)$/.test(l.name)); // nobody is given those, so it would sit there
@@ -303,8 +316,8 @@ export async function reportSlowChecks(repo, { get, send, search, now = Date.now
       const here = from(time(since) || 0);
       const its = linesIn(issue);
       const isNew = (c) => issue === mine[0] && !taken.has(c.label) && !named.get(path)?.has(c.label);
-      const lines = [...here.filter((c) => its.has(c.label) && c.over), ...fresh.filter(isNew)].sort((a, b) => b.usual - a.usual).map((c) => line(c, now));
-      for (const [label, text] of its) if (!here.some((c) => c.label === label && (c.over || !c.missing))) lines.push(text); // too few runs to tell, or the newest don't have it
+      const lines = [...here.filter((c) => its.has(c.label) && stays(c)), ...fresh.filter(isNew)].sort((a, b) => b.usual - a.usual).map((c) => line(c, now));
+      for (const [label, text] of its) if (!here.some((c) => c.label === label && (stays(c) || !c.missing))) lines.push(text); // too few runs to tell, or the newest don't have it
       if (issue && !lines.length && its.size) await change(issue, undefined, "closed", { state: "closed", state_reason: "completed" });
       if (!lines.length) continue;
       const text = section(path, lines, since);
@@ -316,6 +329,7 @@ export async function reportSlowChecks(repo, { get, send, search, now = Date.now
       else said.push(`${(await send("POST", `/repos/${repo}/issues`, { title: titleFor(path), body: `${text}\n`, ...(labels.length ? { labels } : {}) })).html_url} (new)`);
     }
   }
+  if (queue.error) throw new Error(`only its merge queue's builds: ${queue.error.message}. The rest: ${said.join(", ") || "none to report"}`);
   return said;
 }
 
@@ -323,9 +337,8 @@ export async function reportSlowChecks(repo, { get, send, search, now = Date.now
  * Every repository in turn. A failure in one, or in listing them, leaves the rest of the scan alone. Answers `left`, the ones it didn't get
  * to the end of, for the next scan, and `failed`, those of them where something went wrong.
  */
-export async function reportAll(list, { get, send, search, now = Date.now(), log = console.log }) {
+export async function reportAll(list, { get, send, search, reporter, now = Date.now(), log = console.log }) {
   const failed = [];
-  const stopped = (error) => error instanceof QuotaFloor || /Stopped at/.test(error.message);
   let repos;
   try { repos = await list(); } catch (error) {
     log(`checks over ten minutes: no repositories to look at (${error.message})`);
@@ -334,7 +347,7 @@ export async function reportAll(list, { get, send, search, now = Date.now(), log
   for (const [at, repo] of repos.entries()) {
     try {
       const before = get.calls?.total ?? 0;
-      const said = await reportSlowChecks(repo, { get, send, search, now });
+      const said = await reportSlowChecks(repo, { get, send, search, reporter, now });
       log(`${repo}: checks over ten minutes: ${said.join(", ") || "none to report"} (${(get.calls?.total ?? 0) - before} reads)`);
     } catch (error) {
       if (stopped(error)) {

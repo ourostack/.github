@@ -41,6 +41,8 @@ jobs:
           persist-credentials: false
           sparse-checkout: tools
       - run: node --test tools/dev-box/test/dev-box.test.mjs
+      - name: The made-up worker for the sleep test notices a real freeze
+        run: node --test tools/dev-box/test/sleep-test.test.mjs
       - name: Copilot CLI from npm is found and starts
         run: |
           npm install --global --silent @github/copilot

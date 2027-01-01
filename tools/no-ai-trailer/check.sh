@@ -33,8 +33,11 @@ clean() {
 
 bad=0
 if [ "${1:-}" = --sweep ]; then
-  for repo in $(gh api --paginate orgs/ourostack/repos --jq '.[] | select(.archived == false) | .name'); do
-    branch=$(gh api "repos/ourostack/$repo" --jq .default_branch)
+  # The list names each default branch, so a repository costs one call: this runs every 10 minutes on an allowance its
+  # repository's workflows share (ourostack/.github#1364).
+  repos=$(gh api --paginate orgs/ourostack/repos --jq '.[] | select(.archived == false) | "\(.name) \(.default_branch)"')
+  while read -r repo branch; do
+    [ -n "$repo" ] || continue
     while read -r sha; do
       acked "$sha" && continue
       echo "::error::ourostack/$repo $branch ${sha:0:12} credits an AI tool or a bot. Fix: $FIX"; bad=1
@@ -43,7 +46,7 @@ if [ "${1:-}" = --sweep ]; then
       | select([.commit.message | split("\n")[] | sub("\r$"; "")
           | select(. != $cloud and (test($person; "i") | not) and (($isdep and test($dep; "i")) | not))]
         | any(.[]; test($re; "i"))) | .sha')
-  done
+  done <<< "$repos"
 elif [ "${1:-}" = --text ]; then
   if ! clean; then echo "::error::the pull request title or body credits an AI tool or a bot, and a merge would copy it to main. Fix: $FIX"; bad=1; fi
 else

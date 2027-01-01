@@ -9,6 +9,8 @@
 // again by:` in the comments find this one's, which has come. Dev Boxes do neither, so nothing is built until somebody has looked.
 //   no time    nothing on the issue gives a time a program can read
 //   finished   the newest time is still ahead, often as a guess, but all that the line beside it waits for has merged or closed
+//   news       the time is still ahead, but somebody has commented since the wait was written, maybe with what it waits for (#1415).
+//              One look for each wait, and none where a person's words may have set the date or the stop
 // It never takes the label off. Without it a program may start building at once, and no list of words tells every wait and every person's
 // stop: ourostack/ouroboros#5009 looked free on 1 January 2027, and its finished fix was in a draft that waited for another one.
 // Whoever looks can read all of that. A time that has passed is left alone, because it brings somebody by itself.
@@ -92,6 +94,7 @@ const ours = ({ user }) => user?.login === BOT;
 const writes = ({ user, author_association: as }) => ["OWNER", "MEMBER", "COLLABORATOR"].includes(as) || user?.login === "arimendelow";
 
 const isAhead = (time, now) => Date.parse(time) > Date.parse(now);
+const hasAhead = (body, now) => times(body).some((time) => isAhead(time, now));
 const spoken = ({ issue, comments }) => [issue.body ?? "", ...comments.filter((c) => !ours(c) && writes(c)).map(({ body }) => body ?? "")];
 /** What the notes with a time ahead wait for, if all they name is issues and pull requests, and no person gave a date. */
 export function named({ issue, comments, now }) {
@@ -103,6 +106,45 @@ export function named({ issue, comments, now }) {
   const since = notes.indexOf(ahead[0]); // what was said after the first of them counts too
   const waits = (since < 0 ? [] : notes.slice(since)).flatMap(waitsIn).map((wait) => onlyRefs(wait, issue.repo));
   return waits.every(Boolean) ? [...new Set(waits.flat())] : [];
+}
+
+// In long threads PERSON matches everyday sentences too ("an owner saw it in the app and asked why"), so for news the same sentence has to be
+// about waiting, a date, leaving it or not starting.
+const MONTH = String.raw`(Jan(uary)?|Feb(ruary)?|Mar(ch)?|Apr(il)?|May|June?|July?|Aug(ust)?|Sept?(ember)?|Oct(ober)?|Nov(ember)?|Dec(ember)?)\b`;
+const DATE = String.raw`(\d{4}-\d\d-\d\d|(the )?\d{1,2}(st|nd|rd|th)\b|\d{1,2} ${MONTH}|\b${MONTH}\.? \d{1,2}\b|\b(Mon|Tues|Wednes|Thurs|Fri|Satur|Sun)day\b)`;
+const STANDS = new RegExp([
+  String.raw`\b(waits?|waiting|until|till|not before|hold|held|holding|paused?|park(ed)?|stop|leave|date|tomorrow|(next|this) week|(said|says) (no|not now|don't))\b`,
+  String.raw`(?<!-)\bday\b`,
+  String.raw`(?<!\b(at|by|all) )(\b(the|this|that)|^) ?time\b`,
+  String.raw`(\b(not|never|nothing|nobody|no one|cannot)\b|n't\b).*\b(before|yet|start|started|begin|build|built|merge|ship|publish|close|take|pick|touch)\b`,
+  String.raw`\b(start|begin|build|merge|ship|publish|release|look)( it| this)?( again)? (on|once|when|after|only)\b`,
+  String.raw`(?<!\bon (the )?)(?<!\d)${DATE}|\bwants?\b.*\bon ${DATE}`, // "asked on 27 December" tells when somebody spoke
+].join("|"), "i");
+// More ways to tell of a person, which the finished case doesn't know.
+const SPOKE = /\b(person|owner|maintainer|human|operator|(?!(?:Nobody|Somebody|Whoever|Anyone|It|This|That|What|GitHub|Desk|The|Please|Then|When)\b)[A-Z][a-z]+) (says|picked|put|paused|parked|is holding)\b|\b(set|given|chosen|picked) by (a|the|[A-Z][a-z]+)\b|^[A-Z][a-z]+: (please|don't|do not|stop)\b/;
+// "Result: no, it ran out", "Codex said" and "no person gave this date" tell of nobody.
+const nobody = (text) => text.replace(/^(Result|Outcome|Answer|Cause|Checked|Update|Status|Note|Correction|Day|Night): */i, "").replace(/\b(Codex|Copilot|Claude|Mac)\b/g, "it").replace(/\b(no|not a) (person|human|owner)\b/gi, "nobody");
+/** Whether a person's words may have set a date or a stop. Beside the time itself, anybody's say-so or a bare "Per Sam." is enough,
+ * and "Sam said:" has the rest on the next line. */
+const personStands = (body, besideTime) => prose(body).flatMap((line) => line.split(/(?<=[.!?|])\s+/)).map((sentence) => nobody(bare(sentence)))
+  .some((text) => ((PERSON.test(text) || SPOKE.test(text)) && (STANDS.test(text) || /\bneeds?\b|:$/i.test(text) || (besideTime && /^[^:]{1,20}$/.test(text)))) || (besideTime && SAY_SO.test(text) && STANDS.test(text)));
+
+const LOOKED = "<!-- waiting-label: "; // in each comment of this pass, and in no other of the same bot
+const OWN_LINE = "A date or a stop that a person gave still stands.";
+const NEWS_AFTER_MS = 120_000; // agents edit a wait, then say so in a second comment
+// What `gh ouro-pr` writes by itself about a claim.
+const AUTOMATIC = /^This claim was taken back: |^For [\w.-]+: .*(names this issue too|took this issue over from you)/m;
+const isBot = ({ user }) => user?.type === "Bot" || /\[bot\]$/.test(user?.login ?? "");
+/** The comments that came in after the wait was written, while its time is ahead and nobody has been asked to look since. */
+function newsIn({ issue, comments, labelled, guessed, now }) {
+  const waits = comments.filter((c) => (ours(c) || writes(c)) && hasAhead(c.body, now));
+  if (!waits.length && !hasAhead(issue.body, now)) return [];
+  const began = [labelled, ...waits.map((c) => c.updated_at ?? c.created_at)].sort().at(-1);
+  const asked = comments.filter((c) => ours(c) && c.body?.includes(LOOKED)).map((c) => c.created_at).sort().at(-1) ?? "";
+  // With a guessed label date, the label may really have gone on after the last ask. What came in since then could still be news.
+  if (asked >= began && !guessed) return [];
+  const since = Date.parse(asked > began ? asked : began) + NEWS_AFTER_MS;
+  return comments.filter((c) => writes(c) && !isBot(c) && !isClaim(c) && !AUTOMATIC.test(c.body ?? "") && !times(c.body).length && Date.parse(c.created_at) > since);
 }
 
 const DAY_MS = 86_400_000;
@@ -117,11 +159,32 @@ function nextAsk({ body, created_at: at }) {
 }
 const FINISHED = /<!-- waiting-label: finished ([^>]*) -->/;
 const NO_TIME = "<!-- waiting-label: no time -->";
-/** Whether somebody has to be asked to look. `done` holds the named issues and pull requests that have finished. */
-export function judge({ issue, comments, labelled, claim, done, now }) {
-  const leave = (why) => ({ act: LEAVE, why });
+const leave = (why) => ({ act: LEAVE, why });
+/** Why whoever has the issue, or had it last, keeps it quiet. */
+function kept(claim) {
+  if (!["free", "lapsed"].includes(claim.state)) return claim.state === "claimed" ? "somebody has it" : `who has it couldn't be read: ${claim.error}`;
+  // A release kept in git isn't among the comments, and it's the newest word.
+  if (times(claim.says).length) return "its last release gives a time";
+}
+/**
+ * Whether somebody has to be asked to look. `done` holds the named issues and pull requests that have finished. `guessed` says that
+ * `labelled` is only the earliest the label can have gone on.
+ */
+export function judge(facts) {
+  const { issue, comments, claim, now } = facts;
   const other = issue.labels.map(({ name }) => name).find((name) => OTHER_HOLD.test(name));
   if (other) return leave(`it also has the label ${other}`);
+  const got = judgeWait(facts);
+  const news = got.act === LOOK ? [] : newsIn(facts);
+  if (!news.length) return got;
+  // This pass's own comment speaks for somebody else only once a later time has been written into it.
+  const edited = comments.filter((c) => ours(c) && hasAhead(c.body, now)).map(({ body }) => body.replace(OWN_LINE, ""));
+  if ([...spoken(facts), claim.says].some((body) => personStands(body, hasAhead(body, now))) || edited.some((body) => personStands(body, false))) return leave("a comment came in after its wait, but a person may have set the date or a stop");
+  const why = kept(claim);
+  return why ? leave(why) : { act: LOOK, why: "a comment came in after its wait", news: news.at(-1) };
+}
+/** The same, by the time and the names in the wait alone. */
+function judgeWait({ issue, comments, labelled, claim, done, now }) {
   const notes = spoken({ issue, comments }), mine = comments.filter(ours);
   const all = notes.flatMap(times).sort();
   const names = named({ issue, comments, now });
@@ -134,9 +197,8 @@ export function judge({ issue, comments, labelled, claim, done, now }) {
   // Once for what has finished, whoever puts which time beside it afterwards. Three times for no time, at least a day apart.
   if (finished ? names.every((name) => told.has(name)) : asks.length >= ASKS.length || asks.some((c) => isAhead(nextAsk(c), now))) return leave("a look has been asked for");
   if (Date.parse(now) - Date.parse(labelled) < GRACE_MS) return leave("the label has only just gone on");
-  if (!["free", "lapsed"].includes(claim.state)) return leave(claim.state === "claimed" ? "somebody has it" : `who has it couldn't be read: ${claim.error}`);
-  // A release kept in git isn't among the comments, and it's the newest word.
-  if (times(claim.says).length) return leave("its last release gives a time");
+  const why = kept(claim);
+  if (why) return leave(why);
   if (finished) return waitsIn(claim.says).length || prose(claim.says).some((line) => PERSON.test(line) || SAY_SO.test(line) || /\bneeds?\b/i.test(line)) ? leave("its last release may say more") : { act: LOOK, why: "what it waits for has finished", names };
   const people = notes.flatMap((body) => prose(body).filter((line) => PERSON.test(line) && !waitsIn(line).length));
   const waits = [issue.body, ...comments.filter((c) => !ours(c) && !isClaim(c) && writes(c)).map(({ body }) => body), claim.says].flatMap(waitsIn);
@@ -146,22 +208,31 @@ export function judge({ issue, comments, labelled, claim, done, now }) {
 const link = (name) => `https://github.com/${name.replace("#", "/issues/")}`;
 // A mention here would call somebody a second time.
 const quote = (said) => `> ${said.replace(/^(?:[-*+]|\d+[.)]|#+)\s+/, "").slice(0, 400).replace(/@(?=\w)/g, "@\u200b")}`;
+/** The first sentence or so of a comment. */
+function opening(body) {
+  const text = prose(body).filter((line) => /\w/.test(line) && !/^\s*[|<]/.test(line)).flatMap((line) => line.replace(/\*\*/g, "").split(/(?<=[.!?])\s+/)).map((s) => s.trim());
+  let said = "";
+  while (text.length && said.length < 80) said = `${said} ${text.shift()}`.trim(); // "From an agent." alone says nothing
+  return said;
+}
 /** The comment. Its time has come already: that is the line the programs read. */
-export function comment({ names, waits = [], asked = 0 }, now) {
-  const why = names
-    ? `**Time to look: what this says it waits for has finished.** ${names.map(link).join(" and ")} ${names.length > 1 ? "have" : "has"} merged or closed, and the time here may only have been a guess.`
+export function comment({ names, waits = [], asked = 0, news }, now) {
+  const why = news
+    ? `**Time to look: a comment came in after this wait was written, and it may be what the wait is for.** ${news.html_url}`
+    : names ? `**Time to look: what this says it waits for has finished.** ${names.map(link).join(" and ")} ${names.length > 1 ? "have" : "has"} merged or closed, and the time here may only have been a guess.`
     : `**Time to look: this has the \`waiting\` label, and no time that a program can read, so nothing would bring anybody back to it.** ${ASKS[asked]}`.trim();
-  const said = !names && waits.length ? `\n\nThis is what it says:\n\n${waits.map(quote).join("\n>\n")}` : "";
+  const words = news ? [opening(news.body)].filter(Boolean) : names ? [] : waits;
+  const said = words.length ? `\n\nThis is what it says:\n\n${words.map(quote).join("\n>\n")}` : "";
   return `${why}${said}
 
-That doesn't mean it's free, so look before you build: read the newest comments and the last release, which \`gh ouro-pr status <this issue>\` shows, and look for an open pull request that fixes this.
+That doesn't mean it's free, so look before you build: read the newest comments and the last release, which \`gh ouro-pr status <this issue>\` shows, and look for an open pull request that fixes this.${news ? ` ${OWN_LINE}` : ""}
 
 - **Nothing holds it:** say so, take the label off, and carry on or leave it free.
 - **It still waits:** say what for in a comment of your own, such as \`The wait ends when owner/repo#12 merges.\`, with a new time on the next line, in the form below. Don't change the time here: no drain reads it in this comment.
 
 Look again by: ${now.slice(0, 16)}Z
 
-${names ? `<!-- waiting-label: finished ${names.join(" ")} -->` : NO_TIME}`;
+${news ? `${LOOKED}news -->` : names ? `<!-- waiting-label: finished ${names.join(" ")} -->` : NO_TIME}`;
 }
 
 async function pages(path, read) {
@@ -221,7 +292,7 @@ export async function sweep({ now = new Date().toISOString(), read = gh, write =
     for (const name of named({ issue, comments, now })) if (await outcome(name)) done.add(name);
     // Who has an issue, and since when it's labelled, take more calls. So first see whether they'd matter.
     const facts = { issue, comments, done, now };
-    const guess = judge({ ...facts, labelled: issue.created_at, claim: { state: "free" } });
+    const guess = judge({ ...facts, labelled: issue.created_at, guessed: true, claim: { state: "free" } });
     if (guess.act === LEAVE) return guess;
     const labelled = (await pages(`${path}/events`, read)).filter(({ event, label }) => event === "labeled" && label?.name?.toLowerCase() === LABEL).at(-1)?.created_at;
     if (!labelled) return { act: LEAVE, why: "when the label went on couldn't be read", failed: true };
