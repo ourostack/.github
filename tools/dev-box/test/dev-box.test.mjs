@@ -29,6 +29,7 @@ test("box.json can narrow a box to some of the listed repositories, and nothing 
   assert.equal(issues(["desk"]), issuesFor(["desk"]))
   assert.match(issues(["desk"]), / author:arimendelow .* -label:"needs-mac"/u)
   assert.equal(issues(["not-listed"]), "")
+  for (const wrong of ["ouroboros-website", "desk", null, {}, 5, [], ["Desk"], ["ourostack/desk"]]) assert.equal(issues(wrong, ["desk", "ouroboros", "ouroboros-website"]), "", JSON.stringify(wrong))
   assert.equal(issues(["desk"], []), "", "an empty shared list stops a narrowed box too")
   assert.equal("repositories" in configFor({ repositories: ["desk"], hostname: "pc", agent: [], version: "1", own: { repositories: ["desk"] } }), false, "Desk's work doesn't know this key")
 })
