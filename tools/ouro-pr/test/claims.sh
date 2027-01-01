@@ -1011,7 +1011,7 @@ began; says 590 "$(waiting "Waiting for a date: x" 2027-01-15T12:00Z)"; says 580
 same "a time made earlier isn't made later again with nothing new" "lapsed a" "$(standing)"
 began; things issue 12 open; says 590 "$(waiting "Waiting for #7" 2027-01-15T00:00Z)"; says 580 "$(waiting "Waiting for #12" 2027-01-15T12:00Z)"
 same "a wait that never counted holds nothing against a real one" "claimed a" "$(standing)"
-for line in "Waiting on a release: the next one" "Waiting on #12"; do
+for line in "Waiting on a release: the next one" "Waiting on #12" "Waiting for #12 to merge, because this needs its change" "Waiting for a person: a reader, because nobody else has read it"; do
   began; things issue 12 open; says 590 "$(waiting "$line" 2027-01-15T12:00Z)"
   same "\"$line\" counts too" "claimed a" "$(standing)"
 done
