@@ -48,6 +48,7 @@
 #
 # Claim an issue before you build it, so two sessions never build the same fix:
 #   gh ouro-pr status <issue>                            # claim, lapse, or the last release
+#   gh ouro-pr status <issue-or-pr> --claim              # for programs: "ouro-claim-reader 1", then the claim line an issue gets
 #   gh ouro-pr claim <issue> [--as name]                  # assigns you to it and keeps your claim in git, without a comment
 #   gh ouro-pr claim <issue> --handing-out                # claims it to find a worker for it: the claim says nobody has started
 #   gh ouro-pr claim <issue> --renew                      # renews your own claim after checking the worker
@@ -613,6 +614,9 @@ utc_when() {
 # to an open PR that references the issue (its head commit's date). A claim that says it waits until a time counts
 # that time as one too (waits_until), so whoever looks again then has these two hours to move it or finish.
 claim_lapse_seconds=7200
+# The first line of status --claim, "ouro-claim-reader <n>". It goes up whenever what decides the claim line changes (who holds a claim,
+# what counts as a sign of life, the lapse, or the line's words), so a program that reads twice can tell both came from the same rules.
+claim_reader_version=1
 # What a claim says from --handing-out or release --to until its holder claims it itself (#1179). comment_events finds it by these words.
 not_begun="eing handed to a worker, which has yet to say it has started."
 # How long such a claim keeps an issue from everybody else. After it, whoever can start takes it (arimendelow/desk#891). UNSTARTED_MS in tools/pr-clock/red-owner.mjs is the same.
@@ -2810,6 +2814,10 @@ gh ouro-pr status <issue-or-pr>: for an issue, prints claimed, lapsed, free, or 
   A number uses GH_REPO or this folder's repository; an issue link or owner/repo#number works from any folder.
   For a pull request, says whether it is queued, set to merge, waiting, or unset, and gives queue details. If somebody has claimed it, says who on standard error.
   Exits nonzero when it can't read either one, and still says the other.
+gh ouro-pr status <issue-or-pr> --claim: for programs, two lines: "ouro-claim-reader <version>", then the claim line an issue gets, for
+  an issue or a pull request alike: "claimed|lapsed <session> since <time> comment <link> last-activity <time>", "free ...", or "closed ...".
+  last-activity is the claim's last sign of life (the claim, a later push to the pull request or one that names it, or the time it waits
+  until), in UTC like 2027-01-15T08:00:00Z. A merged pull request is closed. When it can't tell, it prints nothing and exits nonzero.
 HELP
       ;;
     help) whole_help ;;
@@ -2820,7 +2828,7 @@ usage() {
   echo "Usage: gh ouro-pr [--title T] [--body-file F] [--base B] [--as name] [--take-over \"<reason>\"] [--probe] [--dry-run] [gh pr create flags]"
   echo "       gh ouro-pr claim <issue> [--as name] [--handing-out] [--renew | --says \"<notes>\" | --take-over \"<reason>\" --from holder] | release|unclaim <issue> [\"<what is left>\"] [--as name] [--to name]"
   echo "       gh ouro-pr watch <pr, run or url>... [--all] [--for <minutes>] [--checks] [--comments | --since <time>] [--skip <app or link>] [--hear <pr>]"
-  echo "       gh ouro-pr status <issue-or-pr>"
+  echo "       gh ouro-pr status <issue-or-pr> [--claim]"
   echo "       gh ouro-pr edit <pr-or-url> [--title T] [--body-file F]"
   echo "       gh ouro-pr merge <pr-or-url> [[--hold <comment>] --done-waiting \"<what came of it>\"] | wait <pr-or-url> \"<what>, because <why>\" [--hold <comment>] [--stay-for <pr> | --take-out]"
   echo "       gh ouro-pr help [<command>]"
@@ -3033,19 +3041,34 @@ if [ "${1:-}" = same-files ]; then
   exit $?
 fi
 if [ "${1:-}" = status ]; then
-  [ $# -eq 2 ] && [[ $2 != -* ]] || { echo "ouro-pr: status takes one issue or pull request number or URL; -R/--repo is not supported, use a URL" >&2; exit 2; }
+  claim_only=""
+  if [ $# -eq 3 ] && [ "$2" = --claim ]; then claim_only=1; set -- "$1" "$3"
+  elif [ $# -eq 3 ] && [ "$3" = --claim ]; then claim_only=1; set -- "$1" "$2"; fi
+  [ $# -eq 2 ] && [[ $2 != -* ]] || { echo "ouro-pr: status takes one issue or pull request number or URL, and --claim; -R/--repo is not supported, use a URL" >&2; exit 2; }
   target=$2
   if [[ ! $target =~ ^https://github\.com/[^/]+/[^/]+/issues/ ]] && pull_link=$(gh pr view "$target" --json url --jq .url 2>/dev/null); then
-    pull_status "$target" "$pull_link"; exit $?
+    [ -n "$claim_only" ] || { pull_status "$target" "$pull_link"; exit $?; }
+    target=$pull_link
   fi
   status_repo="" status_number=${target#\#}
-  if [[ $target =~ ^(https://github\.com/)?([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)(/issues/|#)([0-9]+)([#?].*)?$ ]]; then
+  if [[ $target =~ ^(https://github\.com/)?([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)(/issues/|/pull/|#)([0-9]+)([#?].*)?$ ]]; then
     status_repo=${BASH_REMATCH[2]}; status_number=${BASH_REMATCH[4]}
   fi
-  if [[ ! $status_number =~ ^[0-9]+$ ]]; then merge_status "$target"; exit $?; fi
+  if [[ ! $status_number =~ ^[0-9]+$ ]]; then
+    [ -z "$claim_only" ] || { say "status --claim needs an issue or pull request: its number or its link."; exit 2; }
+    merge_status "$target"; exit $?
+  fi
   if [ -z "$status_repo" ]; then
     status_repo=$(gh repo view ${GH_REPO:+"$GH_REPO"} --json nameWithOwner --jq .nameWithOwner 2>/dev/null) ||
       { say "could not find the repository for #$status_number; use its link."; exit 1; }
+  fi
+  # A pull request's claim is read as an issue's, and a merged one is closed.
+  if [ -n "$claim_only" ]; then
+    status_type=$(gh api "repos/$status_repo/issues/$status_number" --jq .state 2>/dev/null) && [[ $status_type =~ ^(open|closed)$ ]] ||
+      { say "could not read $status_repo#$status_number."; exit 1; }
+    claim_line=$(issue_status "$status_repo" "$status_number" "$status_type") || exit 1
+    printf 'ouro-claim-reader %s\n%s\n' "$claim_reader_version" "$claim_line"
+    exit 0
   fi
   status_type=$(gh api "repos/$status_repo/issues/$status_number" --jq 'if .pull_request then "pull" else .state end' 2>/dev/null) ||
     { say "could not read $status_repo#$status_number."; exit 1; }
