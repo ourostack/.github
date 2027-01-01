@@ -27,6 +27,19 @@
     "spoonjoy-apple-builds": "Build runner only: it holds one job that builds spoonjoy/spoonjoy-apple on GitHub's Macs, and no code. Nobody browses it, so it carries no README header or social preview; its About line says what it is."
   },
   "outOfScope": "App icons (Ouro MD's icon, the Apple apps' icons) are product identity, not brand surfaces; they are not changed by a brand update. GitHub organization avatar is the approved rich Ouro render (2026-10-14); the Ouro Labs enterprise shows the same render and is registered below as enterprise:avatar so the audit notices if they drift apart.",
+  "notOnProfile": {
+    "ouro-current-fixture-android": "Test repository for Ouro Current.",
+    "ouro-current-fixture-windows": "Test repository for Ouro Current.",
+    "adoption-evidence": "Data that the Ouro UI adoption ledger reads. Nobody browses it.",
+    "spoonjoy-apple-builds": "Build runner with no code of its own.",
+    "ouro-ui-nav-lab": "Throwaway mockups, archived.",
+    "queue-probe": "Throwaway probe, archived.",
+    "drain-claims-probe": "Throwaway probe.",
+    "npm-advisories-probe": "Throwaway probe.",
+    "credit-line-probe": "Throwaway probe.",
+    "visual-proof-probe": "Throwaway probe.",
+    "throwaway-merge-queue-setting-trial": "Throwaway trial."
+  },
   "surfaces": [
     {
       "id": "social:my-agent",
@@ -204,7 +217,7 @@
       "kind": "github-about",
       "repo": "ourostack/get-the-app",
       "family": "tools",
-      "held": "New repository (2026-12-23): its owner sets the ourostack topic (gh api -X PUT repos/ourostack/get-the-app/topics -f 'names[]=ourostack') and family=tools, then drops this hold."
+      "held": "New repository (2026-12-23): an organization owner sets family=tools on the custom properties page, then drops this hold."
     },
     {
       "id": "about:theonlywaytocook",
@@ -394,6 +407,42 @@
       "repo": "ourostack/queue-probe",
       "family": "apps",
       "held": "Registered by brand/tools/register.mjs (repository created 2026-11-18): the family is a guess, so its owner checks it, adds the ourostack topic to the ones it has and sets family=apps or the right one, adds its line to profile/README.md, then drops this hold."
+    },
+    {
+      "id": "about:bluebubbles-helper",
+      "kind": "github-about",
+      "repo": "ourostack/bluebubbles-helper",
+      "family": "labs",
+      "held": "Registered by brand/tools/register.mjs (repository created 2026-12-29): an organization owner sets family=labs on the custom properties page, then drops this hold."
+    },
+    {
+      "id": "about:visual-proof-probe",
+      "kind": "github-about",
+      "repo": "ourostack/visual-proof-probe",
+      "family": "apps",
+      "held": "Registered by brand/tools/register.mjs (repository created 2026-12-29): the family is a guess, so its owner checks it, adds the ourostack topic to the ones it has and sets family=apps or the right one, adds its line to profile/README.md, then drops this hold."
+    },
+    {
+      "id": "about:throwaway-merge-queue-setting-trial",
+      "kind": "github-about",
+      "repo": "ourostack/throwaway-merge-queue-setting-trial",
+      "family": "apps",
+      "held": "Registered by brand/tools/register.mjs (repository created 2026-12-29): the family is a guess, so its owner checks it, adds the ourostack topic to the ones it has and sets family=apps or the right one, adds its line to profile/README.md, then drops this hold."
+    },
+    {
+      "id": "about:brand",
+      "kind": "github-about",
+      "repo": "ourostack/brand",
+      "family": "home",
+      "held": "Registered by brand/tools/register.mjs (repository created 2026-12-31): an organization owner sets family=home on the custom properties page, then drops this hold."
+    },
+    {
+      "id": "about:seerr",
+      "kind": "github-about",
+      "repo": "ourostack/seerr",
+      "family": "labs",
+      "homepage": "https://docs.seerr.dev",
+      "held": "Registered by brand/tools/register.mjs (repository created 2026-12-31): an organization owner sets family=labs on the custom properties page, then drops this hold."
     },
     {
       "id": "profile",
@@ -651,6 +700,41 @@
       "held": "Registered by brand/tools/register.mjs (repository created 2026-11-18) with no scene of its own yet, so this entry carries the profile's header as a placeholder. If it needs no art, list it under excluded with the reason instead. Otherwise its scene is drawn with the prompt chain in brand/provenance.json and approved by Ari; the pull request that ships it points header at it, and a README-only pull request in ourostack/queue-probe adds the header block, then this hold goes."
     },
     {
+      "id": "readme:bluebubbles-helper",
+      "kind": "github-readme",
+      "repo": "ourostack/bluebubbles-helper",
+      "header": "headers/ourostack.webp",
+      "held": "Registered by brand/tools/register.mjs (repository created 2026-12-29) with no scene of its own yet, so this entry carries the profile's header as a placeholder. If it needs no art, list it under excluded with the reason instead. Otherwise its scene is drawn with the prompt chain in brand/provenance.json and approved by Ari; the pull request that ships it points header at it, and a README-only pull request in ourostack/bluebubbles-helper adds the header block, then this hold goes."
+    },
+    {
+      "id": "readme:visual-proof-probe",
+      "kind": "github-readme",
+      "repo": "ourostack/visual-proof-probe",
+      "header": "headers/ourostack.webp",
+      "held": "Registered by brand/tools/register.mjs (repository created 2026-12-29) with no scene of its own yet, so this entry carries the profile's header as a placeholder. If it needs no art, list it under excluded with the reason instead. Otherwise its scene is drawn with the prompt chain in brand/provenance.json and approved by Ari; the pull request that ships it points header at it, and a README-only pull request in ourostack/visual-proof-probe adds the header block, then this hold goes."
+    },
+    {
+      "id": "readme:throwaway-merge-queue-setting-trial",
+      "kind": "github-readme",
+      "repo": "ourostack/throwaway-merge-queue-setting-trial",
+      "header": "headers/ourostack.webp",
+      "held": "Registered by brand/tools/register.mjs (repository created 2026-12-29) with no scene of its own yet, so this entry carries the profile's header as a placeholder. If it needs no art, list it under excluded with the reason instead. Otherwise its scene is drawn with the prompt chain in brand/provenance.json and approved by Ari; the pull request that ships it points header at it, and a README-only pull request in ourostack/throwaway-merge-queue-setting-trial adds the header block, then this hold goes."
+    },
+    {
+      "id": "readme:brand",
+      "kind": "github-readme",
+      "repo": "ourostack/brand",
+      "header": "headers/ourostack.webp",
+      "held": "Registered by brand/tools/register.mjs (repository created 2026-12-31) with no scene of its own yet, so this entry carries the profile's header as a placeholder. If it needs no art, list it under excluded with the reason instead. Otherwise its scene is drawn with the prompt chain in brand/provenance.json and approved by Ari; the pull request that ships it points header at it, and a README-only pull request in ourostack/brand adds the header block, then this hold goes."
+    },
+    {
+      "id": "readme:seerr",
+      "kind": "github-readme",
+      "repo": "ourostack/seerr",
+      "header": "headers/ourostack.webp",
+      "held": "Registered by brand/tools/register.mjs (repository created 2026-12-31) with no scene of its own yet, so this entry carries the profile's header as a placeholder. If it needs no art, list it under excluded with the reason instead. Otherwise its scene is drawn with the prompt chain in brand/provenance.json and approved by Ari; the pull request that ships it points header at it, and a README-only pull request in ourostack/seerr adds the header block, then this hold goes."
+    },
+    {
       "id": "social:.github",
       "kind": "github-social-preview",
       "repo": "ourostack/.github",
@@ -874,6 +958,41 @@
       "repo": "ourostack/queue-probe",
       "image": "social/ourostack.jpg",
       "held": "Registered by brand/tools/register.mjs (repository created 2026-11-18) with no scene of its own yet, so this entry carries the profile's card as a placeholder. If it needs no art, list it under excluded with the reason instead. Otherwise its scene is drawn with the prompt chain in brand/provenance.json and approved by Ari; the pull request that ships it points image at social/queue-probe.jpg and drops this hold, and Shepherd's brand social previews job uploads it."
+    },
+    {
+      "id": "social:bluebubbles-helper",
+      "kind": "github-social-preview",
+      "repo": "ourostack/bluebubbles-helper",
+      "image": "social/ourostack.jpg",
+      "held": "Registered by brand/tools/register.mjs (repository created 2026-12-29) with no scene of its own yet, so this entry carries the profile's card as a placeholder. If it needs no art, list it under excluded with the reason instead. Otherwise its scene is drawn with the prompt chain in brand/provenance.json and approved by Ari; the pull request that ships it points image at social/bluebubbles-helper.jpg and drops this hold, and Shepherd's brand social previews job uploads it."
+    },
+    {
+      "id": "social:visual-proof-probe",
+      "kind": "github-social-preview",
+      "repo": "ourostack/visual-proof-probe",
+      "image": "social/ourostack.jpg",
+      "held": "Registered by brand/tools/register.mjs (repository created 2026-12-29) with no scene of its own yet, so this entry carries the profile's card as a placeholder. If it needs no art, list it under excluded with the reason instead. Otherwise its scene is drawn with the prompt chain in brand/provenance.json and approved by Ari; the pull request that ships it points image at social/visual-proof-probe.jpg and drops this hold, and Shepherd's brand social previews job uploads it."
+    },
+    {
+      "id": "social:throwaway-merge-queue-setting-trial",
+      "kind": "github-social-preview",
+      "repo": "ourostack/throwaway-merge-queue-setting-trial",
+      "image": "social/ourostack.jpg",
+      "held": "Registered by brand/tools/register.mjs (repository created 2026-12-29) with no scene of its own yet, so this entry carries the profile's card as a placeholder. If it needs no art, list it under excluded with the reason instead. Otherwise its scene is drawn with the prompt chain in brand/provenance.json and approved by Ari; the pull request that ships it points image at social/throwaway-merge-queue-setting-trial.jpg and drops this hold, and Shepherd's brand social previews job uploads it."
+    },
+    {
+      "id": "social:brand",
+      "kind": "github-social-preview",
+      "repo": "ourostack/brand",
+      "image": "social/ourostack.jpg",
+      "held": "Registered by brand/tools/register.mjs (repository created 2026-12-31) with no scene of its own yet, so this entry carries the profile's card as a placeholder. If it needs no art, list it under excluded with the reason instead. Otherwise its scene is drawn with the prompt chain in brand/provenance.json and approved by Ari; the pull request that ships it points image at social/brand.jpg and drops this hold, and Shepherd's brand social previews job uploads it."
+    },
+    {
+      "id": "social:seerr",
+      "kind": "github-social-preview",
+      "repo": "ourostack/seerr",
+      "image": "social/ourostack.jpg",
+      "held": "Registered by brand/tools/register.mjs (repository created 2026-12-31) with no scene of its own yet, so this entry carries the profile's card as a placeholder. If it needs no art, list it under excluded with the reason instead. Otherwise its scene is drawn with the prompt chain in brand/provenance.json and approved by Ari; the pull request that ships it points image at social/seerr.jpg and drops this hold, and Shepherd's brand social previews job uploads it."
     },
     {
       "id": "npm:@ouro.bot/cli",

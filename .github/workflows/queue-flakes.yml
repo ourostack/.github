@@ -1,0 +1,82 @@
+name: Queue flakes
+
+# A required check that fails in a merge queue build and later passes with nothing repaired leaves its failed test and a
+# run link on that test's open issue, or on a new one (#1140, ourostack/ouroboros#5386). Every three hours this looks at the
+# last 12 hours of queue builds in each public ourostack repository that has a merge queue. It runs after the fact, so it holds up no
+# merge, and what's already recorded isn't written again. What it did is in the run's log and summary.
+#
+# To read back further, or to see what it would write:
+#   gh workflow run queue-flakes.yml -R ourostack/.github -f since=2026-12-30T07:10:00Z
+#   gh workflow run queue-flakes.yml -R ourostack/.github -f dry-run=true
+#
+# It writes as the Ouro Merge Keeper app, which has issues write on every ourostack repository. A pull request that changes
+# it gets a dry run, which writes nothing.
+# Its tests run in brand-audit.yml's red-main-tests, before a merge. Here a failing one would stop the job (#1263).
+on:
+  schedule:
+    - cron: "17 */3 * * *"
+  workflow_dispatch:
+    inputs:
+      since:
+        description: Read back from this time, such as 2026-12-30T07:10:00Z. Empty means the last 12 hours.
+        type: string
+      dry-run:
+        description: Say what it would record, and write nothing.
+        type: boolean
+  pull_request:
+    paths: ["tools/queue-flakes/**", "tools/rearm-merges/**", "tools/infra/**", ".github/workflows/queue-flakes.yml"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: queue-flakes-${{ github.event_name == 'pull_request' && github.ref || 'main' }}
+  cancel-in-progress: false
+
+jobs:
+  record:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          sparse-checkout: tools
+      - name: The checkout failed or hung, so move it aside and try once more
+        if: steps.checkout.outcome != 'success'
+        run: mkdir "$RUNNER_TEMP/stalled" && find . -mindepth 1 -maxdepth 1 -exec mv {} "$RUNNER_TEMP/stalled/" \;
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
+        with:
+          sparse-checkout: tools
+      - name: Dry run on the last 12 hours
+        if: github.event_name == 'pull_request'
+        # GitHub's trouble, or a used-up allowance, doesn't fail the pull request: red-main-tests does that.
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          READ_TOKEN: ${{ github.token }}
+        shell: bash
+        run: node tools/queue-flakes/queue-flakes.mjs --dry-run 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Sign in as the Ouro Merge Keeper app
+        id: app
+        if: github.event_name != 'pull_request'
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          client-id: Iv23lieT9cDMxqkJuA11
+          private-key: ${{ secrets.MERGE_KEEPER_PRIVATE_KEY }}
+          owner: ourostack
+          permission-issues: write
+      - name: Record
+        if: github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          # Reads runs and job logs in public repositories, which the app may not.
+          READ_TOKEN: ${{ github.token }}
+          SINCE: ${{ inputs.since }}
+          DRY_RUN: ${{ inputs.dry-run }}
+        shell: bash
+        run: node tools/queue-flakes/queue-flakes.mjs --since "$SINCE" $([ "$DRY_RUN" = true ] && echo --dry-run) 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"

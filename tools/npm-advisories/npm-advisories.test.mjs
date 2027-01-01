@@ -65,7 +65,7 @@ test("only the vulnerable copies leave the lockfile, with what was nested in the
 test("a pull request names what it installs, and what stays open", () => {
   const moved = movedPackages([forge, { ...forge, name: "gone" }], { packages: { "": {}, "node_modules/x/node_modules/node-forge": { version: "1.5.0" } } });
   assert.deepEqual(moved, ["no gone", "node-forge 1.5.0"]);
-  const { body } = pullRequestText([forge], [{ ...forge, name: "stuck" }], ["node-forge 1.5.0"]);
+  const { body } = pullRequestText([forge], [{ ...forge, name: "stuck" }], { installs: ["node-forge 1.5.0"] });
   assert.match(body, /This leaves these open:\n\n- `stuck`/);
 });
 
@@ -80,10 +80,14 @@ test("another pull request's fix counts only while it is on its way to merging",
   assert.equal(willMerge({ ...pr, ...failed, headRefName: "npm-advisories/1-2" }), true);
 });
 
-test("a branch counts as pushed to after another commit or an amended one", () => {
-  const pr = (totalCount, email) => ({ commits: { totalCount, nodes: [{ commit: { committer: { email } } }] } });
-  const job = "372926578+ouro-merge-keeper[bot]@users.noreply.github.com";
-  assert.equal(pushedTo(pr(1, job)), false);
-  assert.equal(pushedTo(pr(2, job)), true);
-  assert.equal(pushedTo(pr(1, "someone@example.com")), true);
+test("a branch counts as pushed to after somebody's commit or an amended one, and not after our app merged main in", () => {
+  const job = { author: { name: "ouro-merge-keeper[bot]" }, committer: { email: "372926578+ouro-merge-keeper[bot]@users.noreply.github.com" }, parents: { totalCount: 1 } };
+  const merge = { ...job, committer: { email: "noreply@github.com" }, parents: { totalCount: 2 } };
+  const person = { author: { name: "Somebody" }, committer: { email: "someone@example.com" }, parents: { totalCount: 1 } };
+  const pushed = (...commits) => pushedTo({ made: { totalCount: commits.length, nodes: commits.map((commit) => ({ commit })) } });
+  assert.equal(pushed(job), false);
+  assert.equal(pushed(job, merge), false);
+  assert.equal(pushed(job, person), true);
+  assert.equal(pushed(job, { ...merge, author: person.author }), true);
+  assert.equal(pushed(person), true);
 });

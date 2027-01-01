@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { answered, fromIssue, heed, lookAt, outcome, render, unanswered, unwatched, why } from "./waiting.mjs";
+import { answered, fromIssue, heed, lookAt, outcome, render, replacesItsTwins, unanswered, unwatched, why } from "./waiting.mjs";
 
 // Spoonjoy's "Feel of each build" runs of 25 and 26 December 2026, newest first, as GitHub gave them.
 const feel = JSON.parse(readFileSync(new URL("./spoonjoy-feel-runs.json", import.meta.url), "utf8"))
@@ -151,6 +151,94 @@ test("cancelled runs of a workflow that has never had a job to do aren't waiting
   // With a job in any of them, or no sign that it ever skips itself, they are.
   assert.deepEqual(await waits(guard.with(1, [...guard[1], [["guard", "cancelled"]]]), "2026-12-27T10:00:00Z"), [2, 3]);
   assert.deepEqual(await waits(guard.slice(1, 3), "2026-12-27T10:00:00Z"), [2, 3]);
+});
+
+// Rerun guard's runs of 30 December, some of the 16 GitHub made in two seconds, and the group it had then (#1160).
+const born = (id, conclusion, created_at, updated_at, head_sha = "d4ccaf0d") => ({ id, event: "workflow_run", status: "completed", conclusion, created_at, updated_at, head_sha, display_title: "Rerun guard" });
+const burst = [
+  born(52683786104, "skipped", "2026-12-30T05:04:25Z", "2026-12-30T05:04:26Z"),
+  born(52683785857, "cancelled", "2026-12-30T05:04:25Z", "2026-12-30T05:04:36Z"),
+  born(52683785214, "cancelled", "2026-12-30T05:04:24Z", "2026-12-30T05:04:26Z"),
+  born(52683785086, "skipped", "2026-12-30T05:04:24Z", "2026-12-30T05:04:25Z"),
+];
+const rerun = born(1, "success", "2026-12-30T01:00:00Z", "2026-12-30T01:01:00Z");
+const guardFile = "on:\n  workflow_run:\n    workflows: [CI]\nconcurrency:\n  group: rerun-guard-${{ github.event.workflow_run.id }}-${{ github.event.workflow_run.run_attempt }}\n  cancel-in-progress: false\njobs:\n";
+const left = async (runs, { file = guardFile, jobs = {} } = {}) => (await unanswered(runs, "2026-12-30T21:00:00Z", async ({ id }) => jobs[id] ?? [], async () => file)).map(({ id }) => id);
+const work = (conclusion) => job("guard", conclusion, "2026-12-30T05:00:00Z", "2026-12-30T05:00:40Z", 2);
+
+test("runs that GitHub replaced with their twins aren't waiting", async () => {
+  assert.deepEqual(await left([...burst, rerun]), []);
+});
+
+test("nor are they where the row is made, and one whose workflow can't tell its triggers apart still is", async () => {
+  const rows = async (file) => (await lookAt({ full_name: "a/a", default_branch: "main" }, "2026-12-30T21:00:00Z", async (path) => {
+    if (/\/workflows\/7$/.test(path)) return { name: "Rerun guard", state: "active" };
+    if (path === "/repos/a/a/contents/.github/workflows/rerun-guard.yml?ref=d4ccaf0d") return { content: Buffer.from(file).toString("base64") };
+    return path.includes("/jobs") ? { jobs: [] } : { workflow_runs: [...burst, rerun].map((run) => ({ ...run, workflow_id: 7, path: ".github/workflows/rerun-guard.yml" })) };
+  })).length;
+  assert.equal(await rows(guardFile), 0);
+  assert.equal(await rows("on: workflow_run\nconcurrency: deploy\njobs:\n"), 1);
+});
+
+test("a workflow whose real runs keep being cancelled still waits, whatever starts beside them", async () => {
+  const runs = [], jobs = {};
+  for (let hour = 9; hour >= 2; hour--) {
+    runs.push(born(hour * 10 + 1, "skipped", `2026-12-30T0${hour}:00:01Z`, `2026-12-30T0${hour}:00:02Z`), born(hour * 10, "cancelled", `2026-12-30T0${hour}:00:00Z`, `2026-12-30T0${hour}:00:40Z`));
+    jobs[hour * 10] = [work("cancelled")];
+  }
+  assert.deepEqual(await left([...runs, rerun], { jobs }), [20, 30, 40, 50, 60, 70, 80, 90]);
+  assert.deepEqual(await left([...runs, rerun], { file: "concurrency:\n  group: deploy\n" }), [20, 30, 40, 50, 60, 70, 80, 90], "replaced by another trigger's");
+});
+
+test("work cut off within a minute shows that an older run had work too", async () => {
+  const runs = [born(4, "skipped", "2026-12-30T06:00:01Z", "2026-12-30T06:00:02Z"), born(3, "cancelled", "2026-12-30T06:00:00Z", "2026-12-30T06:00:40Z"), born(2, "cancelled", "2026-12-30T03:00:00Z", "2026-12-30T03:00:01Z")];
+  assert.deepEqual(await left(runs, { jobs: { 3: [work("cancelled")] } }), [2, 3]);
+});
+
+test("a run with no twin that went on still waits", async () => {
+  assert.deepEqual(await left([{ ...burst[0], status: "queued", conclusion: null }, burst[1], rerun]), [burst[0].id], "the twin waits");
+  assert.deepEqual(await left([burst[1], burst[2], rerun]), [burst[2].id, burst[1].id], "both were cancelled");
+  assert.deepEqual(await left([burst[0], born(2, "cancelled", "2026-12-30T05:04:20Z", "2026-12-30T05:04:21Z"), rerun]), [2], "made earlier");
+  assert.deepEqual(await left([burst[0], { ...burst[1], head_sha: "0ther" }, rerun]), [burst[1].id], "another commit");
+});
+
+test("a run that waited hours for its turn and was then stopped still waits, though another started beside it", async () => {
+  const beside = (hour) => [born(hour * 10 + 1, "skipped", `2026-12-30T0${hour}:00:01Z`, `2026-12-30T0${hour}:00:02Z`), born(hour * 10, "cancelled", `2026-12-30T0${hour}:00:00Z`, `2026-12-30T1${hour}:00:00Z`)];
+  assert.deepEqual(await left([...beside(9), ...beside(6), ...beside(3), rerun]), [30, 60, 90]);
+});
+
+test("each run goes by the group its own commit had", async () => {
+  const runs = [
+    born(5, "skipped", "2026-12-30T10:00:01Z", "2026-12-30T10:00:02Z", "new"), born(4, "cancelled", "2026-12-30T10:00:00Z", "2026-12-30T10:00:02Z", "new"),
+    born(3, "skipped", "2026-12-30T05:00:01Z", "2026-12-30T05:00:02Z", "old"), born(2, "cancelled", "2026-12-30T05:00:00Z", "2026-12-30T05:00:02Z", "old"), rerun,
+  ];
+  const by = async (files) => (await unanswered(runs, "2026-12-30T21:00:00Z", async () => [], async ({ head_sha }) => files[head_sha])).map(({ id }) => id);
+  assert.deepEqual(await by({ old: "concurrency: deploy\n", new: guardFile }), [2]);
+  assert.deepEqual(await by({ old: guardFile, new: "concurrency: deploy\n" }), [4]);
+});
+
+test("a skipped job doesn't show that a workflow ever had work", async () => {
+  const runs = [born(4, "skipped", "2026-12-30T09:00:00Z", "2026-12-30T09:00:01Z"), born(3, "cancelled", "2026-12-30T08:00:00Z", "2026-12-30T08:00:40Z"), born(2, "cancelled", "2026-12-30T05:00:00Z", "2026-12-30T05:00:40Z")];
+  assert.deepEqual(await left(runs, { jobs: { 3: [work("skipped")] } }), []);
+  assert.deepEqual(await left(runs, { jobs: { 3: [work("cancelled")] } }), [2, 3]);
+});
+
+test("only a group that names the run that started it keeps triggers apart", () => {
+  const group = (text) => replacesItsTwins(`name: A\nconcurrency:${text}\njobs:\n  a:\n    env: { ID: "\${{ github.event.workflow_run.id }}" }\n`);
+  assert.equal(group(" guard-${{ github.event.workflow_run.id }}"), true);
+  assert.equal(group("\n  # why\n\n  group: guard-${{github.event.workflow_run.id}}"), true);
+  assert.equal(group("\n  group: guard-${{ github.event.workflow_run.head_branch }}"), false);
+  assert.equal(group("\n  group: guard # not ${{ github.event.workflow_run.id }}"), false);
+  assert.equal(replacesItsTwins("name: A\n"), false);
+});
+
+test("a cancelled run that skipped every job had nothing to do, and one that skipped some still waits", async () => {
+  const at = "2026-12-27T10:00:00Z";
+  const runs = runsOf([
+    [1, "cancelled", "2026-12-27T01:00:00Z", "2026-12-27T01:01:00Z", [["test", "skipped"], ["report", "skipped"]]],
+    [2, "cancelled", "2026-12-27T02:00:00Z", "2026-12-27T02:01:00Z", [["test", "cancelled"], ["report", "skipped"]]],
+  ]);
+  assert.deepEqual((await heed(runs, at, madeOf, async () => [])).map(({ id }) => id), [2]);
 });
 
 // Spoonjoy's two-phone walks of 26 and 27 December: the first waited a day for its Mac, and passed.

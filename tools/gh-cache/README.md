@@ -23,14 +23,17 @@ To take it out, run the same installer with `--uninstall` (`... | bash -s -- --u
 - **It's in `~/.local/share/gh-cache/bin`,** put first in `PATH` by a marked block in your zsh and bash startup files. Another program at `~/.local/bin/gh`, such as one that picks the account, is left alone, and `gh-cache` runs it as if it were `gh`.
 - **A daemon has its own `PATH`,** which those files don't change. Run the status command from something the daemon starts. If `gh` there isn't this one, put `~/.local/share/gh-cache/bin` first in the daemon's `PATH` and restart it.
 - **On a Mac, a LaunchAgent looks for a new version every 15 minutes** (`bot.ouro.gh-cache.update`). It uses `git`, so it takes nothing from the API allowance. A new version is used only once all of its files are there, so a failed update leaves the working one in place, and `status` says why it failed. The new version then sets itself up again, so a change to the startup files or the LaunchAgent arrives too; a changed LaunchAgent takes effect the next time you log in. On Linux, run `~/.local/share/gh-cache/bin/update` from cron.
+- **A Mac's updater that stopped is loaded again by `gh`.** When its last attempt is over two hours old, the next `gh` command looks, in the background, whether the LaunchAgent is loaded from this home folder, and loads it if it isn't. Nothing a script reads changes, and after one look the next is 10 minutes later. A sandboxed shell isn't allowed to load it, so there it's left to the next `gh` outside. If it can't be loaded, later commands say why on the error stream, only when that is a terminal. An updater that's loaded but still has no recent attempt at a second look, at least 10 minutes later, gets a terminal warning too. The first look stays quiet for a Mac that has just woken; a new attempt, sleep or reboot starts that grace period again. A Mac whose updater stopped before this arrived can't receive it, so run the installer there once.
+- **To stop updates on purpose,** run `launchctl disable gui/$(id -u)/bot.ouro.gh-cache.update` and then `launchctl bootout` with the same name, because `gh` undoes a `bootout` alone. After two hours `gh` says on a terminal that they're turned off. To turn them on again, run `launchctl enable` with that name and then the installer.
 
 ## What it does
 
-- **It covers `gh run view`, `list` and `watch`, `gh workflow view` and `list`, and `gh api`** apart from GraphQL. It also shows the closest open issues [when you file one](#filing-an-issue-shows-the-closest-open-ones) and [when you rerun a failed run](#a-rerun-shows-what-failed-and-where-to-report-it), and [what's safe to know when GitHub refuses your sign-in](#a-refused-sign-in-says-whats-safe-to-know). Every other command is the real `gh`, untouched.
+- **It covers `gh run view`, `list` and `watch`, `gh workflow view` and `list`, and `gh api`** apart from GraphQL. It also shows the closest open issues [when you file one](#filing-an-issue-shows-the-closest-open-ones) and [when you rerun a failed run](#a-rerun-shows-what-failed-and-where-to-report-it), and [what's safe to know when GitHub refuses your sign-in](#a-refused-sign-in-says-whats-safe-to-know). Every other command is the real `gh`, untouched except for [how it checks certificates on a Mac](#on-a-full-mac-gh-no-longer-waits-for-macos).
 - **GitHub is asked every time.** When it says "unchanged", you get the answer from last time. Answers that hold a short-lived link or token, such as a private file's `download_url`, aren't kept, because GitHub says "unchanged" after those have stopped working.
 - **One exception:** for an agent, `gh run view --json` also asks which pull request a run belongs to, to print a tip about it. That answer is used again for 10 minutes.
 - **It never stops you.** It has no limit or budget, and the only waits are up to 15 seconds for the list when you file an issue, up to 20 after a rerun has started, and up to 15 after `gh auth status` has failed. If it can't start, plain `gh` runs instead.
-- **Nothing of it stays running.** Its helper starts with `gh` and ends with it, and the updater runs for a moment and stops. The command you see is the real `gh`, with its own output, exit code and signals. For `gh auth status` and a rerun it's a small program that starts the real `gh`, passes signals on and ends the way it did.
+- **A filtered `gh api` failure has no answer.** With `--jq` or `--template`, output is held until the command ends and discarded if it fails, so a GitHub error body can't be mistaken for a filtered answer. This includes partial output from a failed paginated command. The error stream and exit code stay as `gh` gave them. Without a filter, or with `-i`/`--include` or `--verbose`, output is unchanged. This applies with `GH_CACHE_OFF=1` too; it can't help a command that finds a different `gh` first.
+- **Nothing of it stays running.** Its helper starts with `gh` and ends with it, and the updater runs for a moment and stops. For filtered `gh api`, `gh auth status` and a rerun a small program starts `gh`, passes signals on and ends the way it did.
 - **Answers are kept in `~/.cache/gh-cache`**, which only you can open, for a week or up to 300 MB. Each sign-in has its own. Your token isn't written there.
 - **You may notice three things:** each command takes a little longer (0.1 to 0.5 seconds on a busy Mac), `gh api -i` shows `HTTP/1.1` instead of `HTTP/2.0`, and when GitHub can't be reached, `gh` says `EOF` instead of `error connecting to api.github.com`.
 
@@ -93,6 +96,16 @@ someone, the one gh uses now
 - **It says nothing** when the sign-in works, when GitHub can't be reached, or for `gh auth status --json`. After `gh pr`, `gh issue` and `gh api graphql` there's only `gh`'s own error. For nothing on one command: `GH_CACHE_OFF=1 gh auth status`.
 - **It can't help an agent that opens the file in the same command as its first `gh auth status`.** Only the file itself could.
 
+## On a full Mac, gh no longer waits for macOS
+
+On a Mac, `gh` asks macOS to check GitHub's certificate and gives up after 10 seconds. On a full Mac that isn't enough: on 30 December 2026, with a load of about 620, 9 of 20 reads failed with `net/http: TLS handshake timeout`. So `gh-cache` sets `SSL_CERT_FILE=/etc/ssl/cert.pem` for the real `gh`, which then checks the certificate itself, against the list macOS ships. In the same minutes, 0 of 20 failed that way.
+
+- **Only where that list is all `gh` needs.** Every 15 minutes the updater checks whether this Mac trusts or distrusts any certificate besides Apple's own, as one does whose company inspects traffic, and whether the real `gh` reaches GitHub with the list alone. If either says no, `gh` leaves the check to macOS as before. Without a network, or when the updater has stopped, the last answer counts for two hours.
+- **A setting of yours stays.** If `SSL_CERT_FILE` or `SSL_CERT_DIR` is set, `gh-cache` changes nothing, so `SSL_CERT_FILE= gh ...` leaves the check to macOS for one command. `GH_CACHE_OFF=1` does too.
+- **What `gh` starts gets it as well,** such as `git`, an extension or a hook. A program that doesn't know the setting ignores it, and so does an older `gh`, which then waits for macOS as before.
+- **It can't help with a server that sends an incomplete certificate chain.** macOS looks up the missing part, and `gh` on its own refuses the connection. GitHub sends all of it. For a GitHub Enterprise server that doesn't, use `SSL_CERT_FILE= gh ...`.
+- **To see what this Mac does:** `cat ~/.local/share/gh-cache/state/certificates` prints the list's name when `gh` is told to use it. If there's no such file, or it's over two hours old, macOS does the check.
+
 ## What it saved
 
 It writes a line for each call to GitHub through the cache, `gh-cache read` included, apart from what it asks to find the closest issues or say what failed before a rerun: when, whether it counted, what was asked and the folder it was asked from. Every other `gh` command gets one `invoked` line before it starts, with its first two words, the folder and, for `gh api graphql`, the query's name when the command gives the query itself and it starts with that name, not with a fragment. It leaves out values: a word it doesn't know is written as `other`. Such a line says a command was started, not what it cost. `gh ouro-pr watch` asks GitHub without `gh`, and adds a line here only for the calls that counted. For today, by folder:
@@ -102,6 +115,14 @@ cut -f2,5 ~/.cache/gh-cache/calls-$(date -u +%F).tsv | sort | uniq -c | sort -rn
 ```
 
 `charged` counted, `free` was unchanged, `kept` was answered on this machine and `refused` means the allowance had run out, and that line also names the counter and when it's full again. `invoked` is not a charge count. These lines are kept for 14 days.
+
+For a shareable summary of the observed REST calls on one UTC date:
+
+```sh
+gh-cache totals 2026-01-01
+```
+
+Each output line is JSON with only an `hour` and an `observed_rest` count of lines marked `charged`. Hours without a charged line are omitted, not asserted to be zero. GraphQL, free, kept, refused and invoked lines are excluded. A missing, unreadable or incomplete log fails rather than reporting zero. The log can include different sign-ins and counters and still misses calls that bypass the cache, including direct clients and some `gh` commands; these counts do not measure all calls on a machine or establish which machine used the most. No totals are shared automatically.
 
 ## When a Python crashes
 

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { InfraError } from "../infra/infra.mjs";
-import { gh, autoMergeOff, fetchRetry, fetchState, readGroup, blocker, fmtAge, late, owner, readRestOfChecks, redMains, render, stalledQueues, standingWaits, tooOld } from "./pr-clock.mjs";
+import { gh, autoMergeOff, fetchRetry, fetchState, readGroup, blocker, everyWait, fmtAge, late, listRepos, owner, readRestOfChecks, redMains, render, stalledQueues, standingWaits, tooOld } from "./pr-clock.mjs";
 
 const NOW = "2026-11-07T20:00:00Z";
 const run = (name, status, conclusion = null, startedAt = "2026-11-07T19:40:00Z") => ({ __typename: "CheckRun", name, status, conclusion, startedAt });
@@ -73,6 +73,16 @@ test("every hold on a PR shows until it ends (housesitter#1625)", () => {
   assert.deepEqual(standingWaits(said(a, "> No longer waiting: done", `> ${a}`)), [a], "a quote is neither");
   assert.deepEqual(standingWaits(said(a, ended(9))), [a]);
   assert.deepEqual(standingWaits(said(a, b, ended(2), "No longer waiting on #749: they said yes")), [a], "a second note about b leaves a");
+});
+
+test("a wait that ended in its own comment has ended, and ends no other (#963)", () => {
+  const said = (...bodies) => pr({ comments: { nodes: bodies.map((body, i) => ({ authorAssociation: "MEMBER", body, createdAt: NOW, url: `https://github.com/o/r/pull/1#issuecomment-${i + 1}` })) } });
+  const [a, b] = ["Waiting on #9, because it is new", "Waiting on #749, because nobody knows"];
+  const edited = (id, was) => `No longer waiting: done\n\n<!-- ouro-hold-ended: ${id} -->\n\nThis wait ended at 2026-12-31T09:41Z. It was:\n\n> ${was}\n> \n> > its log`;
+  assert.deepEqual(everyWait(said(edited(1, a))), [{ id: "1", said: a, body: `${a}\n\n> its log`, createdAt: NOW, ended: true }]);
+  assert.deepEqual(standingWaits(said(a, edited(2, b))), [a]);
+  assert.deepEqual(standingWaits(said(edited(1, a), b)), [b]);
+  assert.deepEqual(standingWaits(said(edited(1, a), b, "No longer waiting on #9: it merged")), [b], "a second note about the first leaves the other");
 });
 
 test("UNSTABLE with a check still running waits for it instead of saying merge now", () => {
@@ -349,6 +359,55 @@ test("pages are small and followed by cursor", async () => {
 const reply = (status, json, headers = {}) => ({ status, ok: status < 400, headers: { get: (k) => headers[k] ?? null }, json: async () => json });
 const GQL_BLIP = [{ message: "Something went wrong while executing your query. Please include `E840:2A3B4C:5D6E7F:691D8A1C` when reporting this issue." }];
 
+test("repository discovery includes quiet repositories, follows pages and still excludes archived ones", async (t) => {
+  const archived = { full_name: "o/archived", archived: true, open_issues_count: 1 };
+  const pages = {
+    "/orgs/o/repos?type=all&per_page=100&page=1": [...Array(99).fill(archived), { full_name: "o/open", archived: false, open_issues_count: 1 }],
+    "/orgs/o/repos?type=all&per_page=100&page=2": [{ full_name: "o/quiet", archived: false, open_issues_count: 0 }],
+    "/users/arimendelow/repos?type=owner&per_page=100&page=1": [{ full_name: "arimendelow/quiet", archived: false, open_issues_count: 0, private: true }],
+  };
+  const paths = [];
+  t.mock.method(globalThis, "fetch", async (url) => {
+    const path = String(url).replace("https://api.github.com", "");
+    paths.push(path);
+    assert.ok(Object.hasOwn(pages, path), `unexpected request: ${path}`);
+    return reply(200, pages[path]);
+  });
+  assert.deepEqual(await listRepos(["o", "arimendelow"]), ["o/open", "o/quiet", "arimendelow/quiet"]);
+  assert.deepEqual(paths, Object.keys(pages));
+});
+
+test("a discovered repository with nothing open still reaches the red main report", async (t) => {
+  t.mock.method(globalThis, "fetch", async (url) => {
+    assert.equal(String(url), "https://api.github.com/orgs/o/repos?type=all&per_page=100&page=1");
+    return reply(200, [{ full_name: "o/quiet", archived: false, open_issues_count: 0 }]);
+  });
+  const query = async (q) => {
+    if (q.includes("recent:issues")) return { repository: { recent: { nodes: [] }, labelled: { nodes: [] } } };
+    assert.match(q, /repository\(owner:"o",name:"quiet"\)/);
+    return { r0: {
+      nameWithOwner: "o/quiet", isPrivate: false, mergeQueue: null,
+      defaultBranchRef: { name: "main", target: main().commit },
+      pullRequests: { totalCount: 0, pageInfo: { hasNextPage: false }, nodes: [] },
+    } };
+  };
+  const rest = async (path) => {
+    if (path.includes("/jobs?")) return { jobs: [] };
+    assert.match(path, /^\/repos\/o\/quiet\/actions\//);
+    return { workflow_runs: path.includes("status=success") ? [] : [{
+      id: 7, workflow_id: 1, name: "App", event: "push", status: "completed", conclusion: "failure",
+      head_sha: main().commit.oid, created_at: "2026-11-07T17:50:00Z", updated_at: "2026-11-07T18:00:00Z",
+      html_url: "https://github.com/o/quiet/actions/runs/7",
+    }] };
+  };
+  const { prs, mains } = await fetchState(await listRepos(["o"]), query, rest, NOW);
+  assert.deepEqual(prs, []);
+  const view = render(prs, NOW, undefined, mains);
+  assert.equal(view.title, "PRs past 30 minutes: none · 1 red main");
+  assert.match(view.body, /\[o\/quiet\].*`main`.*red: `App`.*Nobody has it/);
+  assert.doesNotMatch(view.body, /All clear/);
+});
+
 test("gh passes after one transient GraphQL error", async () => {
   const seq = [reply(200, { errors: GQL_BLIP }), reply(200, { data: { ok: 1 } })];
   const waits = [];
@@ -426,4 +485,11 @@ test("a page that can't be read is said, never taken for the whole list", async 
     assert.match(blocker({ ...p, mergeStateStatus: "CLEAN" }, NOW).text, /couldn't be read\)$/);
     assert.equal(blocker({ ...p, isDraft: true }, NOW).kind, "draft");
   }
+});
+
+test("a trial repository's made-up PRs are nobody's work", async (t) => {
+  const repo = (full_name, more) => ({ full_name, archived: false, open_issues_count: 1, ...more });
+  const batch = [repo("o/throwaway-queue-trial"), repo("o/bakery"), repo("o/not-throwaway-x"), repo("o/old", { archived: true }), repo("o/quiet", { open_issues_count: 0 })];
+  t.mock.method(globalThis, "fetch", async () => new Response(JSON.stringify(batch), { status: 200, headers: { "content-type": "application/json" } }));
+  assert.deepEqual(await listRepos(["o"]), ["o/bakery", "o/not-throwaway-x", "o/quiet"]);
 });

@@ -7,8 +7,8 @@ import { join } from "node:path";
 import { OWNERS } from "./red-main.mjs";
 import {
   pruneVerify,
-  CONFIG, REPORT_MARKER, unknownIssue, unknownTitle, SUSPECT_MARKER, reportLines, takesFiles, earnedOf, commentOnly, codeBlame, analyse, envFor, ghError, check, classifyFailure, culprit, culprits, decide, distances, fixLanded, unfixed, otherSuspects, fixPrOpen, ignored, main, report, reportTitle,
-  KNOWN_MARKER, FLAKE_MARKER, graphqlData, passedIn, verifyBranch, codeNames, gateStep, isGate, isJob, jobBlocks, jobNeeds, isRateLimit, resetIn, untilReset, flakeIssue, reproducedNow, otherTestsOnly, earlierReds, evidence, jobKey, knownBefore, laterPass, loneCleared, ciOnlyCleared, messageNamed, openFlakes, softJob, softJobs, markPartial, mentions, parseLog, parseLog1e, parseNotes, PARSE_VERSION, LIST_FRESH_MS, readHistory, references, revertOf, prefetchJobs, runFailures, runJobs, scannedDirs, settledBy, stepBlock, textNamed, verdicts, withoutJobs, pinned } from "./auto-revert.mjs";
+  CONFIG, OutOfDate, REPORT_MARKER, unknownIssue, unknownTitle, SUSPECT_MARKER, reportLines, takesFiles, earnedOf, commentOnly, codeBlame, analyse, envFor, ghError, check, classifyFailure, culprit, culprits, decide, distances, fixLanded, unfixed, otherSuspects, fixPrOpen, ignored, main, report, reportTitle,
+  KNOWN_MARKER, MAX_PAGES, FLAKE_MARKER, graphqlData, passedIn, verifyBranch, codeNames, gateStep, isGate, skipsOncePassed, isJob, jobBlocks, jobNeeds, isRateLimit, resetIn, untilReset, flakeIssue, reproducedNow, otherTestsOnly, earlierReds, evidence, jobKey, knownBefore, laterPass, loneCleared, ciOnlyCleared, messageNamed, openFlakes, softJob, softJobs, markPartial, mentions, parseLog, parseLog1e, parseNotes, PARSE_VERSION, LIST_FRESH_MS, HIDDEN_FRESH_MS, HIDDEN_READS, HIDDEN_KEPT_MS, HIDDEN_SCAN_MS, PAGE, mayRerun, readHistory, references, revertOf, prefetchJobs, runFailures, runJobs, scannedDirs, settledBy, stepBlock, textNamed, verdicts, withoutJobs, pinned } from "./auto-revert.mjs";
 import { rerunFailed, probeRuns, forgetProbes, verifyRefs, forgetVerifyRefs, overFaults, transport, suspectIssue, postKnown, getTagged, endpointOf, waitingFor } from "./auto-revert.mjs";
 import { bisectBranch, branchFiles, causeBranch, causeGen, causeOf, causePrefix, causeRepeats, causeVerdict, causeWf, dispatchAt, dispatchCause, dispatchScan, dispatchVerify, namedFiles, namedJobs } from "./auto-revert.mjs";
 
@@ -204,12 +204,12 @@ test("readHistory: with --cache, a red main's older pages come from the last tic
   const live = [{ path: ".github/workflows/ci.yml", type: "file" }];
   // Newest first: eight reds, then the green that ends the list, three runs a page.
   const old = [...Array(8)].map(() => run()).concat(run({ conclusion: "success" }));
-  const list = (runs) => { const pages = []; return [pages, async (p) => (pages.push(p), p.includes("/contents/") ? live : { workflow_runs: runs.slice((Number(/&page=(\d+)/.exec(p)[1]) - 1) * 3, Number(/&page=(\d+)/.exec(p)[1]) * 3) })]; };
+  const list = (runs) => { const pages = []; return [pages, async (p) => (pages.push(p), p.includes("/contents/") ? live : { workflow_runs: runs.slice((Number(/&page=(\d+)/.exec(p)?.[1] ?? 1) - 1) * 3, Number(/&page=(\d+)/.exec(p)?.[1]) * 3) })]; };
   const ids = (rs) => rs.map((r) => r.id);
   const cache = {}, opts = { workflows: ["ci"], perPage: 3, cache, now: 0 };
   let [pages, get] = list(old);
   const first = await readHistory("o/r", get, opts);
-  assert.equal(pages.filter((p) => p.includes("/runs?")).length, 3);
+  assert.equal(pages.filter((p) => p.includes("&page=")).length, 3);
   assert.deepEqual(ids(first), ids(old));
   assert.equal(cache.lists["/repos/o/r/actions/workflows/ci.yml/runs?branch=main&event=push&per_page=3"].runs.length, 9);
 
@@ -217,7 +217,7 @@ test("readHistory: with --cache, a red main's older pages come from the last tic
   const now = [run(), ...old];
   [pages, get] = list(now);
   const next = await readHistory("o/r", get, { ...opts, now: LIST_FRESH_MS - 1 });
-  assert.deepEqual(pages.filter((p) => p.includes("/runs?")).map((p) => /&page=\d+/.exec(p)[0]), ["&page=1", "&page=4"], "page 4 had only one kept run left, so it is read");
+  assert.deepEqual(pages.filter((p) => p.includes("&page=")).map((p) => /&page=\d+/.exec(p)[0]), ["&page=1", "&page=4"], "page 4 had only one kept run left, so it is read");
   assert.deepEqual(ids(next), ids(now), "the same runs a full read gives");
 
   // Past LIST_FRESH_MS from the last full read, or with a kept run still going, every page is read again.
@@ -227,7 +227,7 @@ test("readHistory: with --cache, a red main's older pages come from the last tic
     c.lists[key] = { at: 0, runs: c.lists[key].runs.map((r, i) => (i === 5 ? { ...r, ...over } : r)) };
     [pages, get] = list(now);
     await readHistory("o/r", get, { ...opts, cache: c, now: at });
-    assert.equal(pages.filter((p) => p.includes("/runs?")).length, 4, JSON.stringify(over));
+    assert.equal(pages.filter((p) => p.includes("&page=")).length, 4, JSON.stringify(over));
   }
 });
 
@@ -242,12 +242,12 @@ test("readHistory: a workflow whose file is gone from the default branch is not 
   const got = await readHistory("o/r", get, { perPage: 3 });
   assert.deepEqual(got.map((r) => r.name), ["ci"]);
   assert.deepEqual(verdicts(got).map((v) => v.state), ["green"]);
-  assert.deepEqual(pages.map((p) => p.split("?")[0]), ["/repos/o/r/actions/runs", "/repos/o/r/contents/.github/workflows"], "read once, and no more pages hunting the gone workflow's green");
+  assert.deepEqual(pages.map((p) => p.split("?")[0]), ["/repos/o/r/actions/runs", "/repos/o/r/contents/.github/workflows", "/repos/o/r/actions/runs", "/repos/o/r/actions/runs"], "read once, no more pages hunting the gone workflow's green, and the failed and timed out runs past a full page (#1129)");
 
   // A green main reads no file list.
   pages.length = 0;
   await readHistory("o/r", async (p) => (pages.push(p), { workflow_runs: [run({ conclusion: "success" })] }));
-  assert.equal(pages.length, 1);
+  assert.equal(pages.length, 3, "its runs, and its newest failed and timed-out ones (#1197)");
 
   // A file list that can't be read hides nothing; a quota refusal ends the tick.
   const kept = await readHistory("o/r", async (p) => { if (p.includes("/contents/")) throw new Error("HTTP 502"); return { workflow_runs: runs }; }, { perPage: 50 });
@@ -261,11 +261,399 @@ test("readHistory: a workflow whose file is gone from the default branch is not 
   assert.ok(pages.every((p) => !p.includes("/contents/")));
 });
 
+// A repository's run lists as GitHub pages and filters them, newest first (#1129): `push` is every push run of main.
+function lists(push, { disabled = [], files = ["ci", "deploy"], state = null } = {}) {
+  const calls = [];
+  const get = async (p) => {
+    calls.push(p);
+    if (p.includes("/contents/.github/workflows")) return files.map((f) => ({ path: `.github/workflows/${f}.yml`, type: "file" }));
+    const q = new URL(p, "https://x").searchParams;
+    const which = /\/actions\/workflows\/(\d+)$/.exec(p);
+    if (which) return state ? state() : { id: Number(which[1]), state: disabled.includes(Number(which[1])) ? "disabled_manually" : "active" };
+    const one = /\/actions\/workflows\/(\d+)\/runs/.exec(p);
+    const all = push.filter((r) => (!one || r.workflow_id === Number(one[1])) && (!q.get("status") || r.conclusion === q.get("status")));
+    const per = Number(q.get("per_page"));
+    return { total_count: all.length, workflow_runs: all.slice((Number(q.get("page") ?? 1) - 1) * per, Number(q.get("page") ?? 1) * per) };
+  };
+  return { calls, get };
+}
+// `n` green ci runs, newest first, run after whatever is older than `minutes` ago.
+const busy = (n, minutes = 1) => [...Array(n)].map((_, i) => run({ run_number: 100_000 - i, conclusion: "success", head_sha: sha("n"), created_at: at(minutes + i / 100), updated_at: at(minutes) }));
+const deploy = (over = {}) => run({ workflow_id: 2, name: "deploy", path: ".github/workflows/deploy.yml", ...over });
+const verdictOf = (runs, name) => verdicts(runs).find((v) => v.workflow === name);
+
+test("check: a red workflow whose failing run is older than the newest push runs is still reported (#1129)", async () => {
+  // 60: past the first page, where a green busy main's read stops. 320: past all MAX_PAGES.
+  for (const n of [60, 320]) {
+    const red = deploy({ run_number: 2, head_sha: sha("b"), created_at: at(95), run_started_at: at(95), updated_at: at(90) });
+    const green = deploy({ run_number: 1, conclusion: "success", head_sha: sha("g"), created_at: at(200), updated_at: at(190) });
+    const tick = async (push, now) => {
+      const gh = fakeGitHub([], { [red.id]: TAP("x is y", "test/x.test.ts") });
+      const listed = lists(push);
+      const logs = [];
+      await check("o/r", {}, { a: { ...gh, get: (p) => (/\/actions\/(workflows[/?]|runs\?)|\/contents\/\.github\/workflows$/.test(p) && !p.includes("head_sha=") && !p.includes("event=workflow_dispatch") ? listed.get(p) : gh.get(p)) }, now, apply: false, log: (l) => logs.push(l), source: async () => src() });
+      return logs.join("\n");
+    };
+    // While it was in sight it was younger than minRedMinutes, so nothing reported it.
+    assert.match(await tick([red, green], NOW - 80 * 60000), /red 10m[\s\S]*report pending/);
+    assert.match(await tick([...busy(n), red, green], NOW), /o\/r: deploy red at b+ .*, red 90m/, `${n} newer runs`);
+  }
+});
+
+// GitHub as a tick saw it in #1197: the plain run lists answered `old`, an old copy, while the filtered ones held `held`.
+function oldCopy(old, held) {
+  const [plain, filtered] = [lists(old), lists(held)];
+  return (p) => (/[?&]status=/.test(p) ? filtered : plain).get(p);
+}
+const RUNS_PATH = /\/actions\/(workflows[/?]|runs\?)(?!.*(head_sha=|event=workflow_dispatch))|\/contents\/\.github\/workflows$/;
+const overRuns = (gh, listed) => ({ ...gh, get: (p) => (RUNS_PATH.test(p) ? listed(p) : gh.get(p)) });
+
+test("check: a day-old run list beside a newer failed run is not judged and closes no report (#1197)", async () => {
+  const report = { number: 5, title: "Main red: #11 broke main's ci", body: REPORT_MARKER };
+  const green = run({ run_number: 1, conclusion: "success", head_sha: sha("g"), created_at: at(1500), updated_at: at(1490) });
+  const red = run({ run_number: 2, head_sha: sha("b"), created_at: at(1600), updated_at: at(1590) });
+  const failed = run({ run_number: 3, head_sha: sha("n"), created_at: at(90), updated_at: at(80) });
+  // A list that ends inside the tick's pages, one that doesn't, and a workflow's own.
+  for (const [cfg, older] of [[{}, []], [{}, busy(320, 2000)], [{ workflows: ["ci"] }, []]]) {
+    for (const old of [[green, ...older], [red, ...older]]) {
+      const gh = fakeGitHub([], { [red.id]: TAP("x is y", "test/x.test.ts") }, { issues: [report] });
+      const a = overRuns(gh, oldCopy(old, [failed, ...old]));
+      await assert.rejects(check("o/r", cfg, { a, now: NOW, apply: true, log: () => {}, source: async () => src() }), OutOfDate);
+      assert.deepEqual(gh.calls.filter((c) => !["get", "lines", "query"].includes(c[0])), [], JSON.stringify(cfg));
+    }
+  }
+});
+
+test("readHistory: a red from a run list without a newer pass is not judged (#1197)", async () => {
+  const red = run({ run_number: 1, head_sha: sha("b"), created_at: at(1600) });
+  const green = run({ run_number: 2, conclusion: "success", head_sha: sha("g"), created_at: at(90) });
+  for (const opts of [{}, { workflows: ["ci"] }]) {
+    await assert.rejects(readHistory("o/r", oldCopy([red], [green, red]), { ...opts, now: NOW }), OutOfDate);
+  }
+});
+
+test("check: a newer timed-out run makes an old complete list untrustworthy (#1197)", async () => {
+  const green = run({ conclusion: "success", created_at: at(1500), updated_at: at(1490) });
+  const failed = run({ conclusion: "timed_out", created_at: at(90), updated_at: at(80) });
+  for (const cfg of [{}, { workflows: ["ci"] }]) {
+    const gh = fakeGitHub([], {}, { issues: [{ number: 5, body: REPORT_MARKER }] });
+    const a = overRuns(gh, oldCopy([green], [failed, green]));
+    await assert.rejects(check("o/r", cfg, { a, now: NOW, apply: true, log: () => {}, source: async () => src() }), OutOfDate);
+    assert.deepEqual(gh.calls.filter((c) => !["get", "lines", "query"].includes(c[0])), []);
+  }
+});
+
+test("check: a cached hidden failure contradicts an old workflow list even beyond the current scan (#1197)", async () => {
+  const green = deploy({ run_number: 1, conclusion: "success", created_at: at(1600), updated_at: at(1590) });
+  const failed = deploy({ run_number: 2, created_at: at(1200), updated_at: at(1190) });
+  const newer = Array.from({ length: 101 }, (_, i) => run({ created_at: at(1000 + i), updated_at: at(990 + i) }));
+  const push = [...busy(320), ...newer, failed, green];
+  const listed = lists(push), stale = lists([green]);
+  const cache = { hidden: { "o/r": { 2: failed } }, hiddenScan: { "o/r": { at: NOW, next: {} } } };
+  const gh = fakeGitHub([], {}, { issues: [{ number: 5, body: REPORT_MARKER }] });
+  const a = overRuns(gh, (p) => (/\/actions\/workflows\/2\/runs/.test(p) && !p.includes("status=") ? stale : listed).get(p));
+  await assert.rejects(check("o/r", {}, { a, cache, now: NOW, apply: true, log: () => {}, source: async () => src() }), OutOfDate);
+  assert.deepEqual(gh.calls.filter((c) => !["get", "lines", "query"].includes(c[0])), []);
+  assert.equal(cache.settled?.["o/r|2"], undefined);
+});
+
+test("readHistory: a hidden workflow's own list without its newest failure is not judged, and the failures read are kept (#1197)", async () => {
+  const before = deploy({ run_number: 1, created_at: at(1600), updated_at: at(1590) });
+  const failed = deploy({ run_number: 2, created_at: at(90), updated_at: at(80) });
+  const push = [...busy(320), failed, before];
+  const listed = lists(push), own = lists([...busy(320), before]);
+  const scan = { at: NOW, next: { failure: 1, timed_out: 1 } };
+  const cache = { hiddenScan: { "o/r": structuredClone(scan) } };
+  const get = (p) => (/\/actions\/workflows\/2\/runs/.test(p) && !p.includes("status=") ? own : listed).get(p);
+  await assert.rejects(readHistory("o/r", get, { cache, now: NOW }), OutOfDate);
+  assert.deepEqual(cache.hiddenScan["o/r"], scan, "an untrustworthy workflow list saves no scan progress");
+  // The next tick, answered in full, judges it.
+  assert.equal(verdictOf(await readHistory("o/r", listed.get, { cache, now: NOW }), "deploy").state, "red");
+});
+
+test("main: an out-of-date run list is a warning that judges nothing, not a failed run (#1197)", async (t) => {
+  const green = run({ conclusion: "success", created_at: at(1500) });
+  const failed = run({ created_at: at(90) });
+  const gh = overRuns(fakeGitHub([], {}), oldCopy([green], [failed, green]));
+  const logs = [];
+  t.mock.method(console, "log", (l) => logs.push(l));
+  const before = process.exitCode;
+  await main(["--self", "o/r", "--apply"], NOW, gh, { source: async () => src() });
+  assert.match(logs.join("\n"), /::warning::o\/r: judged nothing: .*out of date/);
+  assert.equal(process.exitCode, before);
+});
+
+test("readHistory: a red workflow's last pass older than the newest push runs is still found (#1129)", async () => {
+  const red = deploy({ run_number: 100_001, created_at: at(0.5) });
+  const green = deploy({ run_number: 1, conclusion: "success", created_at: at(500) });
+  const got = await readHistory("o/r", lists([red, ...busy(320), green]).get, { now: NOW });
+  assert.equal(verdictOf(got, "deploy").state, "red");
+  assert.equal(verdictOf(got, "deploy").green?.id, green.id);
+});
+
+test("readHistory: the calls a tick makes don't grow with the number of workflows (#1129)", async () => {
+  const reads = async (n) => {
+    const push = [...busy(320), ...[...Array(n)].map((_, i) => deploy({ workflow_id: 10 + i, name: `w${i}`, run_number: n - i, created_at: at(100 + i) }))];
+    const gh = lists(push);
+    await readHistory("o/r", gh.get, { now: NOW });
+    return gh.calls.length;
+  };
+  assert.equal(await reads(0), 3, "a green busy main: its runs, and its failed and timed out runs");
+  assert.equal(await reads(HIDDEN_READS), 3 * HIDDEN_READS + 4, "plus the workflow files, and each one's state, runs and newest pass (#1197)");
+  assert.equal(await reads(90), await reads(HIDDEN_READS), "never more than HIDDEN_READS workflows");
+  assert.equal(await reads(2000), 3 * HIDDEN_READS + 4 + MAX_PAGES - 1, "nor more than MAX_PAGES of failures");
+});
+
+test("readHistory: a workflow that passed since its old failure is read once with --cache, and again after a new failure (#1129)", async () => {
+  const red = deploy({ run_number: 2, created_at: at(200) });
+  const green = deploy({ run_number: 3, conclusion: "success", created_at: at(150) });
+  const cache = {};
+  const own = async (push) => {
+    const gh = lists(push);
+    (await readHistory("o/r", gh.get, { cache, now: NOW })).settle();
+    return gh.calls.filter((p) => p.includes("/actions/workflows/2/runs")).length;
+  };
+  assert.equal(await own([...busy(320), green, red]), 1);
+  assert.equal(await own([...busy(320), green, red]), 0);
+  assert.equal(await own([...busy(320), deploy({ run_number: 4, created_at: at(100) }), green, red]), 2, "its runs, and its newest pass (#1197)");
+});
+
+test("readHistory: an old failure out of sight stays there for a disabled or removed workflow, or past HIDDEN_FRESH_MS (#1129)", async () => {
+  const red = (minutes) => deploy({ created_at: at(minutes), updated_at: at(minutes) });
+  const seen = async (r, opts) => Boolean(verdictOf(await readHistory("o/r", lists([...busy(320), r], opts).get, { now: NOW }), "deploy"));
+  assert.equal(await seen(red(100)), true);
+  assert.equal(await seen(red(100), { disabled: [2] }), false);
+  assert.equal(await seen(red(100), { files: ["ci"] }), false);
+  assert.equal(await seen(red(HIDDEN_FRESH_MS / 60000 + 1)), false);
+});
+
+test("readHistory: a hidden timed out run is found too (#1129)", async () => {
+  const got = await readHistory("o/r", lists([...busy(320), deploy({ conclusion: "timed_out", created_at: at(100), updated_at: at(90) })]).get, { now: NOW });
+  assert.equal(verdictOf(got, "deploy").state, "red");
+});
+
+test("readHistory: a hidden failure behind more than 100 newer ones is found on the first read, and kept from then on (#1129)", async () => {
+  const red = deploy({ created_at: at(5000), updated_at: at(4990) });
+  const flaky = (n) => [...Array(n)].map((_, i) => run({ run_number: 5000 - i, created_at: at(1000 + i), updated_at: at(1000 + i) }));
+  const cache = {};
+  const read = async (n) => {
+    const gh = lists([...busy(320), ...flaky(n), red]);
+    const got = await readHistory("o/r", gh.get, { cache, now: NOW });
+    return [verdictOf(got, "deploy")?.state, gh.calls.filter((p) => p.includes("status=failure")).length];
+  };
+  assert.deepEqual(await read(150), ["red", 2]);
+  assert.deepEqual(await read(700), ["red", 1]);
+});
+
+test("readHistory: every hidden red is judged within a few ticks, however many stay red (#1129)", async () => {
+  const n = 2 * HIDDEN_READS + 1;
+  const reds = [...Array(n)].map((_, i) => deploy({ workflow_id: 10 + i, name: `w${i}`, run_number: 50 - i, created_at: at(3000 + i), updated_at: at(3000 + i) }));
+  let cache = {};
+  const judged = [], unread = [];
+  for (let tick = 0; tick < 3; tick++) {
+    const gh = lists([...busy(320), ...reds]);
+    const got = await readHistory("o/r", gh.get, { cache, now: NOW + tick * 10 * 60000 });
+    judged.push(verdicts(got).filter((v) => v.state === "red").length);
+    unread.push(got.unread);
+    assert.ok(gh.calls.length <= 3 * HIDDEN_READS + 6 + 3, `${gh.calls.length} calls`);
+    cache = JSON.parse(JSON.stringify(cache));
+  }
+  assert.deepEqual(judged, [HIDDEN_READS, 2 * HIDDEN_READS, n], "those read on an earlier tick stay judged");
+  assert.deepEqual(unread, [n - HIDDEN_READS, n - 2 * HIDDEN_READS, 0]);
+});
+
+test("readHistory: a run that ends red behind 100 newer failures is found by the daily scan (#1129)", async () => {
+  const flaky = [...Array(150)].map((_, i) => run({ run_number: 5000 - i, created_at: at(1000 + i), updated_at: at(1000 + i) }));
+  const late = deploy({ status: "in_progress", conclusion: null, created_at: at(5000), updated_at: at(4990) });
+  const cache = {};
+  const read = async (r, now) => verdictOf(await readHistory("o/r", lists([...busy(320), ...flaky, r]).get, { cache, now }), "deploy")?.state;
+  assert.equal(await read(late, NOW), undefined);
+  const red = { ...late, status: "completed", conclusion: "failure", updated_at: at(-5) };
+  assert.equal(await read(red, NOW + HIDDEN_SCAN_MS), "red");
+});
+
+test("readHistory: failures past a scan's pages are read on the next ticks, which say so until then (#1129)", async () => {
+  const flaky = [...Array(100 * MAX_PAGES + 50)].map((_, i) => run({ run_number: 5000 - i, created_at: at(1000 + i), updated_at: at(1000 + i) }));
+  const red = deploy({ created_at: at(5000), updated_at: at(4990) });
+  let cache = {};
+  const tick = async (n) => {
+    const gh = lists([...busy(320), ...flaky, red]);
+    const got = await readHistory("o/r", gh.get, { cache, now: NOW + n * 10 * 60000 });
+    cache = JSON.parse(JSON.stringify(cache));
+    return [verdictOf(got, "deploy")?.state, got.unread, gh.calls.filter((p) => p.includes("status=failure")).length];
+  };
+  assert.deepEqual(await tick(0), [undefined, 1, MAX_PAGES]);
+  assert.deepEqual(await tick(1), ["red", 0, 2]);
+  assert.deepEqual(await tick(2), ["red", 0, 1]);
+});
+
+test("readHistory: a list kept for a workflow's next turn stands in at a 30 minute cadence, until a newer run is known (#1129)", async () => {
+  const n = HIDDEN_READS + 1;
+  const reds = [...Array(n)].map((_, i) => deploy({ workflow_id: 10 + i, name: `w${i}`, run_number: 50 - i, created_at: at(3000 + i), updated_at: at(3000 + i) }));
+  const old = deploy({ workflow_id: 10, name: "nightly", run_number: 1, created_at: at(4000), updated_at: at(4000) });
+  let cache = {};
+  const tick = async (i, push, ignore = []) => {
+    const got = await readHistory("o/r", lists([...busy(320), ...push, old]).get, { cache, ignore, now: NOW + i * 30 * 60000 });
+    cache = JSON.parse(JSON.stringify(cache));
+    return got;
+  };
+  assert.equal((await tick(0, reds)).unread, 1);
+  for (const i of [1, 2, 3]) assert.equal((await tick(i, reds)).unread, 0, `tick ${i}`);
+  // The next tick's turn passes over one of them, which has failed again since its list was read, or whose list holds a run
+  // ignored since.
+  const order = Object.entries(cache.hiddenRead["o/r"]).sort(([, x], [, y]) => y - x);
+  const last = Number(order[0][0]);
+  const kept = JSON.stringify(cache);
+  const again = deploy({ workflow_id: last, name: `w${last - 10}`, run_number: 60, created_at: at(2000), updated_at: at(2000) });
+  const turn = Object.fromEntries(reds.map((r) => [r.workflow_id, r.workflow_id === last ? NOW : 0]));
+  const passOver = (c) => ((cache = JSON.parse(c)), (cache.hiddenRead["o/r"] = { ...turn }));
+  passOver(kept);
+  const got = await tick(3, [again, ...reds]);
+  assert.equal(got.unread, 1);
+  assert.ok(!got.some((r) => r.workflow_id === last), "its old failure isn't judged as the newest");
+  // Or whose newer run was still going when its list was read, and has failed since.
+  const going = JSON.parse(kept);
+  Object.values(going.lists).find((l) => l.runs[0]?.workflow_id === last).runs.unshift({ ...again, status: "in_progress", conclusion: null });
+  passOver(JSON.stringify(going));
+  assert.equal((await tick(3, [again, ...reds])).unread, 1);
+  passOver(kept);
+  assert.ok(!(await tick(3, reds, ["nightly"])).some((r) => r.name === "nightly"));
+  assert.ok(HIDDEN_KEPT_MS > 2 * 30 * 60000);
+});
+
+test("check: a hidden pass is read again until its report is closed (#1129)", async () => {
+  const red = deploy({ run_number: 1, created_at: at(300), updated_at: at(290) });
+  const green = deploy({ run_number: 2, conclusion: "success", created_at: at(200), updated_at: at(190) });
+  const cache = {};
+  const reads = async (refused, apply = true) => {
+    const gh = fakeGitHub([], {});
+    const listed = lists([...busy(320), green, red]);
+    const get = async (p) => {
+      if (/\/repos\/o\/r\/issues\?/.test(p) && refused) throw new Error("HTTP 502");
+      return /\/actions\/(workflows[/?]|runs\?)|\/contents\/\.github\/workflows$/.test(p) && !p.includes("event=workflow_dispatch") ? listed.get(p) : gh.get(p);
+    };
+    await check("o/r", {}, { a: { ...gh, get }, now: NOW, apply, cache, log: () => {}, source: async () => src() });
+    return listed.calls.filter((p) => p.includes("/actions/workflows/2/runs")).length;
+  };
+  assert.equal(await reads(false, false), 1, "a dry run closes nothing");
+  assert.equal(await reads(true), 1);
+  assert.equal(await reads(false), 1, "the refused close is tried again");
+  assert.equal(await reads(false), 0);
+});
+
+test("readHistory: the last pass of a workflow failing for longer than its pages reach is still found (#1129)", async () => {
+  const reds = [...Array(PAGE * MAX_PAGES)].map((_, i) => deploy({ run_number: 5000 - i, created_at: at(1000 + i), updated_at: at(1000 + i) }));
+  const green = deploy({ run_number: 1, conclusion: "success", created_at: at(9000), updated_at: at(9000) });
+  const pass = async (push) => verdictOf(await readHistory("o/r", lists([...busy(320), ...push]).get, { now: NOW }), "deploy").green?.id;
+  assert.equal(await pass([...reds, green]), green.id);
+  assert.equal(await pass(reds), undefined, "none when it never passed");
+  // A cancelled run may be red by a failed job, with nothing but skipped runs down to the pass.
+  const skipped = reds.slice(1).map((r) => ({ ...r, conclusion: "skipped" }));
+  const seen = { ...reds[0], conclusion: "cancelled", created_at: at(0.5) };
+  const got = await readHistory("o/r", lists([seen, ...busy(320), ...skipped, green]).get, { now: NOW });
+  assert.ok(got.some((r) => r.id === green.id));
+});
+
+test("readHistory: a hidden red judged from a cancelled run's failed job stays red with --cache (#1129)", async () => {
+  const red = deploy({ run_number: 1, created_at: at(300), updated_at: at(290) });
+  const green = deploy({ run_number: 2, conclusion: "success", created_at: at(200), updated_at: at(190) });
+  const cancelled = deploy({ run_number: 3, conclusion: "cancelled", created_at: at(100), run_started_at: at(100), updated_at: at(90) });
+  let cache = {};
+  const state = async (push) => {
+    const got = await readHistory("o/r", lists([...busy(320), ...push]).get, { cache, now: NOW });
+    got.settle();
+    cache = JSON.parse(JSON.stringify(cache));
+    return got.filter((r) => r.workflow_id === 2).map((r) => r.id);
+  };
+  const first = await state([cancelled, green, red]);
+  assert.ok(first.includes(cancelled.id));
+  assert.deepEqual(await state([cancelled, green, red]), first, "the same runs are judged on the next tick");
+  const again = deploy({ run_number: 4, conclusion: "success", created_at: at(80), updated_at: at(70) });
+  await state([again, cancelled, green, red]);
+  assert.deepEqual(await state([again, cancelled, green, red]), [], "a pass after it settles it");
+});
+
+test("readHistory: a hidden red whose workflow's state GitHub doesn't tell is not judged (#1129)", async () => {
+  const red = deploy({ created_at: at(100), updated_at: at(90) });
+  for (const state of [() => ({}), () => null, () => { throw new Error("HTTP 502"); }]) {
+    const cache = {};
+    const got = await readHistory("o/r", lists([...busy(320), red], { state }).get, { cache, now: NOW });
+    assert.equal(verdictOf(got, "deploy"), undefined);
+    assert.equal(got.unread, 1);
+    assert.equal(verdictOf(await readHistory("o/r", lists([...busy(320), red]).get, { cache, now: NOW }), "deploy").state, "red", "judged once it is told");
+  }
+  await assert.rejects(readHistory("o/r", lists([...busy(320), red], { state: () => { throw new Error("API rate limit exceeded"); } }).get, { now: NOW }), /rate limit/);
+});
+
+test("readHistory: a kept list isn't judged again once a read of its workflow's state failed (#1129)", async () => {
+  const reds = [...Array(HIDDEN_READS + 1)].map((_, i) => deploy({ workflow_id: 10 + i, name: `w${i}`, run_number: 50 - i, created_at: at(3000 + i), updated_at: at(3000 + i) }));
+  const cache = {};
+  const tick = async (i, state) => (await readHistory("o/r", lists([...busy(320), ...reds], { state }).get, { cache, now: NOW + i * 60000 })).unread;
+  assert.equal(await tick(0), 1);
+  assert.equal(await tick(1), 0);
+  assert.equal(await tick(2, () => null), HIDDEN_READS);
+  // The one passed over next was read on the last tick, untold.
+  const order = Object.entries(cache.hiddenRead["o/r"]).sort(([, x], [, y]) => y - x);
+  cache.hiddenRead["o/r"] = Object.fromEntries(reds.map((r) => [r.workflow_id, r.workflow_id === Number(order[0][0]) ? NOW : 0]));
+  assert.equal(await tick(3), 1);
+  assert.equal(await tick(4), 0);
+  // A refusal for the quota ends the tick, and leaves its list as untold as any other.
+  const first = Number(Object.entries(cache.hiddenRead["o/r"]).sort(([, x], [, y]) => x - y)[0][0]);
+  await assert.rejects(tick(5, () => { throw new Error("API rate limit exceeded"); }), /rate limit/);
+  cache.hiddenRead["o/r"] = Object.fromEntries(reds.map((r) => [r.workflow_id, r.workflow_id === first ? NOW : 0]));
+  assert.equal(await tick(6), 1);
+});
+
+test("check: verify branches are pruned only once every workflow that may be red is read (#1129)", async () => {
+  const red = deploy({ created_at: at(100), updated_at: at(90) });
+  const branches = async (state) => {
+    const gh = fakeGitHub([], {});
+    const listed = lists([...busy(320), red], { state, disabled: [2] });
+    const asked = [];
+    const get = (p) => (asked.push(p), /\/actions\/(workflows\/|runs\?)|\/contents\/\.github\/workflows$/.test(p) ? listed.get(p) : gh.get(p));
+    await check("o/r", {}, { a: { ...gh, get }, now: NOW, apply: true, log: () => {}, source: async () => src() });
+    return asked.filter((p) => p.includes("auto-revert/verify-")).length;
+  };
+  assert.equal(await branches(() => ({})), 0);
+  assert.equal(await branches(null), 1);
+});
+
+test("readHistory: a failure found out of sight and older than RELEASE_FRESH_MS is not re-run (#1129)", async () => {
+  const rerun = async (minutes) => {
+    const got = await readHistory("o/r", lists([...busy(320), deploy({ created_at: at(minutes), updated_at: at(minutes) })]).get, { now: NOW });
+    return mayRerun({}, verdictOf(got, "deploy").reds[0]);
+  };
+  assert.equal(await rerun(60), true);
+  assert.equal(await rerun(7 * 60), false);
+});
+
+test("readHistory: a newer run in an old hidden failure's workflow keeps its re-run (#1129)", async () => {
+  const red = deploy({ run_number: 2, created_at: at(7 * 60), updated_at: at(7 * 60) });
+  const cancelled = deploy({ run_number: 3, conclusion: "cancelled", created_at: at(70), updated_at: at(60) });
+  const got = await readHistory("o/r", lists([...busy(320), cancelled, red]).get, { now: NOW });
+  assert.deepEqual(got.filter((r) => r.workflow_id === 2).map((r) => mayRerun({}, r)), [true, false]);
+});
+
+test("readHistory: with --cache, a hidden failure's re-run is followed to its pass (#1129)", async () => {
+  const red = deploy({ created_at: at(100), updated_at: at(90) });
+  const cache = {};
+  const read = async (r) => {
+    const got = await readHistory("o/r", lists([...busy(320), r]).get, { cache, now: NOW });
+    got.settle();
+    return verdictOf(got, "deploy");
+  };
+  assert.equal((await read(red)).state, "red");
+  const again = { ...red, run_attempt: 2, status: "in_progress", conclusion: null, updated_at: at(1) };
+  assert.equal((await read(again))?.state, "none", "still listed while it runs again");
+  assert.equal((await read({ ...again, status: "completed", conclusion: "success" }))?.state, "green");
+  assert.equal(await read({ ...again, status: "completed", conclusion: "success" }), undefined, "then it is read no more");
+});
+
 test("readHistory: a tagRuns workflow's main runs are its runs dispatched on a release tag, never a verify branch or a hand-run on a branch", async () => {
   const pages = [];
   const tagged = (tag, extra = {}) => run({ event: "workflow_dispatch", head_branch: tag, ...extra });
   const runs = [tagged("v0.2.40", { run_number: 9 }), tagged("auto-revert/verify-abc"), tagged("main"), tagged("v0.3.0-alpha.1"), tagged("v0.2.39", { conclusion: "success", run_number: 8 })];
-  const got = await readHistory("o/r", async (p) => (pages.push(p), { workflow_runs: p.includes("/mac-guards.yml/") ? runs : [run({ conclusion: "success" })] }), { workflows: ["ci", "mac-guards"], tagRuns: ["mac-guards"] });
+  const got = await readHistory("o/r", async (p) => (p.includes("status=") || pages.push(p), { workflow_runs: p.includes("/mac-guards.yml/") ? runs : [run({ conclusion: "success" })] }), { workflows: ["ci", "mac-guards"], tagRuns: ["mac-guards"] });
   assert.match(pages[0], /\/actions\/workflows\/ci\.yml\/runs\?branch=main&event=push&/, "ci stays push runs on main");
   assert.match(pages[1], /\/actions\/workflows\/mac-guards\.yml\/runs\?event=workflow_dispatch&per_page=50&page=1$/);
   assert.deepEqual(got.filter((r) => r.event === "workflow_dispatch").map((r) => r.head_branch), ["v0.2.40", "v0.2.39"]);
@@ -278,7 +666,7 @@ test("readHistory: each workflow's list ends at its own green, however long anot
   const soak = (over = {}) => run({ workflow_id: 3, name: "soaks", path: ".github/workflows/soaks.yml", ...over });
   const live = ["ci", "mac-guards", "soaks"].map((w) => ({ path: `.github/workflows/${w}.yml`, type: "file" }));
   const get = async (p) => {
-    pages.push(p.split("?")[0]);
+    if (!p.includes("status=")) pages.push(p.split("?")[0]);
     if (p.includes("/contents/")) return live;
     if (p.includes("/mac-guards.yml/")) return { workflow_runs: [guard(), guard()] };
     if (p.includes("/soaks.yml/")) return { workflow_runs: [soak({ conclusion: "success" }), soak()] };
@@ -1609,6 +1997,40 @@ test("check: a confirmed culprit gets one fixes-main issue, assigned to its auth
   assert.deepEqual([made.labels, made.assignees], [["fixes-main", "lane:window"], undefined]);
 });
 
+test("report: bot authors and the installation-token assignment refusal leave the issue unassigned; other 403s throw", async () => {
+  const r = { name: "ci", html_url: "https://x/run/9" };
+  const fail = { failure: { key: "k", test: "t", file: "test/t.test.ts", job: "test" }, first: { id: 1, head_sha: sha("f"), html_url: "https://x/run/1" }, base: { id: 0, head_sha: sha("e"), html_url: "https://x/run/0" }, prs: 1, runs: 2, confirmed: true, blame: { how: "changed test/t.test.ts" } };
+  const refusal = "Assigning agents is not supported with GitHub App installation tokens. Use a user token (personal access token or OAuth token) instead. (HTTP 403)";
+  const runReport = async (type, error) => {
+    const calls = [];
+    const a = {
+      get: async (p) => (/\/pulls\/7$/.test(p) ? { user: { login: "dev1", type }, labels: [{ name: "lane:window" }] } : []),
+      post: async (p, body) => {
+        calls.push([p, body]);
+        if (p === "/repos/o/r/issues" && body.assignees && error) throw new Error(error);
+        return { html_url: "https://x/issues/8" };
+      },
+    };
+    const result = report("o/r", { pr: 7, sha: sha("7"), failures: [fail] }, { run: r, minutes: 30, apply: true, a, log() {} });
+    return { calls, result };
+  };
+  for (const [type, error, attempts] of [["Bot", null, 1], ["User", refusal, 2]]) {
+    const { calls, result } = await runReport(type, error);
+    await result;
+    const issues = calls.filter(([p]) => p === "/repos/o/r/issues");
+    assert.equal(issues.length, attempts);
+    assert.deepEqual(issues.at(-1)[1].labels, ["fixes-main", "lane:window"]);
+    assert.equal(issues.at(-1)[1].assignees, undefined);
+    if (attempts === 2) assert.deepEqual(issues[0][1].assignees, ["dev1"]);
+    assert.equal(calls.at(-1)[0], "/repos/o/r/issues/7/comments");
+  }
+  for (const error of ["API rate limit exceeded (HTTP 403)", "Resource not accessible by integration (HTTP 403)"]) {
+    const { calls, result } = await runReport("User", error);
+    await assert.rejects(result, (e) => e.message === error);
+    assert.deepEqual(calls.map(([p]) => p), ["/repos/o/r/issues"]);
+  }
+});
+
 // A red's failures nearly always share one range: it's said once, the reproduced failures go first, each names its file and
 // job, and a file that failed whole (its own Windows path as its test) reads as that file.
 test("reportLines: one range said once, reproduced first, each with its file and job, at most 20", () => {
@@ -2247,13 +2669,13 @@ test("markPartial: a second attempt still going is judged by the jobs it failed 
   assert.equal(real.partial, false, "after a real first attempt, that attempt's jobs stand");
 });
 
-test("check: a newer completed green run means main is not red, in one call and a read of the open issues", async () => {
+test("check: a newer completed green run means main is not red, after freshness checks and a read of the open issues", async () => {
   const red = run({});
   const gh = fakeGitHub([run({ conclusion: "success" }), red], {});
   const lines = [];
   await check("o/r", { workflows: ["ci"] }, { a: gh, now: NOW, apply: false, log: (l) => lines.push(l), source: async () => src() });
   assert.deepEqual(lines, ["o/r: main is not red"]);
-  assert.equal(gh.calls.length, 2);
+  assert.equal(gh.calls.length, 4, "the list, its newest failed and timed-out runs (#1197) and the open issues");
 });
 
 test("passedIn: a file under Not run is skipped, and where a log says which file a passing case is in, it must be the failure's", async () => {
@@ -2339,7 +2761,7 @@ test("git log parsing: each first-parent commit's files, and its PR when it is a
   assert.deepEqual([moved.files, moved.added, moved.deleted], [["test/b.test.ts", "test/c.test.ts"], ["test/b.test.ts"], ["test/a.test.ts", "test/c.test.ts"]], "a rename adds its new path and removes its old one");
 });
 
-test("main --self checks only that repo; a green ci and green Mac guards are one call each, and the open issues one; --as-of never acts", async () => {
+test("main --self checks only that repo; a green ci and green Mac guards are three calls each (the runs and the newest failed and timed-out ones), and the open issues one; --as-of never acts", async () => {
   const lines = [];
   const orig = console.log;
   console.log = (l) => lines.push(l);
@@ -2348,7 +2770,7 @@ test("main --self checks only that repo; a green ci and green Mac guards are one
   } finally {
     console.log = orig;
   }
-  assert.deepEqual(lines, ["auto-revert: dry run (pass --apply to act)", "teams-microsoft/tandem: main is not red", "auto-revert: 3 API calls (3 read, 0 write); most read: 1 actions/workflows/ci.yml/runs, 1 actions/workflows/mac-guards.yml/runs, 1 issues"]);
+  assert.deepEqual(lines, ["auto-revert: dry run (pass --apply to act)", "teams-microsoft/tandem: main is not red", "auto-revert: 7 API calls (7 read, 0 write); most read: 3 actions/workflows/ci.yml/runs, 3 actions/workflows/mac-guards.yml/runs, 1 issues"]);
   await assert.rejects(main(["--self", "o/r", "--apply", "--as-of", at(5)], NOW, fakeGitHub([], {})), /never acts/);
 });
 
@@ -6280,6 +6702,9 @@ const zSrc = (over = {}) => src({ files: async () => new Set([...FILES, "test/z.
 // Tandem's red main (its row: two workflows, revertOnlyNamed) with two culprits, and the same red in a repository on the
 // default row (every push workflow, re-runs on). Each world is ticked twice, five minutes apart, unchanged.
 const BEFORE = { green: [4, 4], tandem: [21, 7], plain: [21, 7] };
+// The reads a tick adds to check its run lists aren't out of date (#1197): the newest failed and timed-out runs of each list,
+// and the newest pass of one that may read red.
+const CHECKS = { green: 4, tandem: 5, plain: 3 };
 const TICK_WORLDS = {
   green: ["teams-microsoft/tandem", () => ({ ...tandemMain(), ci: tandemMain().ci.slice(3) })],
   tandem: ["teams-microsoft/tandem", twoCulprits],
@@ -6302,7 +6727,8 @@ const ticked = async (name, { between = () => {}, second = {} } = {}) => {
 };
 
 test("tick spend (#583): an unchanged tick and its repeat read each list once, and a green main reads only its runs", async (t) => {
-  const lists = { "GET actions/workflows/ci.yml/runs": 1, "GET actions/workflows/mac-guards.yml/runs": 1 };
+  // Each workflow's list, and its newest failed and timed-out runs, which say whether the list is out of date (#1197).
+  const lists = { "GET actions/workflows/ci.yml/runs": 3, "GET actions/workflows/mac-guards.yml/runs": 3 };
   const logs = { graphql: 2, "GET actions/jobs/N/logs": 8 };
   // Each new report reads its culprit's comments once, for a report closed before (#465).
   const reported = { "GET pulls/N": 2, "GET issues/N/comments": 2, "POST issues": 2, "POST issues/N/comments": 2 };
@@ -6312,13 +6738,13 @@ test("tick spend (#583): an unchanged tick and its repeat read each list once, a
     // Red: each list once, the open pull requests once, and the open fixes-main issues once for both culprits when nothing
     // was opened since (the first tick opens two, so the second report reads it again and finds the first).
     tandem: [
-      { ...lists, ...logs, "GET actions/runs": 1, "GET pulls": 1, "GET issues": 2, ...reported, "GET git/matching-refs/heads/auto-revert/verify-": 1 },
-      { ...lists, "GET actions/runs": 1, "GET pulls": 1, "GET issues": 1, "GET git/matching-refs/heads/auto-revert/verify-": 1 },
+      { ...lists, "GET actions/workflows/ci.yml/runs": 4, ...logs, "GET actions/runs": 1, "GET pulls": 1, "GET issues": 2, ...reported, "GET git/matching-refs/heads/auto-revert/verify-": 1 },
+      { ...lists, "GET actions/workflows/ci.yml/runs": 4, "GET actions/runs": 1, "GET pulls": 1, "GET issues": 1, "GET git/matching-refs/heads/auto-revert/verify-": 1 },
     ],
     // The default row's push runs list also gives earlierReds its workflow's runs: no `created=` list of its own.
     plain: [
-      { "GET actions/runs": 2, ...logs, "GET pulls": 1, "GET issues": 2, ...reported, "GET git/matching-refs/heads/auto-revert/verify-": 1 },
-      { "GET actions/runs": 2, "GET pulls": 1, "GET issues": 1, "GET git/matching-refs/heads/auto-revert/verify-": 1 },
+      { "GET actions/runs": 5, ...logs, "GET pulls": 1, "GET issues": 2, ...reported, "GET git/matching-refs/heads/auto-revert/verify-": 1 },
+      { "GET actions/runs": 5, "GET pulls": 1, "GET issues": 1, "GET git/matching-refs/heads/auto-revert/verify-": 1 },
     ],
   };
   const rows = ["| World | First tick, before | First tick, after | Repeat, before | Repeat, after |", "| --- | --- | --- | --- | --- |"];
@@ -6327,7 +6753,7 @@ test("tick spend (#583): an unchanged tick and its repeat read each list once, a
     assert.deepEqual([one.calls, two.calls], want[name], name);
     assert.equal(one.free + two.free, 0, "a new token each tick: no 304 from an earlier tick's ETag");
     // The first tick may spend one read more per new report than before #583: its culprit's comments (#465).
-    assert.ok(one.rest <= BEFORE[name][0] + (one.calls["GET issues/N/comments"] ?? 0) && two.rest < BEFORE[name][1], `${name}: ${one.rest}, ${two.rest}`);
+    assert.ok(one.rest - CHECKS[name] <= BEFORE[name][0] + (one.calls["GET issues/N/comments"] ?? 0) && two.rest - CHECKS[name] < BEFORE[name][1], `${name}: ${one.rest}, ${two.rest}`);
     const reports = ["POST /issues", "POST /issues/12/comments", "POST /issues", "POST /issues/11/comments"];
     assert.deepEqual(w.writes.map(([m, p]) => `${m} ${p}`), name === "green" ? [] : reports, "each culprit reported once, on the first tick");
     rows.push(`| ${name} | ${BEFORE[name][0]} | ${one.rest} | ${BEFORE[name][1]} | ${two.rest} |`);
@@ -7813,6 +8239,88 @@ test("an issue of unknown cause closes when a newer commit's run ran and passed 
   }
 });
 
+// ouroboros's rust-v2 and rust-v2-sim skip their closing job when everything passed (ourostack/ouroboros#5627).
+const OUROBOROS_GATE = ">-\n      always() && !(needs.changes.result == 'success' && (needs.changes.outputs.engine == 'false' ||\n      (needs.changes.outputs.engine == 'true' && needs.rust.result == 'success' &&\n      needs.install.result == 'success' && needs.audit.result == 'success')))";
+test("a closing job is one its own `if:` skips whenever what it needs passed", () => {
+  const says = (cond) => skipsOncePassed(["jobs:", "  changes:", "    steps:", "      - run: ./changes", "  tests:", "    needs: [changes]", ...(cond ? [`    if: ${cond}`] : []), "    steps:", "      - run: ./verdict"].join("\n"), "tests");
+  for (const cond of [
+    OUROBOROS_GATE,
+    "always() && needs.changes.result != 'success'",
+    "always() &&\n      needs.changes.result != 'success'",
+    "${{ failure() }}",
+    "failure() || cancelled() # tell somebody",
+    "\"always() && contains(join(needs.*.result, ','), 'failure')\"",
+    "always() && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled'))",
+    "failure() && github.event_name == 'push'",
+  ]) assert.equal(says(cond), true, cond);
+  for (const cond of [
+    null,
+    "always()",
+    "false",
+    "needs.changes.outputs.app == 'true'",
+    "needs.changes.outputs.app != 'false'",
+    "needs.changes.outputs.app",
+    "always() && needs.changes.outputs.app == 'true' || needs.changes.result == 'failure'",
+    ">-\n      always() && needs.changes.outputs.app == 'true' &&\n      needs.changes.result != 'failure'",
+    "always() && github.run_attempt > 1",
+    "always() && startsWith(github.ref, 'refs/heads/')",
+    // It runs when what it needs was skipped, which is no failure.
+    "always() && needs.changes.result == 'skipped'",
+    // Without always(), GitHub never starts it after a failure.
+    "needs.changes.result != 'success'",
+    "always() && ((",
+    // Something else can start each of these when all it needs passed.
+    "failure() || inputs.mode == 'force'",
+    "failure() || (inputs.mode || 'auto') == 'force'",
+    "failure() || format('{0}', inputs.m) == 'force'",
+    "failure() || github.run_attempt == 2",
+    "failure() || (inputs.mode != 'true' && inputs.mode != 'false')",
+    "failure() || (needs.changes.outputs.mode != 'a' && needs.changes.outputs.mode != 'b')",
+    "failure() || !needs.changes.outputs.app",
+    "failure() || (needs.changes.outputs.app != 'true' && needs.changes.outputs.app)",
+    // Each of these can be true when all it needs passed.
+    "failure() || join(needs.*.result, ',') == 'success,success'",
+    "failure() || (join(needs.*.result, ',')) == 'success,success'",
+    "failure() || contains(join(needs.*.result, ','), 'success,success')",
+    "failure() || contains(join(needs.*.result, ','), 'succ')",
+    "failure() || contains(toJSON(needs.*.result), '\"success\"')",
+    "failure() || inputs.expect == needs.changes.result",
+    "failure() || (inputs.a == '1' && inputs.b == '2' && inputs.c == '3' && inputs.d == '4' && inputs.e == '5')",
+  ]) assert.equal(says(cond), false, String(cond));
+});
+
+test("a closing job's failure is over once a green run skips it, and an ordinary job's isn't", async () => {
+  const yml = (cond, says) => ["jobs:", "  changes:", "    steps:", "      - run: ./changes", "  tests:", "    needs: [changes]", `    if: ${cond}`, "    steps:", "      - name: npm test", "        env:", `          RESULT: ${says}`, "        run: ./verdict"].join("\n");
+  const judged = async (cond, { says = "${{ needs.changes.result }}", said = "##[error]Process completed with exit code 1.", steps, change = () => {} } = {}) => {
+    const over = { read: async (_, p) => (p === ".github/workflows/ci.yml" ? yml(cond, says) : null) };
+    const world = (how) => {
+      const c = nobodyCase({ tries: ["failure", "failure"], minutes: 90, later: how, ...(steps ? { steps } : {}) });
+      const log = [said];
+      return withLogs(c, { [c.red.id * 100 + 1]: log, [c.red.id * 100 + 2]: log });
+    };
+    const first = world(null);
+    const { opened, lines } = await nobodyTick(first, { over });
+    assert.equal(opened.length, 1, lines);
+    const c = world("skipped");
+    // The same red run in both worlds.
+    const text = JSON.parse(JSON.stringify(opened[0]).replaceAll(String(first.red.id), String(c.red.id)));
+    change(c);
+    return nobodyTick(openNow(c, filedIssue(text)), { over });
+  };
+  const lost = "##[error]connect ECONNRESET 10.0.0.1:443";
+  const setUp = [{ name: "Set up job", conclusion: "failure" }];
+  // Wherever it stopped: in its own step, with its machine lost, while its machine was set up, or before any step.
+  for (const how of [{}, { said: lost }, { steps: setUp }, { steps: setUp, said: lost }, { steps: [], said: lost }]) {
+    const over = await judged(OUROBOROS_GATE, how);
+    assert.equal(over.closed.length, 1, `${JSON.stringify(how)}\n${over.lines}`);
+    // A job a changed path starts proves nothing when it's skipped, though its step reads a result.
+    const ordinary = await judged("needs.changes.outputs.app == 'true'", how);
+    assert.deepEqual(ordinary.closed, [], `${JSON.stringify(how)}\n${ordinary.lines}`);
+    assert.deepEqual((await judged("failure() || github.run_attempt == 2", how)).closed, [], "a second try can start it");
+  }
+  assert.deepEqual((await judged(OUROBOROS_GATE, { change: (c) => { c.later.status = "in_progress"; c.later.conclusion = null; } })).closed, [], "the run that skipped it isn't done");
+});
+
 test("a culprit found later comments on its pull request and uses the issue of unknown cause, not a second one (#1086)", async () => {
   const c = nobodyCase();
   const issue = filedIssue((await nobodyTick(c)).opened[0]);
@@ -8163,6 +8671,154 @@ ${others}`;
     const spared = await otherTestsOnly({ read: async (at) => (at === sha("w") ? after : before) }, f, changedLater, sha("n"));
     assert.equal(Boolean(settledBy(f, { changedLater, spared })), settles, what);
   }
+});
+
+test("a later commit that added tests in a new group or a table settles nothing (#1119)", async () => {
+  const js = (own, rest = "", before = "") => `import { describe, test } from "node:test";
+describe("shared", () => {
+  beforeEach(() => {
+    ${before}
+  });
+  test("x works", () => {
+    ${own}
+  });
+});
+${rest}`;
+  const group = 'describe("offline", () => {\n  beforeEach(() => {\n    cut();\n  });\n  test("y works", () => {\n    ok();\n  });\n});\n';
+  const table = (row = "[1, 2]") => `test.each([\n  ${row},\n  [3, 4],\n])("adds %i to %i", (a, b) => {\n  ok();\n});\n`;
+  const tagged = 'test.each`\n  a | b\n  ${1} | ${2}\n`("adds $a to $b", ({ a, b }) => {\n  ok();\n});\n';
+  const py = (own, rest = "", setup = "pass") => `class Base(TestCase):
+    def setUp(self):
+        ${setup}
+
+class T(Base):
+    def test_x(self):
+        ${own}
+${rest}`;
+  const pyGroup = () => `
+@skipIf(windows, "no")
+class Others(TestCase):
+    def setUp(self):
+        self.a = 1
+
+    def test_y(self):
+        one()
+`;
+  const swift = (own, rest = "") => `struct Shared {
+    @Test func x() {
+        ${own}
+    }
+}
+${rest}`;
+  const suite = "\n@Suite(\"Others\")\nstruct Others {\n    let a = 1\n\n    @Test(arguments: [\n        1,\n        2,\n    ])\n    func y(n: Int) {\n        look()\n    }\n}\n";
+  const inherits = (n) => `\nclass Disk(T):\n    def setUp(self):\n        self.v = ${n}\n\n    def test_y(self):\n        ok()\n`;
+  const named = (own, rest) => swift(own, rest).replace("@Test func x", '@Test("Looks right")\n    func x');
+  const oneLine = (n) => `struct Feel {\n    @Test func x() { check(size()) }\n    func size() -> Int {\n        ${n}\n    }\n}\n`;
+  const actor = (n) => `@MainActor func size() -> Int {\n    ${n}\n}\n@Test func y() {\n    ok()\n}\n`;
+  const x = { file: "t", roots: ["t"], test: "x works" };
+  const px = { ...x, test: "test_x" };
+  const sx = { file: null, test: null, roots: ["t"], spots: ["t:3"] };
+  for (const [what, f, before, after, settles] of [
+    ["a new describe block", x, js("ok()"), js("ok()", group), false],
+    ["a describe block gone, whose setup may have broken the failing test", x, js("ok()", group), js("ok()"), true],
+    ["the setup of a describe block that was there", x, js("ok()", group), js("ok()", group.replace("cut()", "mend()")), true],
+    ["only a test in a describe block that was there", x, js("ok()", group), js("ok()", group.replace("ok()", "fine()")), false],
+    ["the failing test, beside a new describe block", x, js("ok()"), js("fixed()", group), true],
+    ["the failing test's own group's setup", x, js("ok()"), js("ok()", group, "wait()"), true],
+    ["a new table", x, js("ok()"), js("ok()", table()), false],
+    ["a new tagged table", x, js("ok()"), js("ok()", tagged), false],
+    ["the failing test, beside a new table", x, js("ok()"), js("fixed()", table()), true],
+    ["the table the failing test is a row of", { ...x, test: "adds 1 to 2" }, js("ok()", table()), js("ok()", table("[1, 3]")), true],
+    ["a test beside the table the failing test is a row of", { ...x, test: "adds 1 to 2" }, js("ok()", table()), js("ok()", table() + group), false],
+    ["a table whose title could be the failing test's", x, js("ok()", table().replace("adds %i to %i", "%s works")), js("ok()", table("[5, 6]").replace("adds %i to %i", "%s works")), true],
+    ["a table whose title numbers its rows, beside another that fits the name", { ...x, test: "case 0 works" }, js("ok()", table().replace("adds %i to %i", "case %# works") + table().replace("adds %i to %i", "%s works")), js("ok()", table("[1, 3]").replace("adds %i to %i", "case %# works") + table().replace("adds %i to %i", "%s works")), true],
+    ["a table whose title has a percent sign, beside another that fits the name", { ...x, test: "50% full" }, js("ok()", table().replace("adds %i to %i", "%i%% full") + table().replace("adds %i to %i", "%s full")), js("ok()", table("[1, 3]").replace("adds %i to %i", "%i%% full") + table().replace("adds %i to %i", "%s full")), true],
+    ["a table of nothing but placeholders, when a test elsewhere has the failing name too", x, js("ok()", table().replace("adds %i to %i", "%s") + group), js("ok()", table("[5, 6]").replace("adds %i to %i", "%s") + group), true],
+    ["the failing test, when its name comes with its group's and a table's title fits that", { ...x, test: "disk > y works" }, js("ok()", table().replace("adds %i to %i", "%s works") + group), js("ok()", table().replace("adds %i to %i", "%s works") + group.replace("ok()", "fine()")), true],
+    ["a new table of nothing but placeholders", x, js("ok()"), js("ok()", table().replace("adds %i to %i", "%s")), false],
+    ["the failing table, when its name comes with its group's and a looser title fits that", { ...x, test: "math > adds 1 to 2" }, js("ok()", table() + table().replace("adds %i to %i", "%s to %s")), js("ok()", table("[1, 3]") + table().replace("adds %i to %i", "%s to %s")), true],
+    ["another test, when only a table of nothing but placeholders fits the name", { ...x, test: "disk > y works" }, js("ok()", table().replace("adds %i to %i", "%s") + group), js("ok()", table().replace("adds %i to %i", "%s") + group.replace("ok()", "fine()")), true],
+    ["any test, when the whole file failed", { ...x, test: "t" }, js("ok()"), js("ok()", group), true],
+    ["a new Python class", px, py("ok()"), py("ok()", pyGroup()), false],
+    ["the failing Python test, beside a new class", px, py("ok()"), py("fixed()", pyGroup()), true],
+    ["the class the failing one extends", px, py("ok()"), py("ok()", pyGroup(), "wait()"), true],
+    ["a class with tests that the file uses elsewhere", px, py("ok()", `${pyGroup()}\nHELP = Others\n`), py("ok()", `${pyGroup().replace("self.a = 1", "self.a = 2")}\nHELP = Others\n`), true],
+    ["the setup of a class that inherits the failing test", px, py("ok()", inherits(2)), py("ok()", inherits(1)), true],
+    ["a new class with a test named as one that was there", px, py("ok()", "\n    def test_y(self):\n        ok()\n"), py("ok()", `\n    def test_y(self):\n        ok()\n${pyGroup()}`), false],
+    ["a class with no tests", px, py("ok()"), py("ok()", "\nclass Fake:\n    def get(self):\n        return 1\n"), true],
+    ["a new Swift suite with a table", sx, swift("ok()"), swift("ok()", suite), false],
+    ["a new Swift suite on one line with its attribute", sx, swift("ok()"), swift("ok()", suite.replace('("Others")\nstruct', "(.serialized, .tags(.a)) enum")), false],
+    ["a new Swift suite, when the failure is at the failing test's attribute", { ...sx, spots: ["t:2"] }, named("ok()"), named("ok()", suite), false],
+    ["the helper below the failing Swift test", sx, swift("ok()\n    }\n    func size() -> Int {\n        2"), swift("ok()\n    }\n    func size() -> Int {\n        1"), true],
+    ["the helper below a failing Swift test on one line", { ...sx, spots: ["t:2"] }, oneLine(2), oneLine(1), true],
+    ["a helper with an attribute above another Swift test", sx, swift("size()", actor(2)), swift("size()", actor(1)), true],
+    ["the failing Swift test, beside a new suite", sx, swift("ok()"), swift("fixed()", suite), true],
+  ]) {
+    const changedLater = [{ sha: sha("w"), parent: sha("n"), pr: 14, files: ["t"] }];
+    const spared = await otherTestsOnly({ read: async (at) => (at === sha("w") ? after : before) }, f, changedLater, sha("n"));
+    assert.equal(Boolean(settledBy(f, { changedLater, spared })), settles, what);
+  }
+});
+
+test("a Python traceback and Swift Testing's bare file name say where a test failed (#1119)", async () => {
+  const PY = "tests/test_a.py", SW = "app/Tests/FeelTests.swift";
+  const files = new Set([PY, SW, "tests/help.py", ".github/workflows/app.yml"]);
+  const YML = "name: App\non: [push]\njobs:\n  app:\n    runs-on: macos-latest\n    steps:\n      - name: Test\n        run: python3 tests/test_a.py\n";
+  const failed = async (log, path = null) => {
+    const r = run({ path: ".github/workflows/app.yml" });
+    const j = { id: 9, name: "app", status: "completed", conclusion: "failure", runner_id: 1, steps: [{ name: "Test", conclusion: "failure" }] };
+    const lines = [...log, "##[error]Process completed with exit code 1."].map((l) => `2026-12-30T01:00:00.0000000Z ${l}`);
+    const gh = fakeGitHub([r], { [r.id]: lines, "job:9": lines });
+    const get = gh.get;
+    if (path) gh.get = async (p) => (/\/annotations/.test(p) ? [{ annotation_level: "failure", path, message: "Expectation failed" }] : get(p));
+    return (await runFailures("o/r", { ...r, jobs: [j] }, { a: gh, files, read: async (p) => (p === ".github/workflows/app.yml" ? YML : null) })).failures[0];
+  };
+  const frame = (file, line, fn) => `  File "/home/runner/work/r/r/${file}", line ${line}, in ${fn}`;
+  const block = (test, frames, head = "FAIL") => ["=".repeat(70), `${head}: ${test} (tests.test_a.T.${test})`, "-".repeat(70), ...(frames.length ? ["Traceback (most recent call last):", ...frames, "    ok()", "ValueError: no", ""] : [])];
+  const end = ["-".repeat(70), "Ran 3 tests in 0.1s", "", "FAILED (failures=1)"];
+  const text = `import unittest
+
+class T(unittest.TestCase):
+    def check(self):
+        ok()
+
+    def test_x(self):
+        self.check()
+
+    def test_y(self):
+        ok()
+`;
+  const settles = async (f, file, before, after) => {
+    const changedLater = [{ sha: sha("w"), parent: sha("n"), pr: 14, files: [file] }];
+    return Boolean(settledBy(f, { changedLater, spared: await otherTestsOnly({ read: async (at, p) => (p !== file ? null : at === sha("w") ? after : before) }, f, changedLater, sha("n")) }));
+  };
+  const later = `${text}\n    def test_z(self):\n        ok()\n`;
+  const x = await failed([...block("test_x", [frame(PY, 8, "test_x"), frame(PY, 5, "check")]), ...end]);
+  assert.deepEqual(x.spots, [`${PY}:8`], JSON.stringify(x));
+  assert.equal(await settles(x, PY, text, later), false, "only another test");
+  assert.equal(await settles(x, PY, text, text.replace("self.check()", "fixed()")), true, "the failing test");
+  assert.equal(await settles(x, PY, text, text.replace("ok()", "wait()")), true, "the helper it calls");
+  const handled = await failed(["Traceback (most recent call last):", frame(PY, 11, "test_y"), "ValueError: handled", "Something else failed"]);
+  assert.equal(await settles(handled, PY, text, later), true, "a traceback under no failed test may be one the code handled");
+  const setUp = await failed([...block("test_x", [frame(PY, 5, "setUp")], "ERROR"), ...end]);
+  assert.equal(await settles(setUp, PY, text, later), true, "a failure outside its test");
+  const unplaced = await failed([...block("test_x", [frame(PY, 8, "test_x")]), ...block("test_y", [], "UNEXPECTED SUCCESS"), ...end]);
+  assert.equal(await settles(unplaced, PY, text, text.replace(/ok\(\)\n$/, "fixed()\n")), true, "a listed test with no line of its own");
+
+  const inherited = await failed([...block("test_x", [frame("tests/help.py", 3, "test_x")]), ...end]);
+  assert.equal(await settles(inherited, PY, text, text.replace("self.check()", "fixed()")), true, "the file the step runs, when the test it inherits is in another");
+  const allowed = await failed(["##[group]Run python3 tests/test_a.py", ...block("test_x", [frame(PY, 8, "test_x")]), ...end, "##[error]Process completed with exit code 1.", "##[group]Run python3 tests/test_a.py --all", "Budget exceeded: failed"]);
+  assert.equal(await settles(allowed, PY, text, later), true, "a failed test in a step before the one that failed");
+
+  const swift = "struct Feel {\n    @Test func looks() {\n        ok()\n    }\n}\n";
+  const s = await failed(["✘ Test looks() recorded an issue at FeelTests.swift:3:9: Expectation failed: (text withheld)"], SW);
+  assert.deepEqual(s.spots, [`${SW}:3`], JSON.stringify(s));
+  assert.ok(s.roots.includes(SW), JSON.stringify(s));
+  assert.equal(await settles(s, SW, swift, swift.replace(/}\n$/, "\n    @Test func moves() {\n        ok()\n    }\n}\n")), false, "only another Swift test");
+  assert.equal(await settles(s, SW, swift, swift.replace("ok()", "fixed()")), true, "the failing Swift test");
+  const known = "✘ Test looks() recorded a known issue at FeelTests.swift:3:9: Expectation failed: 1 == 2";
+  assert.equal((await failed([known, "error: Exited with unexpected signal code 5"], SW)).spots, undefined, "a known issue isn't the failure");
+  assert.equal((await failed([known.replace("a known", "an"), "FeelTests/FeelTests.swift:9: Fatal error: Unexpectedly found nil"], SW)).spots, undefined, "a crash whose file isn't found may be the failure");
 });
 
 test("a red is reported when a later commit only added tests beside the one that failed (#1086)", async () => {

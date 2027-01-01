@@ -1,7 +1,8 @@
 #!/bin/bash
 # Installed ahead of the real gh, in ~/.local/share/gh-cache/bin. Reads that GitHub answers "unchanged" for free go through gh_cache.py,
 # filing an issue shows the closest open ones first (closest.py), and a refused sign-in says what's safe to know about it (signin.py).
-# Everything else, and anything that goes wrong here, is the real gh untouched. README.md says why, and how to turn it off.
+# Everything else, and anything that goes wrong here, is the real gh untouched, except that on a Mac it may be told where to find
+# certificates (certificates.py). README.md says why, and how to turn it off.
 # One line for a command that doesn't go through the cache: when, its first two words, a GraphQL query's name and the folder. Words it
 # doesn't know are written as "other", so nothing anyone typed as a value can end up there. Never call it from another function: with
 # FUNCNEST=1 in the environment, Bash would drop the whole command, the call to gh included.
@@ -89,8 +90,70 @@ unset GH_CACHE_PASSED
 case $kind in "#!"*) export GH_CACHE_PASSED="$((turns + 1)):$$:$real$passed" ;; esac
 [ -n "$real" ] || { echo "gh: only the cache in front of it is installed ($0), not gh itself" >&2; exit 127; }
 case $0 in */*) helper=${0%/*} ;; *) helper=. ;; esac # without dirname, so that note_command's date is no extra process
+# macOS can take longer to check GitHub's certificate than gh waits, so gh checks it itself where the updater found that it can.
+# What gh starts gets the setting too. A setting the caller made stays, and an empty one leaves the check to macOS. After two hours
+# without the updater nobody knows whether gh still can, so then macOS does it.
+if [ -z "${GH_CACHE_OFF:-}${SSL_CERT_FILE+x}${SSL_CERT_DIR+x}" ] && { read -r _certificates; } 2>/dev/null <"$helper/../state/certificates" && [ -f "$_certificates" ] &&
+  [ -n "$(/usr/bin/find "$helper/../state/certificates" -mmin -120 2>/dev/null)" ]; then
+  export SSL_CERT_FILE=$_certificates
+fi
 helper=$helper/../current/gh_cache.py
+filtered=${GH_CACHE_FILTERING:-}; unset GH_CACHE_FILTERING
+if [ "${1:-}" = api ] && [ -z "$filtered" ]; then
+  filter="" include="" verbose="" value=""
+  for arg in "${@:2}"; do
+    if [ -n "$value" ]; then value=""; continue; fi
+    case $arg in
+      --) break ;;
+      --jq|--template) filter=1; value=1 ;;
+      --jq=*|--template=*) filter=1 ;;
+      --include=false|--include=FALSE|--include=False|--include=f|--include=F|--include=0|-i=false|-i=FALSE|-i=False|-i=f|-i=F|-i=0) include="" ;;
+      --include|--include=*|-i|-i=*) include=1 ;;
+      --verbose=false|--verbose=FALSE|--verbose=False|--verbose=f|--verbose=F|--verbose=0) verbose="" ;;
+      --verbose|--verbose=*) verbose=1 ;;
+      --header|--method|--field|--raw-field|--hostname|--cache|--input|--preview|--repo) value=1 ;;
+      --*) ;;
+      -?*)
+        short=${arg#-}
+        while [ -n "$short" ]; do
+          flag=${short:0:1}; short=${short:1}
+          case $flag in
+            i) include=1 ;;
+            q|t) filter=1; [ -n "$short" ] || value=1; break ;;
+            H|X|F|f|p|R) [ -n "$short" ] || value=1; break ;;
+          esac
+        done ;;
+    esac
+  done
+  if [ -n "$filter" ] && [ -z "$include$verbose" ] && [ -f "${helper%/*}/api_filter.py" ]; then
+    # shellcheck disable=SC2093 # the first one found takes over
+    for python in /Library/Developer/CommandLineTools/usr/bin/python3 /Applications/Xcode.app/Contents/Developer/usr/bin/python3 /usr/bin/python3; do
+      [ -x "$python" ] || continue
+      [ "$python" != /usr/bin/python3 ] || [ ! -d /System/Library ] || break
+      export GH_CACHE_FILTERING=1
+      exec "$python" -I -S "${helper%/*}/api_filter.py" "$0" "$@"
+    done
+  fi
+fi
 proxy=${HTTPS_PROXY:-}${https_proxy:-}${ALL_PROXY:-}${all_proxy:-}
+# On a Mac a LaunchAgent brings new versions, and if it stops being loaded nothing of its own can say so. So when its last attempt
+# is over two hours old, reload.sh loads it again in the background. If that fails, only a terminal is told, so that nothing a script
+# reads changes.
+plist=${HOME:-}/Library/LaunchAgents/bot.ouro.gh-cache.update.plist
+if [ "$passed" = : ] && [ -z "${GH_CACHE_OFF:-}" ] && [ -O "$plist" ] && [ -f "${helper%/*}/reload.sh" ] && command -v launchctl >/dev/null 2>&1; then
+  state=$HOME/.local/share/gh-cache/state
+  if [ -t 2 ] && [ -s "$state/stopped" ] && [ "$state/stopped" -nt "$state/attempt" ]; then /bin/cat "$state/stopped" >&2; fi
+  trap '' HUP # a terminal opened for this one command closes when gh ends, and would end what this starts
+  (
+    [ -z "$(/usr/bin/find "$state/attempt" -mmin -120)" ] || exit 0
+    [ -z "$(/usr/bin/find "$state/checked" -mmin -10)" ] || exit 0 # looked just now, so not every command does
+    # In a session of its own, since some callers end whatever a command leaves behind, and holding none of the caller's open files,
+    # since a caller may wait for one to close.
+    [ ! -x /usr/bin/perl ] || exec /usr/bin/perl -MPOSIX -e 'POSIX::setsid(); POSIX::close($_) for 3..1023; exec @ARGV' /bin/bash "${helper%/*}/reload.sh" "$state" "$plist"
+    exec /bin/bash "${helper%/*}/reload.sh" "$state" "$plist"
+  ) </dev/null >/dev/null 2>&1 &
+  trap - HUP
+fi
 after="" # what says something once gh has ended
 case "${1:-} ${2:-}" in
   "run rerun") after=rerun.py ;;

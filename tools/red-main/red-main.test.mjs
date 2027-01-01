@@ -528,3 +528,52 @@ test("main is red now for each workflow that failed on a push and hasn't passed 
   assert.ok(!asked.some((p) => p.includes("workflows/2/runs")), "a pass among main's newest runs isn't asked for again");
   assert.ok(asked.filter((p) => p.includes("/runs?")).every((p) => p.includes("branch=main&event=push")));
 });
+
+test("an old run list cannot restore a failure when the workflow's newest pass is missing (#1193)", async () => {
+  const push = (id, conclusion, min, over = {}) => run(String(id), "ci", conclusion, min, min + 5, {
+    id, workflow_id: 1, path: ".github/workflows/ci.yml", run_attempt: 1, ...over,
+  });
+  const oldPass = push(1, "success", 0);
+  const failed = push(2, "failure", 10);
+  for (const pass of [
+    push(3, "success", 20),
+    { ...failed, conclusion: "success", run_attempt: 2 },
+  ]) {
+    const asked = [];
+    const get = async (path) => {
+      asked.push(path);
+      if (path.includes("/workflows/1/runs?")) return { workflow_runs: [pass] };
+      if (path.includes("status=failure")) return { workflow_runs: [failed] };
+      if (path.includes("/actions/runs?")) return { workflow_runs: [failed, oldPass] };
+      if (path.includes("/jobs?")) return failedJob();
+      if (path.includes("/annotations")) return [];
+      if (path.endsWith("/logs")) return "1 test failed";
+      if (path.includes("/contents/")) return [{ path: failed.path }];
+      if (path.includes("/actions/workflows/")) return { state: "active" };
+      throw new Error(path);
+    };
+    assert.deepEqual(await redNow("o/r", "main", get), [], `pass ${pass.id}, attempt ${pass.run_attempt}`);
+    assert.ok(asked.includes("/repos/o/r/actions/workflows/1/runs?branch=main&event=push&status=success&per_page=1"));
+    assert.ok(!asked.some((path) => path.includes("/jobs?")), "a passed failure needs no infra reads");
+  }
+});
+
+test("a new failure is red on the first update, even after checking its latest pass (#1193)", async () => {
+  const push = (id, conclusion, min) => run(String(id), "ci", conclusion, min, min + 5, {
+    id, workflow_id: 1, path: ".github/workflows/ci.yml",
+  });
+  const pass = push(1, "success", 0);
+  const failed = push(2, "failure", 10);
+  const get = async (path) => {
+    if (path.includes("/workflows/1/runs?")) return { workflow_runs: [pass] };
+    if (path.includes("status=failure")) return { workflow_runs: [failed] };
+    if (path.includes("/actions/runs?")) return { workflow_runs: [failed, pass] };
+    if (path.includes("/jobs?")) return failedJob();
+    if (path.includes("/annotations")) return [];
+    if (path.endsWith("/logs")) return "1 test failed";
+    if (path.includes("/contents/")) return [{ path: failed.path }];
+    if (path.includes("/actions/workflows/")) return { state: "active" };
+    throw new Error(path);
+  };
+  assert.deepEqual((await redNow("o/r", "main", get)).map((f) => [f.runId, f.sha, f.at]), [[2, "2", at(15)]]);
+});

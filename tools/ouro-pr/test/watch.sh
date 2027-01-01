@@ -16,6 +16,10 @@ if [ "$1" = event ]; then echo "$*" >>"$STUB_DIR/subscribed"; exit 1; fi
 if [ "$1 $2" = "auth token" ]; then echo read >>"$STUB_DIR/asked"; cat "$STUB_DIR/sign-in" 2>/dev/null || echo secret-1
   [ ! -f "$STUB_DIR/after-read" ] || { mv "$STUB_DIR/after-read" "$STUB_DIR/after-read.run"; bash "$STUB_DIR/after-read.run"; }; exit; fi
 if [ "$2" = graphql ]; then
+  if [[ "$*" == *'object(oid:'* ]]; then
+    echo "$*" >>"$STUB_DIR/queue-queries"
+    jq -r "${!#}" "$STUB_DIR/graphql.queue"; exit
+  fi
   echo "${GH_TOKEN:-none}" >>"$STUB_DIR/graphql.with"
   if [ "${GH_TOKEN:-}" = "$(cat "$STUB_DIR/graphql.revoked" 2>/dev/null)" ] && [ -n "${GH_TOKEN:-}" ]; then echo "gh: Bad credentials (HTTP 401)" >&2; exit 1; fi
   n=$(($(cat "$STUB_DIR/graphql.looks" 2>/dev/null || echo 0) + 1)); echo "$n" >"$STUB_DIR/graphql.looks"
@@ -102,7 +106,7 @@ checks() { local at=$1 n=$2; shift 2; local IFS=,; answer "commits/$at/check-run
 # judged <n> <merge state> <"" or auto or queue> <draft> <contexts>...: GitHub's own word, from the nth time it's asked.
 judged() {
   local n=$1 merge=$2 auto=null queue=null draft=$4 out=${OUT:-}
-  case $3 in auto) auto='{"enabledAt":"2026-01-01T00:00:00Z"}' ;; queue) queue='{"state":"QUEUED"}' ;; esac
+  case $3 in auto) auto='{"enabledAt":"2026-01-01T00:00:00Z"}' ;; queue) queue='{"state":"QUEUED"}' ;; stuck) queue='{"state":"UNMERGEABLE","headCommit":null}' ;; esac
   shift 4; local IFS=,
   echo "{\"data\":{\"repository\":{\"pullRequest\":{\"state\":\"${STATE:-OPEN}\",\"isDraft\":$draft,\"baseRef\":{\"rules\":{\"nodes\":[{\"parameters\":{}},{\"parameters\":{\"requiredStatusChecks\":[${MUST:-}]}}]},\"refUpdateRule\":${OLD_MUST:-null}},\"mergeStateStatus\":\"$merge\",\"autoMergeRequest\":$auto,\"mergeQueueEntry\":$queue,\"timelineItems\":{\"nodes\":[$out]},\"commits\":{\"nodes\":[{\"commit\":{\"committedDate\":\"2026-01-01T01:00:00Z\",\"statusCheckRollup\":{\"contexts\":{\"nodes\":[$*]}}}}]}}}}}" >"$STUB_DIR/graphql.$n"
 }
@@ -266,6 +270,67 @@ is "so does one whose deployment waits for approval" 1 "until somebody approves 
 fresh; pull 1 1 open false blocked; pull 1 50 closed true unknown; checks aaa 1 "$passing"; judged 1 BLOCKED queue false "$good"
 run o/r#1
 is "one in the merge queue is waited for" 0 "merged"
+
+# GitHub can leave one it can't merge in the queue for hours (#1115).
+fresh; pull 1 1 open false clean; checks aaa 1 "$passing"; judged 1 CLEAN stuck false "$good"
+run o/r#1
+is "one the queue calls UNMERGEABLE needs you" 1 "in the merge queue, where GitHub calls it UNMERGEABLE"
+
+fresh; pull 1 1 open false clean; checks aaa 1 "$passing"; judged 1 CLEAN stuck false "$good"
+jq '.data.repository.pullRequest.mergeQueueEntry |= (.headCommit = {oid:"abc",statusCheckRollup:{state:"FAILURE",contexts:{nodes:[{name:"build",conclusion:"FAILURE",detailsUrl:"https://github.com/o/r/actions/runs/42"}]}}} | .mergeQueue.configuration.mergingStrategy = "HEADGREEN")' "$STUB_DIR/graphql.1" >"$STUB_DIR/new"; mv "$STUB_DIR/new" "$STUB_DIR/graphql.1"
+run o/r#1
+is "a failed queue build names its check and run" 1 "build (https://github.com/o/r/actions/runs/42)"
+is "a failed HEADGREEN build can stay queued" 1 "a build behind it passes"
+is "a failed HEADGREEN build must not stay for its own failure" 1 "unless the failure is its own"
+not "a failed queue build is not called a conflict" "conflicts"
+
+fresh; pull 1 1 open false clean; checks aaa 1 "$passing"; judged 1 CLEAN stuck false "$good"
+jq '.data.repository.pullRequest.mergeQueueEntry.headCommit = {oid:"abc",statusCheckRollup:{state:"FAILURE",contexts:{nodes:[{name:"startup",conclusion:"STARTUP_FAILURE",detailsUrl:"https://github.com/o/r/actions/runs/43/job/7",checkSuite:{workflowRun:{url:"https://github.com/o/r/actions/runs/43"}}}]}}}' "$STUB_DIR/graphql.1" >"$STUB_DIR/new"; mv "$STUB_DIR/new" "$STUB_DIR/graphql.1"
+run o/r#1
+is "a queue startup failure names its check and workflow run" 1 "startup (https://github.com/o/r/actions/runs/43)"
+
+fresh; pull 1 1 open false clean; checks aaa 1 "$passing"; judged 1 CLEAN stuck false "$good"
+jq '.data.repository.pullRequest.mergeQueueEntry.headCommit = {oid:"abc",statusCheckRollup:{state:"FAILURE",contexts:{nodes:[{context:"legacy",state:"ERROR",targetUrl:"https://example.test/check/42"}]}}}' "$STUB_DIR/graphql.1" >"$STUB_DIR/new"; mv "$STUB_DIR/new" "$STUB_DIR/graphql.1"
+run o/r#1
+is "a failed legacy queue check names its context and target" 1 "legacy (https://example.test/check/42)"
+
+fresh; pull 1 1 open false clean; checks aaa 1 "$passing"; judged 1 CLEAN stuck false "$good"
+jq '.data.repository.pullRequest.mergeQueueEntry.headCommit = {oid:"abc",statusCheckRollup:{state:"FAILURE",contexts:{queuePage:{more:true,cursor:"queue-page-1"},nodes:[range(100) | {name:"passed",conclusion:"SUCCESS"}]}}}' "$STUB_DIR/graphql.1" >"$STUB_DIR/new"; mv "$STUB_DIR/new" "$STUB_DIR/graphql.1"
+echo '{"data":{"repository":{"object":{"statusCheckRollup":{"contexts":{"nodes":[{"name":"later","conclusion":"FAILURE","detailsUrl":"https://github.com/o/r/actions/runs/44"}]}}}}}}' >"$STUB_DIR/graphql.queue"
+run o/r#1
+is "a queue failure beyond the first page names its check and run" 1 "later (https://github.com/o/r/actions/runs/44)"
+if grep -qF -- '-f oid=abc -f endCursor=queue-page-1' "$STUB_DIR/queue-queries"; then echo "ok   queue pagination uses its own cursor"; else echo "FAIL queue pagination lost its cursor"; fails=1; fi
+
+for queue_state in FAILURE PENDING; do
+  fresh; pull 1 1 open false clean; checks aaa 1 "$red" "$running"
+  judged 1 CLEAN stuck false "$(job shard '"FAILURE"' false 5)" "$(job gate null true 5)"
+  jq --arg state "$queue_state" '.data.repository.pullRequest.mergeQueueEntry |= (.headCommit = {oid:"abc",statusCheckRollup:{state:$state,contexts:{nodes:[{name:"build",conclusion:"FAILURE",detailsUrl:"https://github.com/o/r/actions/runs/42"}]}}} | .mergeQueue.configuration.mergingStrategy = "HEADGREEN")' "$STUB_DIR/graphql.1" >"$STUB_DIR/new"; mv "$STUB_DIR/new" "$STUB_DIR/graphql.1"
+  run o/r#1
+  is "a $queue_state queue problem does not hide a failed shard before its gate reports" 1 "Its own check failed: shard. Required, in the same run and not reported yet: gate"
+  if [ "$(cat "$STUB_DIR/graphql.looks")" = 1 ]; then echo "ok   its failed shard is reported at once"; else echo "FAIL its failed shard was delayed"; fails=1; fi
+done
+
+fresh; pull 1 1 open false clean; checks aaa 1 "$red"; judged 1 CLEAN stuck false "$bad"
+jq '.data.repository.pullRequest.mergeQueueEntry |= (.headCommit = {oid:"abc",statusCheckRollup:{state:"FAILURE",contexts:{nodes:[{name:"build",conclusion:"FAILURE",detailsUrl:"https://github.com/o/r/actions/runs/42"}]}}} | .mergeQueue.configuration.mergingStrategy = "HEADGREEN")' "$STUB_DIR/graphql.1" >"$STUB_DIR/new"; mv "$STUB_DIR/new" "$STUB_DIR/graphql.1"
+run o/r#1
+is "a failed queue build does not hide its own required failure" 1 "Its own required checks failed: lint. Fix those rather than leaving it queued."
+if [ "$(cat "$STUB_DIR/graphql.looks")" = 1 ]; then echo "ok   its own failure is reported at once"; else echo "FAIL its own failure was delayed"; fails=1; fi
+
+fresh; pull 1 1 open false clean; checks aaa 1 "$passing"; judged 1 CLEAN stuck false "$good"
+jq '.data.repository.pullRequest.mergeQueueEntry.headCommit = {oid:"abc",statusCheckRollup:null}' "$STUB_DIR/graphql.1" >"$STUB_DIR/new"; mv "$STUB_DIR/new" "$STUB_DIR/graphql.1"
+run o/r#1
+is "an unreadable queue build is unknown" 1 "reason is not known"
+not "an unreadable queue build is not called a conflict" "conflicts"
+
+fresh; pull 1 1 open false clean; checks aaa 1 "$red"; judged 1 CLEAN stuck false "$bad"
+jq '.data.repository.pullRequest.mergeQueueEntry.headCommit = {oid:"abc",statusCheckRollup:null}' "$STUB_DIR/graphql.1" >"$STUB_DIR/new"; mv "$STUB_DIR/new" "$STUB_DIR/graphql.1"
+run o/r#1
+is "an unknown queue problem does not hide its own required failure" 1 "Its own required checks failed: lint."
+if [ "$(cat "$STUB_DIR/graphql.looks")" = 1 ]; then echo "ok   its own failure is reported at once even when the queue is unknown"; else echo "FAIL its own failure was delayed"; fails=1; fi
+
+fresh; pull 1 1 open false clean; pull 1 50 closed true unknown; checks aaa 1 "$passing"; judged 1 CLEAN stuck false "$good"; judged 2 CLEAN queue false "$good"
+run o/r#1
+is "one that's UNMERGEABLE only until the one ahead leaves is waited for" 0 "merged"
 
 fresh; pull 1 1 open false clean; checks aaa 1 "$passing"; OUT='{"createdAt":"2026-01-01T05:00:00Z","reason":"failed_checks"}' judged 1 CLEAN auto false "$good"
 run o/r#1
@@ -456,29 +521,33 @@ is "it says what it can't watch" 2 "isn't a pull request or a run"
 run
 is "it needs something to watch" 2 "name a pull request or a run"
 run --help
-is "--help says what it's for" 0 "until each has merged or passed"
-is "--help explains --any" 0 "exits 0 when one has merged or passed"
+is "--help says what it's for" 0 "until the first has merged or passed"
+is "--help explains --all" 0 "--all waits until every one has merged or passed"
 
 fresh; pull 1 1 closed true unknown; pull 2 1 open false blocked bbb; checks bbb 1 "$running"
+run o/r#1 o/r#2
+is "with several, the first to merge ends it" 0 "https://github.com/o/r/pull/1 merged"
+is "with the command to watch the rest" 0 "to watch the rest: gh ouro-pr watch https://github.com/o/r/pull/2"
 run --any o/r#1 o/r#2
-is "--any ends when the first PR merges" 0 "https://github.com/o/r/pull/1 merged"
-is "--any prints the command to watch the rest" 0 "gh ouro-pr watch https://github.com/o/r/pull/2"
+is "--any, from when that had to be asked for, still works" 0 "to watch the rest: gh ouro-pr watch https://github.com/o/r/pull/2"
+run o/r#1 o/r#2 --checks --for 9
+is "the command for the rest keeps --checks and --for" 0 "to watch the rest: gh ouro-pr watch https://github.com/o/r/pull/2 --checks --for 9"
 
 fresh; pull 1 1 closed true unknown; pull 2 1 open false blocked bbb; checks bbb 1 "$running"
-run o/r#1 o/r#2 --for 0
-is "without --any it keeps waiting for the other PR" 4 "https://github.com/o/r/pull/2 still going after 0 minutes"
-is "the default still reports the merged PR" 4 "https://github.com/o/r/pull/1 merged"
+run o/r#1 o/r#2 --all --for 0
+is "with --all it keeps waiting for the other PR" 4 "https://github.com/o/r/pull/2 still going after 0 minutes"
+is "and still reports the merged PR" 4 "https://github.com/o/r/pull/1 merged"
 
 fresh; pull 1 1 closed true unknown; pull 2 1 closed false unknown
-run --any o/r#1 o/r#2
-is "a PR needing attention still takes priority over --any" 1 "https://github.com/o/r/pull/2 closed without merging"
+run o/r#1 o/r#2
+is "a PR needing attention takes priority over one that merged" 1 "https://github.com/o/r/pull/2 closed without merging"
 
 # The answer all waits share. shared <n> <what of number>...: the nth answer, with one of these for each pull request asked about.
 shared() { local n=$1 k=0 all=""; shift; for one in "$@"; do all+="${all:+,}\"p$k\":$one"; k=$((k + 1)); done; echo "{\"data\":{$all}}" >"$STUB_DIR/told.$n"; }
 # is_told <state> <merge state> <"" or auto or queue> <head> <count of each check state, as NAME:n>...
 is_told() {
   local state=$1 merge=$2 auto=null queue=null head=$4 out=${OUT:-} c counts=""
-  case $3 in auto) auto='{"enabledAt":"2026-01-01T00:00:00Z"}' ;; queue) queue='{"state":"QUEUED"}' ;; esac
+  case $3 in auto) auto='{"enabledAt":"2026-01-01T00:00:00Z"}' ;; queue) queue='{"state":"QUEUED"}' ;; stuck) queue='{"state":"UNMERGEABLE"}' ;; esac
   shift 4; for c in "$@"; do counts+="${counts:+,}{\"state\":\"${c%:*}\",\"count\":${c#*:}}"; done
   echo "{\"pullRequest\":{\"state\":\"$state\",\"mergeStateStatus\":\"$merge\",\"headRefOid\":\"$head\",\"isDraft\":false,\"autoMergeRequest\":$auto,\"mergeQueueEntry\":$queue,\"timelineItems\":{\"nodes\":[$out]},\"commits\":{\"nodes\":[{\"commit\":{\"statusCheckRollup\":{\"contexts\":{\"checkRunCountsByState\":[$counts,{\"state\":\"QUEUED\",\"count\":0}],\"statusContextCountsByState\":null}}}}]}}}"
 }
@@ -512,6 +581,9 @@ asks "at the next look" 4
 start; shared 3 "$(OUT=$left is_told OPEN BLOCKED "" aaa IN_PROGRESS:1)"; OUT=$left judged 1 BLOCKED "" false "$going"; run o/r#1
 is "and when the queue drops it" 1 "taken out of the merge queue"
 asks "at once too" 3
+
+start; shared 3 "$(is_told OPEN CLEAN stuck aaa IN_PROGRESS:1)"; judged 1 CLEAN stuck false "$going"; run o/r#1
+is "and when the queue calls it UNMERGEABLE while a check still runs" 1 "GitHub calls it UNMERGEABLE"
 
 start; shared 3 "$(is_told OPEN BLOCKED auto aaa FAILURE:1 IN_PROGRESS:1)"; judged 1 BLOCKED auto false "$bad" "$going"; run o/r#1
 is "and when a check fails while others run" 1 "failed: lint"
@@ -822,9 +894,12 @@ is "and with an approval without words" 1 "ann wrote"
 # Its checks passed, and it's still open: what's said on it is heard while the other goes on.
 fresh; pull 1 1 open false blocked; checks aaa 1 "$passing"; pull 2 1 open false blocked bbb; checks bbb 1 "$running"; judged 1 CLEAN "" false "$good"
 answer issues/1/comments 1 '[]'; answer issues/1/comments 3 "[$(remark robin "$new" "Wait")]"
-run o/r#1 o/r#2 --checks --since "$since"
+run o/r#1 o/r#2 --all --checks --since "$since"
 is "one that passed --checks is still heard" 1 "pull/1 robin wrote"
-is "and stays in the next command" 1 "gh ouro-pr watch https://github.com/o/r/pull/2 --hear https://github.com/o/r/pull/1 --checks --since 20"
+is "and stays in the next command" 1 "gh ouro-pr watch https://github.com/o/r/pull/2 --hear https://github.com/o/r/pull/1 --all --checks --since 20"
+fresh; for n in 1 2; do pull $n 1 open false blocked; judged $n CLEAN "" false "$good"; answer issues/$n/comments 1 '[]'; done; checks aaa 1 "$passing"
+run o/r#1 o/r#2 --all --checks --since "$since"
+is "listening on after --all is for every one too" 0 "--hear https://github.com/o/r/pull/2 --all --checks --since 20"
 # Runs have no comments.
 long; answer actions/runs/5 1 '{"status":"completed","conclusion":"failure","run_attempt":1}'; run o/r#1 https://github.com/o/r/actions/runs/5 --since "$since"
 is "a run that failed ends it" 1 "actions/runs/5 failure"
@@ -857,12 +932,12 @@ is "and then it says so" 0 "looking again."
 # Several.
 long; pull 2 1 closed true unknown; answer issues/1/comments 1 '[]'; answer issues/1/comments 2 "[$(remark robin "$new" "Still here")]"
 answer issues/2/comments 1 '[]'; answer issues/2/comments 2 "[$(remark late "$new" "After the merge")]"
-run o/r#1 o/r#2 --since "$since"
+run o/r#1 o/r#2 --all --since "$since"
 is "the others are still heard after one has merged" 1 "robin wrote"
 not "and one that's done, once read, isn't" "late wrote"
-is "nor is it in the next command" 1 "to go on waiting: gh ouro-pr watch https://github.com/o/r/pull/1 --since"
-long; pull 2 1 closed true unknown; run o/r#1 o/r#2 --any --checks --for 9 --since "$since"
-is "--any gives the rest with all its flags" 0 "to go on waiting: gh ouro-pr watch https://github.com/o/r/pull/1 --any --checks --for 9 --since 20"
+is "nor is it in the next command" 1 "to go on waiting: gh ouro-pr watch https://github.com/o/r/pull/1 --all --since"
+long; pull 2 1 closed true unknown; run o/r#1 o/r#2 --checks --for 9 --since "$since"
+is "a wait that hears words gives the rest with all its flags" 0 "to go on waiting: gh ouro-pr watch https://github.com/o/r/pull/1 --checks --for 9 --since 20"
 long; : >"$STUB_DIR/no-curl"; answer issues/1/comments 1 "[$(remark robin "$new" "Through gh")]"; run o/r#1 --since "$since"
 is "gh hears them where curl can't" 1 "robin wrote"
 # An app that posts on a timer, and one's own answer.
@@ -889,8 +964,8 @@ is "a wait is over when what it's for is done, whatever it also listens to" 0 "a
 is "and more listening is a choice" 0 "nothing is left to wait for. To only listen for more words: gh ouro-pr watch --hear https://github.com/o/r/pull/1 --since 20"
 is "with what that leaves out" 0 "--hear only listens, and says nothing of the checks there"
 not "not something it asks for" "to go on waiting"
-run https://github.com/o/r/actions/runs/5 --hear o/r#1 --any --since "$since"
-is "with --any too" 0 "nothing is left to wait for"
+run https://github.com/o/r/actions/runs/5 --hear o/r#1 --all --since "$since"
+is "with --all too" 0 "nothing is left to wait for"
 not "it doesn't ask for more" "to go on waiting"
 for ended in success failure; do
   fresh; pull 1 1 open false blocked; pull 2 1 closed false unknown
@@ -916,14 +991,14 @@ is "after the change" 1 "name it without that, and its checks count again"
 is "and how to answer" 1 "add --skip <the link of your answer>"
 answer issues/1/comments 1 "[$(remark 'queue-status[bot]' "$new" "Still queued")]"; run o/r#1 --checks --since "$since"
 is "and how to leave an app out" 1 "add --skip queue-status"
-answer issues/1/comments 1 '[]'; run o/r#1 --checks --any --since "$since"
-is "the only one passing with --any leaves nothing" 0 "nothing is left to wait for"
-# With --any, a merge of one that's only listened to isn't the success of the one that's waited for.
-long; pull 2 1 closed true unknown; run o/r#1 --hear o/r#2 --any --since "$since"
+answer issues/1/comments 1 '[]'; run o/r#1 --checks --since "$since"
+is "the only one passing leaves nothing" 0 "nothing is left to wait for"
+# A merge of one that's only listened to isn't the success of the one that's waited for.
+long; pull 2 1 closed true unknown; run o/r#1 --hear o/r#2 --since "$since"
 is "the wait goes on until what it's for is done" 0 "pull/1 merged"
 is "though it tells of the other" 0 "pull/2 merged"
-long; pull 2 1 closed true unknown; run --hear o/r#1 --hear o/r#2 --any --since "$since"
-is "with only --hear, the first merge ends it" 0 "to go on waiting: gh ouro-pr watch --hear https://github.com/o/r/pull/1 --any --since 20"
+long; pull 2 1 closed true unknown; run --hear o/r#1 --hear o/r#2 --since "$since"
+is "with only --hear, the first merge ends it" 0 "to go on waiting: gh ouro-pr watch --hear https://github.com/o/r/pull/1 --since 20"
 # One named twice.
 fresh; pull 1 1 open false blocked; checks aaa 1 "$red"; judged 1 BLOCKED auto false "$bad"; answer pulls/1/reviews 1 "[$(remark ann "$new" "" APPROVED)]"
 for both in "o/r#1 --hear o/r#1" "--hear o/r#1 o/r#1"; do
@@ -1206,14 +1281,19 @@ as_text() { out=$(perl -e 'alarm 90; exec @ARGV' bash -c "$text" watch "$@" 2>&1
 newer=$'#!/usr/bin/env bash\n# gh ouro-pr watch: a newer one\nrenew() {\n:; }\necho "newer $$ got $* after ${OURO_WATCH_SO_FAR:-nothing} for ${OURO_WATCH_AGENT:-nobody}"; exit 7'
 export OURO_WATCH_RENEW_SECONDS=0
 start; pull 2 1 closed true unknown; echo "$newer" >"$STUB_DIR/main"
-as_text o/r#2 o/r#1 --for 9 --merge-checks
-is "a wait goes on as main's newer watch.sh, with what's left of it" 7 "got https://github.com/o/r/pull/1 --for 9 --merge-checks after "
+as_text o/r#2 o/r#1 --all --for 9 --merge-checks
+is "a wait goes on as main's newer watch.sh, with what's left of it" 7 "got https://github.com/o/r/pull/1 --for 9 --all --merge-checks after "
 not "and says how long it has waited" "after nothing"
-as_text --any --checks o/r#1 --since 2026-01-01T00:00:00Z
-is "and with its other flags" 7 "got https://github.com/o/r/pull/1 --any --since 20"
+as_text --all --checks o/r#1 --since 2026-01-01T00:00:00Z
+is "and with its other flags" 7 "got https://github.com/o/r/pull/1 --all --since 20"
 is "all of them" 7 "Z --checks after "
+as_text o/r#1
+is "and that the first one ends it, unless told --all" 7 "pull/1 --any "
 OURO_WATCH_AGENT="12 claude" as_text o/r#1
 is "and it still knows which agent started it" 7 " for 12 claude"
+fresh; pull 1 1 closed true unknown; pull 2 1 open false blocked bbb; pull 2 3 closed true unknown bbb; checks bbb 1 "$running"
+OURO_WATCH_SO_FAR=60 run o/r#1 o/r#2
+is "a wait from when several meant every one still waits for every one" 0 "pull/2 merged"
 start; echo "$text # changed" >"$STUB_DIR/main"; shared 4 "$(is_told MERGED UNKNOWN "" aaa SUCCESS:4)"
 as_text o/r#1
 is "the real one carries on" 0 "merged"
@@ -1229,7 +1309,7 @@ is "answers from GraphQL alone are enough to go on as a newer one" 7 "newer "
 for main in "" "$text # changed"; do
   fresh; pull 1 1 open false blocked; checks aaa 1 "$passing"; pull 2 1 open false blocked bbb; pull 2 9 closed true unknown bbb; checks bbb 1 "$running"; judged 1 CLEAN "" false "$good"
   answer pulls/1/reviews 1 "[$(remark ann "$new" "" APPROVED)]"; [ -z "$main" ] || echo "$main" >"$STUB_DIR/main"
-  as_text o/r#1 o/r#2 --checks --since "$since"
+  as_text o/r#1 o/r#2 --all --checks --since "$since"
   is "an approval of one that passed doesn't end the wait${main:+, renewed}" 0 "pull/2 merged"
   not "nor is it told" "ann wrote"
   as_text --hear o/r#1 o/r#2 --checks --since "$since"
@@ -1243,7 +1323,7 @@ for then in closed merged "written on after its merge"; do
     if [ "$then" = closed ]; then pull 1 3 closed false unknown; else pull 1 3 closed true unknown; fi
     answer issues/1/comments 1 '[]'; [ "$then" = closed ] || [ "$then" = merged ] || answer issues/1/comments 5 "[$(remark robin "$new" "One more thing")]"
     [ -z "$main" ] || echo "$main" >"$STUB_DIR/main"
-    as_text o/r#1 o/r#2 --checks --since "$since"
+    as_text o/r#1 o/r#2 --all --checks --since "$since"
     now="$code $(sed -E 's/^[0-9:]+Z //; s/--since [^ ]+/--since then/' <<<"$out")"
     if [ -z "$main" ]; then told=$now; elif [ "$now" = "$told" ]; then echo "ok   one that passed and is then $then: the same with a renewal"; else echo "FAIL one that passed and is then $then: without a renewal $told, and with one $now"; fails=1; fi
   done
@@ -1263,9 +1343,9 @@ unset OURO_WATCH_RENEW_SECONDS
 mkdir -p "$HOME/.config/ouro-pr"; keeper=$HOME/.config/ouro-pr/keep-watch
 kept() { printf '#!/bin/sh\necho "$* done=$OURO_WATCH_DONE" >>"$STUB_DIR/keeper-got"\n%s\n' "$1" >"$keeper"; chmod +x "$keeper"; }
 export OURO_WATCH_KEEP_SECONDS=0
-long; kept 'echo "it goes on elsewhere"'; run o/r#1 --any --since 2026-01-01T00:00:00Z --skip queue-status
+long; kept 'echo "it goes on elsewhere"'; run o/r#1 --all --since 2026-01-01T00:00:00Z --skip queue-status
 is "a kept wait ends, and passes on what the keeper says" 6 "it goes on elsewhere"
-grep -qE '^--take [0-9]+ -- https://github.com/o/r/pull/1 --any --since 20[^ ]+Z --skip queue-status done=$' "$STUB_DIR/keeper-got" && echo "ok   the keeper gets all it needs to go on" || { echo "FAIL the keeper got $(cat "$STUB_DIR/keeper-got")"; fails=1; }
+grep -qE '^--take [0-9]+ -- https://github.com/o/r/pull/1 --all --since 20[^ ]+Z --skip queue-status done=$' "$STUB_DIR/keeper-got" && echo "ok   the keeper gets all it needs to go on" || { echo "FAIL the keeper got $(cat "$STUB_DIR/keeper-got")"; fails=1; }
 long; kept 'echo "not this one"; exit 1'; run o/r#1
 is "one the keeper refuses goes on" 0 "merged"
 not "and says nothing of it" "not this one"
@@ -1282,7 +1362,7 @@ is "a keeper that can't run changes nothing" 0 "merged"
 carry() { printf '#!/bin/sh\nfor o in "$@"; do echo "$o"; done >"$STUB_DIR/kept-options"; env | grep ^OURO_WATCH_ | grep -v KEEP_SECONDS >"$STUB_DIR/kept-env"\n' >"$keeper"; chmod +x "$keeper"; }
 ending() { echo "$code"; sed -E 's/^[0-9:]+Z //; s/--since [^ ]+/--since then/' <<<"$out" | grep -v '^watching '; }
 runs_end() { for at in actions/runs/5 actions/runs/5/attempts/1; do answer "$at" 1 '{"status":"in_progress","conclusion":null,"run_attempt":1}'; answer "$at" 9 '{"status":"completed","conclusion":"failure","run_attempt":1}'; done; }
-for state in "o/r#1 https://github.com/o/r/actions/runs/5 --comments" "o/r#1 --any" "https://github.com/o/r/actions/runs/5 --hear o/r#1" "o/r#1 --since 2026-01-01T00:00:00Z --skip queue-status"; do
+for state in "o/r#1 https://github.com/o/r/actions/runs/5 --all --comments" "o/r#1 --all" "https://github.com/o/r/actions/runs/5 --hear o/r#1" "o/r#1 --since 2026-01-01T00:00:00Z --skip queue-status"; do
   read -ra asked <<<"$state"
   again() { fresh; pull 1 1 "$1" "$2" unknown; [ "$1" = closed ] || pull 1 14 closed true unknown; checks aaa 1 "$running"; answer issues/1/comments 1 '[]'; runs_end; }
   case $state in *--comments) set -- closed true ;; *) set -- open false ;; esac

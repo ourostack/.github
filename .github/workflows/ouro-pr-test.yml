@@ -3,9 +3,9 @@ name: ouro-pr tests
 on:
   push:
     branches: [main]
-    paths: ["tools/ouro-pr/**", "tools/internal-names/**", "tools/no-ai-trailer/**", ".github/workflows/ouro-pr*.yml"]
+    paths: ["tools/ouro-pr/**", "tools/internal-names/**", "tools/no-ai-trailer/**", "tools/pr-clock/**", "tools/red-main/**", "tools/infra/**", ".github/workflows/auto-revert*.yml", ".github/workflows/ouro-pr*.yml"]
   pull_request:
-    paths: ["tools/ouro-pr/**", "tools/internal-names/**", "tools/no-ai-trailer/**", ".github/workflows/ouro-pr*.yml"]
+    paths: ["tools/ouro-pr/**", "tools/internal-names/**", "tools/no-ai-trailer/**", "tools/pr-clock/**", "tools/red-main/**", "tools/infra/**", ".github/workflows/auto-revert*.yml", ".github/workflows/ouro-pr*.yml"]
 
 permissions:
   contents: read
@@ -18,6 +18,8 @@ jobs:
       matrix:
         include:
           - { script: run, os: ubuntu-latest }
+          - { script: claims, os: ubuntu-latest }
+          - { script: claims, os: macos-15 }
           - { script: watch, os: ubuntu-latest }
           - { script: watch, os: macos-15 } # agents run it on Macs, with their bash 3.2 and BSD tools
     runs-on: ${{ matrix.os }}
@@ -37,4 +39,8 @@ jobs:
         timeout-minutes: 1
         with:
           sparse-checkout: tools
+      - if: runner.os == 'macOS'
+        run: bash tools/ouro-pr/test/mac-ruby.sh
       - run: bash tools/ouro-pr/test/${{ matrix.script }}.sh
+      - if: matrix.script == 'claims' # the shorter of the two Mac jobs
+        run: bash tools/ouro-pr/test/wait.sh

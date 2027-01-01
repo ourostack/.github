@@ -119,3 +119,39 @@ test("still names a job that only failed late, or a step that hangs every time",
   const hung = Array.from({ length: 12 }, (_, i) => record(60 + i, -20000 + i * 1000, 600, { job: "timed_out", step: "cancelled" }));
   assert.equal(detect([...baseline(), ...hung], now).length, 12);
 });
+
+function wholeJob(id, offset, seconds, options = {}) {
+  const r = record(id, offset, seconds, options);
+  r.job.name = options.jobName ?? "build (platform, component)";
+  r.job.completed_at = r.job.steps[0].completed_at;
+  if (options.job === "timed_out") r.job.timeoutLimit = options.limit ?? 1800;
+  return r;
+}
+
+test("reports repeated job timeouts near the limit, not a single hang or a cancellation", () => {
+  const passing = Array.from({ length: 50 }, (_, i) => wholeJob(i + 1, -84000 + i * 900, 1560));
+  const stopped = Array.from({ length: 10 }, (_, i) => wholeJob(100 + i, -20000 + i * 1200, 1800, { job: "timed_out", step: "cancelled" }));
+  const cancelled = wholeJob(200, -3000, 1800, { job: "cancelled", step: "cancelled" });
+  const hang = wholeJob(201, -3000, 1800, { job: "timed_out", step: "cancelled", jobName: "another job" });
+  const findings = detect([...passing, ...stopped, cancelled, hang], now).filter((e) => e.kinds.includes("near-limit"));
+  assert.equal(findings.length, 10);
+  assert.ok(findings.every((e) => e.job === "build (platform, component)" && e.limit === 1800 && e.jobMedian === 1560));
+  assert.ok(findings.every((e) => e.timeoutRuns === 10 && e.successfulRuns === 50));
+  assert.ok(!findings.some((e) => e.run === 200 || e.run === 201));
+});
+
+test("near-limit findings need distinct runs, enough successes, matching workflow and limit, and no future data", () => {
+  const passing = Array.from({ length: 10 }, (_, i) => wholeJob(i + 1, -50000 + i * 1000, 1440));
+  const first = wholeJob(100, -5000, 1800, { job: "timed_out", step: "cancelled" });
+  const second = wholeJob(101, -4000, 1800, { job: "timed_out", step: "cancelled" });
+  const near = (records) => detect(records, now).filter((e) => e.kinds.includes("near-limit"));
+  assert.equal(near([...passing, first]).length, 0);
+  assert.equal(near([...passing, first, { ...second, run: first.run, attempt: 2 }]).length, 0);
+  assert.equal(near([...passing.slice(1), first, second]).length, 0);
+  assert.equal(near([...passing, first, { ...second, run: { ...second.run, path: "other.yml" } }]).length, 0);
+  assert.equal(near([...passing, first, { ...second, job: { ...second.job, timeoutLimit: 3600 } }]).length, 0);
+  assert.equal(near([...passing, first, wholeJob(102, -100, 1800, { job: "timed_out" })]).length, 0);
+  assert.equal(near([...passing, first, second]).length, 2);
+  const quick = passing.map((r) => ({ ...r, job: { ...r.job, completed_at: new Date(Date.parse(r.job.steps[0].started_at) + 1439000).toISOString() } }));
+  assert.equal(near([...quick, first, second]).length, 0);
+});

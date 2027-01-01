@@ -4,6 +4,8 @@
 
 export const NOBODY = "**Nobody has it**";
 const LAPSE = 2 * 60 * 60 * 1000; // a claim with no push for this long has lapsed, as `gh ouro-pr claim` reads it
+export const UNSTARTED_MS = 30 * 60 * 1000; // how long a claim whose worker has yet to start keeps an issue from others, as unstarted_seconds in tools/ouro-pr/ouro-pr.sh
+const UNSTARTED = /^(?:Claimed by [\w.-]+: b|B)eing handed to a worker, which has yet to say it has started\./; // $not_begun there
 const ARI = "arimendelow";
 const WRITERS = ["OWNER", "MEMBER", "COLLABORATOR"];
 
@@ -12,34 +14,104 @@ const WRITERS = ["OWNER", "MEMBER", "COLLABORATOR"];
 export const mayDecide = (comment) => WRITERS.includes(comment.authorAssociation) || comment.author?.login === ARI;
 
 const AGAIN = /^[\s>*_-]*Look again by:[\s*_]*(\d{4}-\d\d-\d\dT[\d:.]+Z)/im;
+const REASON = /^(?:blocked(?: by)?|blocker|waiting (?:on|for))(?:[:. ]|$)/i;
 const NO_USE = /taking the change out (wouldn't|won't|would not|will not) turn main green/i;
 
 export const aboutRedMain = (issue) => /\bmain is red\b|^main red:/i.test(issue.title) || (issue.labels?.nodes ?? []).some((l) => l.name === "fixes-main");
+
+// The lines outside code blocks.
+function unfenced(body) {
+  let open = null;
+  return body.split(/\r?\n/).filter((line) => {
+    const fence = /^\s{0,3}(`{3,}|~{3,})/.exec(line)?.[1];
+    if (!open) { open = fence ?? null; return !fence; }
+    if (fence && fence[0] === open[0] && fence.length >= open.length && line.trim() === fence) open = null;
+    return false;
+  });
+}
+
+// Until when a claim says it waits, and why, when it says both on lines of their own, as comment_events in tools/ouro-pr/ouro-pr.sh reads them.
+function claimWait(lines) {
+  const why = lines.find((line) => REASON.test(line));
+  const times = lines.map((line) => /^ {0,3}Look again by:[ \t]*(\d{4}-\d\d-\d\dT\d\d:\d\d)Z\s*$/.exec(line)?.[1]).filter(Boolean)
+    .map((time) => ({ time, at: Date.parse(`${time}:00Z`) })).filter(({ time, at }) => at && new Date(at).toISOString().startsWith(time)).map(({ at }) => at);
+  return why && times.length ? { why, until: Math.max(...times) } : null;
+}
 
 // What a comment does to the claim. One its holder handed on by editing it (`gh ouro-pr release --to`) is the first holder's
 // claim, and then a hand-on at each time it names, but never after its last edit.
 function claimsIn({ body, createdAt, updatedAt }) {
   const at = Date.parse(createdAt), edited = Date.parse(updatedAt ?? createdAt);
   const from = /^Taken over by \S+ from ([\w.-]+): /.exec(body)?.[1];
-  const marks = [...body.matchAll(/^\s*<!-- ouro-claim(-release)?: ([\w.-]+) -->\s*$/gm)].map(([, release, session]) => ({ release, session, from, at }));
-  const handed = [...body.matchAll(/^Handed on by ([\w.-]+) at ([\dT:-]+Z): /gm)].filter(([, , when]) => Date.parse(when));
+  const lines = unfenced(body);
+  const marks = lines.map((line) => /^\s*<!-- ouro-claim(-release)?: ([\w.-]+) -->\s*$/.exec(line)).filter(Boolean)
+    .map(([, release, session], _, all) => ({ release, session, from, at, wait: all.length === 1 && !release ? claimWait(lines) : null,
+      unstarted: all.length === 1 && !release && lines.some((line) => UNSTARTED.test(line)) }));
+  const handed = lines.map((line) => /^Handed on by ([\w.-]+) at ([\dT:-]+Z): /.exec(line)).filter((found) => found && Date.parse(found[2]));
   if (!handed.length || marks.length !== 1 || marks[0].release) return marks;
-  return [{ session: handed[0][1], from, at }, ...handed.map(([, by, when], i) => ({ session: handed[i + 1]?.[1] ?? marks[0].session, by, at: Math.max(at, Math.min(Date.parse(when), edited)) }))];
+  return [{ ...marks[0], session: handed[0][1], wait: null, unstarted: false }, ...handed.map(([, by, when], i) => ({ ...marks[0], session: handed[i + 1]?.[1] ?? marks[0].session, by,
+    at: Math.max(at, Math.min(Date.parse(when), edited)), wait: i === handed.length - 1 ? marks[0].wait : null, unstarted: i === handed.length - 1 && marks[0].unstarted }))];
 }
 
+// The claims `gh ouro-pr` keeps as commits in refs/ouro-claims/<issue> (commit_claims in tools/ouro-pr/ouro-pr.sh), over REST: GraphQL gives no more
+// than the newest 100, and a claim can be older, because each new text for it is a commit too. Read every page: a full one may have another after it.
+export const COMMITS_PAGE = 100;
+export const claimsPath = (repo, issue, page) => `/repos/${repo}/commits?sha=refs/ouro-claims/${issue}&per_page=${COMMITS_PAGE}&page=${page}`;
+
+async function claimCommits(repo, issue, rest) {
+  const commits = [];
+  for (let page = 1; ; page++) {
+    let got;
+    try {
+      got = await rest(claimsPath(repo, issue, page));
+    } catch (err) {
+      // No such ref, or a repository without commits. Any other failure isn't "no claims".
+      if (page === 1 && /^GET \S+: (404|409) /.test(err.message)) return [];
+      throw err;
+    }
+    commits.push(...got);
+    if (got.length < COMMITS_PAGE) return commits;
+  }
+}
+
+// Comments of those commits, which come newest first, with every earlier text as an edit.
+export function keptClaims(commits) {
+  let kept = [];
+  for (const { sha, commit, author } of commits.toReversed()) {
+    const { message, committer: { date } } = commit;
+    const [, does, on, text = ""] = /^ouro-claim (says|withdraws) ([0-9a-f]{40})(?:\n([\s\S]*))?$/.exec(message) ?? [];
+    if (does === "withdraws") kept = kept.filter((c) => c.sha !== on);
+    else if (does) kept = kept.map((c) => (c.sha === on ? { ...c, body: text, updatedAt: date, userContentEdits: { nodes: [...c.userContentEdits.nodes, { diff: c.body }] } } : c));
+    else kept.push({ sha, body: message, createdAt: date, updatedAt: date, authorAssociation: "MEMBER", author: { login: author?.login ?? commit.author?.name }, userContentEdits: { nodes: [] } });
+  }
+  return kept;
+}
+
+export const inOrder = (comments) => comments.toSorted((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
+
 // The claim that stands, by the rules of claim_status in tools/ouro-pr/ouro-pr.sh: the first one stands until its own
-// session releases it or hands it on, a takeover names it, or another claim comes after the lapse.
+// session releases it or hands it on, a takeover names it, or another claim comes after the lapse. `wait` is what it says it waits for,
+// and `unstarted` since when it has been for a worker who has yet to start, or null once one has.
 export function claimOn(comments) {
   let held = null;
   const all = comments.flatMap(claimsIn).sort((a, b) => a.at - b.at || Boolean(a.by) - Boolean(b.by));
-  for (const { release, session, from, by, at } of all) {
+  for (const event of all) {
+    const { release, session, from, by, at } = event;
     if (release) { if (held?.session === session) held = null; }
-    else if (by ? by === held?.session : !held || held.session === session || at - held.at > LAPSE || from === held.session) held = { session, at };
+    else if (by ? by === held?.session : !held || held.session === session || at - held.at > LAPSE || from === held.session) {
+      const same = !by && held?.session === session && at - held.at <= LAPSE;
+      const unstarted = event.unstarted && (!same || held.unstarted) ? (same ? held.unstarted : at) : null;
+      held = { session, at, unstarted, claims: [...(!by && held?.session === session ? held.claims : []), event] };
+    }
   }
-  return held;
+  if (!held) return null;
+  const wait = held.claims.map((claim) => claim.wait).filter(Boolean).sort((a, b) => b.until - a.until)[0] ?? null;
+  return { session: held.session, at: held.at, wait, unstarted: held.unstarted };
 }
 
 const plain = (text) => text.replace(/\|/g, "\\|").replace(/<!--.*?-->/g, "").replace(/\s+/g, " ").trim();
+
+const short = (text) => (text.length > 240 ? `${text.slice(0, 239)}…` : text);
 
 // The newest wait on the issue: until when, what for and who looks, and how many times it was moved. A wait is moved by
 // editing its line or by a later comment, so every version of every comment counts.
@@ -54,27 +126,35 @@ export function waitOn(comments) {
   const end = said.findIndex((line) => !line.trim());
   // The first sentence of each line: what it waits for, then who looks.
   const why = plain((end < 0 ? said : said.slice(0, end)).map((line) => /^.*?[.!?](?=\s|$)/.exec(line.trim())?.[0] ?? line.trim()).join(" "));
-  return { until: until[1], why: why.length > 240 ? `${why.slice(0, 239)}…` : why, moves: times.size - 1 };
+  return { until: until[1], why: short(why), moves: times.size - 1 };
 }
 
-// One sentence for the board. `pushedAt(issue)` gives the newest push to an open pull request for the issue, or null.
+// One line for the board. `pushedAt(issue)` gives the newest push to an open pull request for the issue, or null.
+// A main can be red for several faults, each with its own issue, and whoever has one of them doesn't have the others (on
+// 31 December that hid one for over an hour). So an issue nobody has is named first, unless its last holder is on another.
 export function whoHas(issues, now, pushedAt = () => null) {
-  let left = "";
-  const waits = [];
+  const free = [], has = [], waits = [];
   for (const issue of issues) {
     const link = `[#${issue.number}](${issue.url})`;
     const comments = [{ body: issue.body, createdAt: issue.createdAt, authorAssociation: issue.authorAssociation, author: issue.author, userContentEdits: issue.userContentEdits }, ...(issue.comments?.nodes ?? [])]
       .filter(mayDecide).map((c) => ({ ...c, body: c.body ?? "" }));
     const claim = claimOn(comments);
-    if (claim && Date.parse(now) - Math.max(claim.at, Date.parse(pushedAt(issue) ?? 0)) <= LAPSE) return `\`${claim.session}\` has it: ${link}`;
-    if (claim) left ||= `. \`${claim.session}\` stopped: ${link}`;
+    const held = (how) => has.push({ session: claim.session, line: `\`${claim.session}\` has it${how}` });
+    if (claim?.wait && Date.parse(now) - claim.wait.until <= LAPSE) {
+      const when = new Date(claim.wait.until).toISOString().slice(0, 16).replace("T", " ");
+      held(`, ${claim.wait.until > Date.parse(now) ? "waiting until" : "and was to look again by"} ${when} UTC: ${link}. ${short(plain(claim.wait.why))}`);
+      continue;
+    }
+    if (claim && Date.parse(now) - Math.max(claim.at, Date.parse(pushedAt(issue) ?? 0)) <= LAPSE) { held(`: ${link}`); continue; }
     const wait = waitOn(comments);
-    if (!wait) { left ||= `: ${link}`; continue; }
-    if (Date.parse(wait.until) <= Date.parse(now)) left ||= `. Its wait ran out: ${link}`;
-    else if (wait.moves > 1 && !comments.some((c) => NO_USE.test(c.body))) left ||= `. Its wait was moved ${wait.moves} times: ${link}`;
-    else waits.push(`Waiting until ${wait.until.slice(0, 16).replace("T", " ")} UTC: ${link}${wait.why ? `. ${wait.why}` : ""}`);
+    const why = !wait ? null : Date.parse(wait.until) <= Date.parse(now) ? ". Its wait ran out" : wait.moves > 1 && !comments.some((c) => NO_USE.test(c.body)) ? `. Its wait was moved ${wait.moves} times` : "";
+    if (why === "") waits.push(`Waiting until ${wait.until.slice(0, 16).replace("T", " ")} UTC: ${link}${wait.why ? `. ${wait.why}` : ""}`);
+    else free.push({ session: claim?.session, line: `${NOBODY}${claim ? `. \`${claim.session}\` stopped` : why ?? ""}: ${link}` });
   }
-  return waits[0] ?? `${NOBODY}${left}`;
+  const nobody = free.find((f) => !f.session || !has.some((h) => h.session === f.session));
+  const others = [...has.map((h) => h.line), ...waits];
+  if (nobody && others.length) return `${nobody.line}. Another fault: ${others[0]}`;
+  return nobody?.line ?? others[0] ?? NOBODY;
 }
 
 const TEXT = "body createdAt updatedAt authorAssociation author{login} userContentEdits(first:50){nodes{diff}}";
@@ -94,7 +174,7 @@ export async function findOwners(mains, prs, now, run, rest, log = console.error
       for (const number of numbers) {
         const issue = (await run(`query{repository(owner:${owner},name:${name}){issue(number:${number}){number url ${TEXT} comments(last:100){nodes{${TEXT}}}}}}`))?.repository?.issue;
         if (!issue) throw new Error(`#${number} has no answer`);
-        issues.push(issue);
+        issues.push({ ...issue, comments: { nodes: inOrder([...(issue.comments?.nodes ?? []), ...keptClaims(await claimCommits(full, number, rest))]) } });
         const repo = full.replaceAll(".", "\\.");
         // The words and forms gh ouro-pr counts (open_pr_pushes in tools/ouro-pr/ouro-pr.sh).
         const names = new RegExp(`\\b(close[sd]?|fix(e[sd])?|resolve[sd]?|refs|relates[ \\t]+to|part[ \\t]+of)(:[ \\t]*|[ \\t]+)((${repo})?#|https://github\\.com/${repo}/issues/)${number}(?!\\d)`, "i");

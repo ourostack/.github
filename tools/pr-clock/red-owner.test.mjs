@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { aboutRedMain, claimOn, findOwners, waitOn, whoHas } from "./red-owner.mjs";
+import { aboutRedMain, claimOn, findOwners, inOrder, keptClaims, waitOn, whoHas } from "./red-owner.mjs";
 
 const NOW = "2026-12-27T04:00:00Z";
 const said = (body, createdAt = "2026-12-26T03:18:04Z", edits = []) => ({ body, createdAt, authorAssociation: "MEMBER", userContentEdits: { nodes: edits.map((diff) => ({ diff })) } });
@@ -55,8 +55,50 @@ test("no issue is nobody's, and an issue without a claim or a wait is linked", (
   assert.equal(whoHas([issue()], NOW), `**Nobody has it**: ${LINK}`);
 });
 
+test("whoever has one fault doesn't have the others: the issue nobody has comes first, whatever the order", () => {
+  const TWO = "[#27](https://github.com/ourostack/x/issues/27)";
+  const other = (...comments) => issue(comments, { number: 27, url: "https://github.com/ourostack/x/issues/27" });
+  const [live, old] = ["2026-12-27T03:00:00Z", "2026-12-27T01:00:00Z"];
+  const taken = other(claim("a", live));
+  for (const both of [[taken, issue()], [issue(), taken]]) assert.equal(whoHas(both, NOW), `**Nobody has it**: ${LINK}. Another fault: \`a\` has it: ${TWO}`);
+  assert.equal(whoHas([taken, issue([claim("b", old)])], NOW), `**Nobody has it**. \`b\` stopped: ${LINK}. Another fault: \`a\` has it: ${TWO}`);
+  assert.match(whoHas([other(said(wait("2026-12-30T19:00Z"))), issue()], NOW), /^\*\*Nobody has it\*\*: \[#26\].*Another fault: Waiting until 2026-12-30/u);
+  assert.equal(whoHas([issue([claim("a", old)]), taken], NOW), `\`a\` has it: ${TWO}`, "its last holder is still on this main");
+  assert.equal(whoHas([taken, issue([claim("b", live)])], NOW), `\`a\` has it: ${TWO}`);
+});
+
 test("only somebody who can write to the repository can claim or hold it", () => {
   assert.equal(whoHas([issue([{ ...claim("stranger", "2026-12-27T03:00:00Z"), authorAssociation: "NONE" }])], NOW), `**Nobody has it**: ${LINK}`);
+});
+
+// Commits in a claims ref, newest first as GitHub gives them, from [sha, message, date] oldest first.
+const commits = (...list) => list.map(([sha, message, date]) => ({ sha: sha.repeat(40), commit: { message, committer: { date }, author: { name: "Alice" } }, author: { login: "alice" } })).reverse();
+const noRef = async (path) => { throw new Error(`GET ${path}: 404 "Not Found"`); };
+// Answers the pages of a ref that holds these commits, and anything else with `other`.
+const inRef = (list, other = noRef) => async (path) => {
+  const page = /^\/repos\/ourostack\/x\/commits\?sha=refs\/ouro-claims\/26&per_page=100&page=(\d+)$/.exec(path)?.[1];
+  return page ? list.slice((page - 1) * 100, page * 100) : other(path);
+};
+
+test("claims kept as commits count beside the comments, in the order they were made (#963)", () => {
+  const first = ["a", claim("a").body, "2026-12-27T01:00:00Z"];
+  const standing = (kept, comments = []) => claimOn(inOrder([...comments, ...keptClaims(kept)]))?.session;
+  assert.equal(standing([]), undefined);
+  assert.equal(standing(commits(first)), "a");
+  assert.equal(standing(commits(first), [claim("b", "2026-12-27T01:10:00Z")]), "a");
+  assert.equal(standing(commits(first), [claim("b", "2026-12-27T00:50:00Z")]), "b");
+  assert.equal(standing(commits(first, ["b", "Released by a.\n\n<!-- ouro-claim-release: a -->", "2026-12-27T01:10:00Z"])), undefined);
+  assert.equal(standing(commits(first, ["b", `ouro-claim withdraws ${"a".repeat(40)}`, "2026-12-27T01:10:00Z"])), undefined);
+  assert.equal(standing(commits(["c", "Quoted:\nouro-claim withdraws x", "2026-12-27T00:10:00Z"], first)), "a");
+});
+
+test("new text for a claim keeps the claim's own time, and the text before it is an edit", () => {
+  const text = `${claim("a").body}\n\nLook again by: 2026-12-28T04:00Z`;
+  const [kept] = keptClaims(commits(["a", claim("a").body, "2026-12-27T01:00:00Z"], ["b", `ouro-claim says ${"a".repeat(40)}\n${text}`, "2026-12-27T03:00:00Z"]));
+  assert.equal(kept.body, text);
+  assert.equal(kept.createdAt, "2026-12-27T01:00:00Z");
+  assert.equal(kept.updatedAt, "2026-12-27T03:00:00Z");
+  assert.deepEqual(kept.userContentEdits.nodes, [{ diff: claim("a").body }]);
 });
 
 test("the issue is found by its title or its label", () => {
@@ -73,14 +115,39 @@ const answers = async (query) => ({ repository: query.includes("issue(number:26)
 test("it reads the issue and the pushes to its pull requests", async () => {
   const m = main();
   const asked = [];
-  const rest = async (path) => { asked.push(path); return [{ timestamp: "2026-12-27T03:30:00Z" }]; };
+  const rest = inRef([], async (path) => { asked.push(path); return [{ timestamp: "2026-12-27T03:30:00Z" }]; });
   await findOwners([m], [{ repository: { nameWithOwner: "ourostack/x" }, headRefName: "fix/a", body: "Fixes #26" }, { repository: { nameWithOwner: "ourostack/x" }, headRefName: "b", body: "Fixes #267" }], NOW, answers, rest);
   assert.equal(m.who, `\`drain-1\` has it: ${LINK}`);
   assert.deepEqual(asked, ["/repos/ourostack/x/activity?ref=refs%2Fheads%2Ffix%2Fa&per_page=1"]);
 });
 
+const unclaimed = async (query) => (query.includes("issue(number:26)") ? { repository: { issue: issue() } } : answers(query));
+const whoIn = async (rest) => {
+  const m = main();
+  await findOwners([m], [], NOW, unclaimed, rest, () => {});
+  return m.who;
+};
+
+test("it reads the claim that is kept as a commit, however many commits came after it", async () => {
+  const text = `${claim("drain-1").body}\n\nWaiting for: a token.\nLook again by: 2026-12-30T00:00Z`;
+  for (const count of [1, 100, 101, 250]) {
+    const list = [["a", claim("drain-1").body, "2026-12-27T00:00:00Z"], ...Array.from({ length: count - 1 }, (_, i) => ["b", `ouro-claim says ${"a".repeat(40)}\n${i === count - 2 ? text : claim("drain-1").body}`, "2026-12-27T03:00:00Z"])];
+    assert.equal(await whoIn(inRef(commits(...list))), count === 1 ? `**Nobody has it**. \`drain-1\` stopped: ${LINK}` : `\`drain-1\` has it, waiting until 2026-12-30 00:00 UTC: ${LINK}. Waiting for: a token.`, `${count}`);
+    assert.equal(await whoIn(inRef(commits(...list, ["c", `ouro-claim withdraws ${"a".repeat(40)}`, "2026-12-27T03:00:00Z"]))), `**Nobody has it**: ${LINK}`, `${count}, then withdrawn`);
+  }
+});
+
+test("only a 404 or a 409 on the first page means no claim is kept as a commit", async () => {
+  const fails = (status, onPage) => async (path) => {
+    if (path.endsWith(`&page=${onPage}`)) throw new Error(`GET ${path}: ${status} "No"`);
+    return commits(...Array.from({ length: 100 }, () => ["a", claim("drain-1").body, "2026-12-27T03:00:00Z"]));
+  };
+  for (const status of [404, 409]) assert.equal(await whoIn(fails(status, 1)), `**Nobody has it**: ${LINK}`);
+  for (const [status, page] of [[403, 1], [500, 1], [404, 2], [409, 2], [502, 2]]) assert.equal(await whoIn(fails(status, page)), "could not read its issues", `${status} on page ${page}`);
+});
+
 test("a push to a pull request that is part of the issue, or relates to it, in any form, keeps the claim", async () => {
-  const rest = async () => [{ timestamp: "2026-12-27T03:30:00Z" }];
+  const rest = inRef([], async () => [{ timestamp: "2026-12-27T03:30:00Z" }]);
   const who = async (body) => {
     const m = main();
     await findOwners([m], [{ repository: { nameWithOwner: "ourostack/x" }, headRefName: "b", body }], NOW, answers, rest);
@@ -96,7 +163,7 @@ test("a \"Main red: ...\" issue counts without the label, and its claim is read"
   const m = main();
   await findOwners([m], [], NOW, async (query) => ({ repository: query.includes("issue(number:26)")
     ? { issue: issue([claim("drain-1", "2026-12-27T03:00:00Z")], titled) }
-    : { labelled: { nodes: [] }, recent: { nodes: [{ number: 25, title: other }, { number: 26, ...titled }] } } }), null);
+    : { labelled: { nodes: [] }, recent: { nodes: [{ number: 25, title: other }, { number: 26, ...titled }] } } }), inRef([]));
   assert.equal(m.who, `\`drain-1\` has it: ${LINK}`);
   assert.ok(!aboutRedMain({ title: other }));
 });
@@ -113,4 +180,25 @@ test("a wait still counts when GitHub hides that its author is a member", () => 
   const hidden = (login) => ({ ...said(wait("2026-12-30T19:00Z")), authorAssociation: "CONTRIBUTOR", author: { login } });
   assert.match(whoHas([issue([hidden("arimendelow")])], NOW), /^Waiting until 2026-12-30 19:00 UTC/);
   assert.equal(whoHas([issue([hidden("stranger")])], NOW), `**Nobody has it**: ${LINK}`);
+});
+
+test("a claim that waits is its holder's until two hours after its time, however often that moved, and says why", () => {
+  const waits = (until) => `Claimed by drain-1: building this now.\n\nWaiting for its coordinator to hand it on. It isn't free to take.\nLook again by: ${until}\n\n<!-- ouro-claim: drain-1 -->`;
+  const claimed = { ...said(waits("2026-12-30T19:00Z"), "2026-12-25T03:00:00Z"), updatedAt: "2026-12-28T00:00:00Z" };
+  const at = (now) => whoHas([issue([claimed])], now);
+  assert.match(at("2026-12-29T03:00:00Z"), /^`drain-1` has it, waiting until 2026-12-30 19:00 UTC: .*Waiting for its coordinator to hand it on\. It isn't free to take\.$/u);
+  assert.match(at("2026-12-30T20:00:00Z"), /^`drain-1` has it, and was to look again by 2026-12-30 19:00 UTC: /u);
+  assert.match(at("2026-12-30T22:00:00Z"), /Nobody has it/u);
+  assert.equal(claimOn([said(waits("2027-02-30T10:00Z"), "2026-12-25T03:00:00Z")]).wait, null);
+  assert.match(whoHas([issue([claim("drain-1", "2026-12-25T03:00:00Z")])], "2026-12-29T03:00:00Z"), /Nobody has it/u);
+});
+
+test("a wait counts on any claim its holder made since it took the issue, and brings nothing back once another claim replaced a lapsed one", () => {
+  const waits = { ...said("Claimed by a: building this now.\n\nBlocked: Sam has to renew it.\nLook again by: 2026-12-30T19:00Z\n\n<!-- ouro-claim: a -->", "2026-12-25T03:00:00Z"), updatedAt: "2026-12-29T00:00:00Z" };
+  const at = (...comments) => whoHas([issue([waits, ...comments])], "2026-12-29T03:00:00Z");
+  const post = (body, when) => said(`${body}\n\n<!-- ouro-${body.startsWith("Released") ? "claim-release" : "claim"}: ${/by (\w)/.exec(body)[1]} -->`, when);
+  assert.match(at(post("Claim renewed by a: still working on this.", "2026-12-25T04:30:00Z")), /^`a` has it, waiting until/u);
+  assert.doesNotMatch(at(post("Claimed by b: building this now.", "2026-12-25T09:00:00Z")), /has it/u);
+  assert.match(at(post("Claimed by b: building this now.", "2026-12-29T02:00:00Z")), /^`b` has it/u, "a claim written by hand takes it");
+  assert.doesNotMatch(at(post("Released by a.", "2026-12-25T04:00:00Z"), post("Claimed by a: building this now.", "2026-12-25T05:00:00Z")), /`a` has it/u);
 });

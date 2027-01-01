@@ -20,8 +20,8 @@ set -uo pipefail
 export NO_COLOR=1 CLICOLOR_FORCE=0 GH_FORCE_TTY=
 help() {
   cat <<'HELP'
-gh ouro-pr watch <pull request or run>... [--any] [--for <minutes>] [--checks] [--comments | --since <time>] [--skip <app or link>] [--hear <pull request>]
-  Waits until each has merged or passed, or one needs you, and says which. Name each by its number or link.
+gh ouro-pr watch <pull request or run>... [--all] [--for <minutes>] [--checks] [--comments | --since <time>] [--skip <app or link>] [--hear <pull request>]
+  Waits until the first has merged or passed, or one needs you, says which, and prints a command to watch the rest. Name each by its number or link.
     gh ouro-pr watch 12 34
     gh ouro-pr watch https://github.com/<owner>/<repo>/pull/12 https://github.com/<owner>/<repo>/actions/runs/345
     gh ouro-pr watch 12 34 --comments
@@ -30,7 +30,8 @@ gh ouro-pr watch <pull request or run>... [--any] [--for <minutes>] [--checks] [
   A failed check that isn't required ends the wait only when a required one in the same workflow run has yet to report.
   It prints nothing while it waits, so run it in the background, or give it a --for shorter than your command's time limit.
   Short waits one after another cost about what one long one does: go on with the command each prints.
-  --any exits 0 when one has merged or passed, names it, and prints a command to watch the rest. One needing you still exits 1.
+  --all waits until every one has merged or passed, for when you have nothing to do before the last. One needing you still ends it. Without
+  it, name only those whose merge gives you something to do, because each one that merges ends a wait. --any, the old name for that, still works.
   --checks waits only for a pull request's checks: it ends when they have all passed, though nothing is set to merge it, and
   as soon as one fails, required or not.
   --comments also ends it, with 1, within about two minutes of new words on one of the pull requests: a comment, a review or a line
@@ -41,14 +42,14 @@ gh ouro-pr watch <pull request or run>... [--any] [--for <minutes>] [--checks] [
   --skip leaves out what one app writes, by its name (queue-status for queue-status[bot]), when all it posts is a status on a
   timer, or one comment by its link, such as your own answer; a review's link covers its line comments. Name each with a --skip of its own.
   --hear <pull request> only listens to that one: its words and approvals end the wait, and nothing is said of its checks. It doesn't
-  hold up the others: the wait is over when those have merged or passed, or when somebody writes on one of them, as with --comments. By
+  hold up the others: the wait is over when the first of those has merged or passed, or with --all every one, or when somebody writes on one of them, as with --comments. By
   itself it lasts until the pull request merges or closes.
   Use it for one that has already ended a wait, that waits for somebody else, or whose job you're waiting for:
     gh ouro-pr watch https://github.com/<owner>/<repo>/actions/runs/345 --hear 12
   The command it prints to go on uses it for those that ended this wait.
   It ends once the agent that started it has gone, since nobody would hear the answer, and the command it was part of ends with
   it. To let one outlive its agent, send its output to a file of yours.
-  Exit codes: 0 all merged or passed, or one did with --any; 1 one needs you or somebody wrote, even beside a merge, and the last lines say what, and which are still going;
+  Exit codes: 0 one merged or passed, or with --all every one; 1 one needs you or somebody wrote, even beside a merge, and the last lines say what, and which are still going;
   2 it can't tell what to watch, or gh isn't signed in as it starts; 4 --for ran out; 5 the agent that started it has gone; 6 it goes on without you.
   Once it has looked, a refused sign-in doesn't end it: it says so, and looks again by itself when gh's sign-in works. One from
   GH_TOKEN or GITHUB_TOKEN can't be renewed while it waits, so there a refusal ends it with 2.
@@ -62,13 +63,16 @@ quiet_every=10 # with REST only: looks between two of a pull request by itself, 
 sure_every=20 # looks between two judgements of a pull request that needs one and hasn't changed in the shared answer
 say() { printf '%s %s\n' "$(date -u +%H:%MZ)" "$*"; }
 
-items=() minutes="" only_checks="" merge_checks="" any="" heard_until="" from_now="" skips="" skipped='""' to_hear=" "
+items=() minutes="" only_checks="" merge_checks="" any=1 heard_until="" from_now="" skips="" skipped='""' to_hear=" "
+# Until December 2026 a wait on several was for every one, and one from then that this goes on with says neither --any nor --all.
+[ -z "${OURO_WATCH_SO_FAR:-}" ] || any=""
 a_time='^20[0-9]{2}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]Z$'
 while [ $# -gt 0 ]; do
   case $1 in
     --for) minutes=${2:-}; case $minutes in ''|*[!0-9]*) echo "watch: --for needs a number of minutes" >&2; exit 2 ;; esac; minutes=$((10#$minutes)); shift 2 ;;
     --checks) only_checks=1; shift ;;
     --any) any=1; shift ;;
+    --all) any=""; shift ;;
     --comments) [ -n "$heard_until" ] || from_now=1; shift ;;
     --since) heard_until=${2:-} from_now=""
       # GitHub's clock can be a little ahead of this one, and a time further on would hear nothing.
@@ -88,7 +92,7 @@ while [ $# -gt 0 ]; do
       shift 2 ;;
     --merge-checks) only_checks=1; merge_checks=1; shift ;;
     -h|--help) help; exit 0 ;;
-    -*) echo "watch: it takes pull requests, runs, --any, --for <minutes>, --checks, --comments, --since <time>, --skip <app or link> and --hear <pull request>, not $1" >&2; exit 2 ;;
+    -*) echo "watch: it takes pull requests, runs, --all, --for <minutes>, --checks, --comments, --since <time>, --skip <app or link> and --hear <pull request>, not $1" >&2; exit 2 ;;
     *) items+=("$1"); shift ;;
   esac
 done
@@ -449,7 +453,7 @@ commits(last:1){nodes{commit{statusCheckRollup{contexts(first:1){checkRunCountsB
     # One that a new state of GitHub's falls in is "stopped", and judge knows better.
     piece=$(jq -r '(.data // error("refused")) | to_entries[] | select(.value.pullRequest) | .key[1:] as $n | .value.pullRequest
       | [(.commits.nodes[0].commit.statusCheckRollup.contexts // {}) | (.checkRunCountsByState, .statusContextCountsByState)[]? | select(.count > 0)] as $checks
-      | [$n, .state, .mergeStateStatus, .headRefOid, .isDraft, (if .mergeQueueEntry then "queued" elif .autoMergeRequest then "auto" else "" end), (.timelineItems.nodes[0].createdAt // ""),
+      | [$n, .state, .mergeStateStatus, .headRefOid, .isDraft, (if .mergeQueueEntry.state == "UNMERGEABLE" then "stuck" elif .mergeQueueEntry then "queued" elif .autoMergeRequest then "auto" else "" end), (.timelineItems.nodes[0].createdAt // ""),
          ([$checks[] | select(.state | IN("SUCCESS", "SKIPPED", "NEUTRAL", "COMPLETED", "PENDING", "QUEUED", "IN_PROGRESS", "EXPECTED") | not) | .count] | add // 0),
          (any($checks[]; .state | IN("PENDING", "QUEUED", "IN_PROGRESS", "EXPECTED")))] | map(tostring) | join("|")' "$heard/told.$n") || return 1
     while IFS= read -r line; do [ -z "$line" ] || out+="${names[${line%%|*}]}|${line#*|}"$'\n'; done <<<"$piece"
@@ -515,20 +519,41 @@ checks() {
 # puts in $answer the environments that list somebody to approve, or nothing. $1 is the run's address.
 approvers() { look "$1/pending_deployments" '[.[] | select((.reviewers // []) | length > 0) | .environment.name] | unique | join(", ")'; }
 
+queue_failed_checks() {
+  # shellcheck disable=SC2016 # GraphQL variables, not shell ones
+  gh api graphql --paginate -f owner="${1%%/*}" -f repo="${1#*/}" -f oid="$2" -f endCursor="$3" -f query='
+    query($owner:String!,$repo:String!,$oid:GitObjectID!,$endCursor:String){repository(owner:$owner,name:$repo){
+      object(oid:$oid){... on Commit{statusCheckRollup{contexts(first:100,after:$endCursor){pageInfo{hasNextPage endCursor} nodes{
+        ... on CheckRun{name conclusion detailsUrl checkSuite{workflowRun{url}}}
+        ... on StatusContext{context state targetUrl}
+      }}}}}}}' --jq '.data.repository.object.statusCheckRollup.contexts.nodes[]?
+        | select((.conclusion // .state // "") | IN("FAILURE","ERROR","CANCELLED","TIMED_OUT","ACTION_REQUIRED","STARTUP_FAILURE"))
+        | ((.name // .context // "check") | gsub("[[:cntrl:]]"; " ")) as $name
+        | (.checkSuite.workflowRun.url // .detailsUrl // .targetUrl // "") as $url
+        | $name + (if $url == "" then "" else " (" + $url + ")" end)' |
+    jq -Rrs 'split("\n") | map(select(. != "")) | join(", ")'
+}
+
 # question <repository> <pull request> <sign-in or nothing>: asks GraphQL. Runs in a $(...), so the sign-in stays there.
 question() {
+  local got kind oid cursor extra seen=""
   [ -z "$3" ] || export GH_TOKEN=$3
+  # Aliased queue pagination leaves gh --paginate following only the pull request's own checks.
   # shellcheck disable=SC2016 # GraphQL variables, not shell ones
-  gh api graphql --paginate -f owner="${1%%/*}" -f repo="${1##*/}" -F number="$2" -f query='
+  got=$(gh api graphql --paginate -f owner="${1%%/*}" -f repo="${1##*/}" -F number="$2" -f query='
 query($owner:String!,$repo:String!,$number:Int!,$endCursor:String){repository(owner:$owner,name:$repo){pullRequest(number:$number){
-  state isDraft mergeStateStatus isCrossRepository files(first:100){totalCount nodes{path}} mergeQueue{id} reviewDecision reviewThreads(last:50){nodes{isResolved}} autoMergeRequest{enabledAt} mergeQueueEntry{state}
+  state isDraft mergeStateStatus isCrossRepository files(first:100){totalCount nodes{path}} mergeQueue{id} reviewDecision reviewThreads(last:50){nodes{isResolved}} autoMergeRequest{enabledAt} mergeQueueEntry{state mergeQueue{configuration{mergingStrategy}}
+    headCommit{oid statusCheckRollup{state contexts(first:100){queuePage:pageInfo{more:hasNextPage cursor:endCursor} nodes{
+      ... on CheckRun{name conclusion detailsUrl checkSuite{workflowRun{url}}}
+      ... on StatusContext{context state targetUrl}
+    }}}}}
   baseRef{refUpdateRule{requiredStatusCheckContexts} rules(first:50){nodes{parameters{... on RequiredStatusChecksParameters{requiredStatusChecks{context}}}}}}
   timelineItems(last:1,itemTypes:[REMOVED_FROM_MERGE_QUEUE_EVENT]){nodes{... on RemovedFromMergeQueueEvent{createdAt reason}}}
   commits(last:1){nodes{commit{committedDate statusCheckRollup{contexts(first:100,after:$endCursor){pageInfo{hasNextPage endCursor} nodes{
     ... on CheckRun{name startedAt status conclusion isRequired(pullRequestNumber:$number) checkSuite{status workflowRun{databaseId event workflow{name databaseId}}}}
     ... on StatusContext{name:context startedAt:createdAt conclusion:state isRequired(pullRequestNumber:$number)}}}}}}}}}}' --jq '
     .data.repository.pullRequest | .commits.nodes[0].commit as $head | (.timelineItems.nodes[0] // {}) as $out
-    | (["pull", .state, .mergeStateStatus, (.isDraft | tostring), (if .mergeQueueEntry then "queued" elif .autoMergeRequest then "auto" else "" end),
+    | (["pull", .state, .mergeStateStatus, (.isDraft | tostring), (if .mergeQueueEntry.state == "UNMERGEABLE" then "stuck" elif .mergeQueueEntry then "queued" elif .autoMergeRequest then "auto" else "" end),
         # Out of the queue since the last commit, and not put back since. Merging takes it out too.
         (if .mergeQueueEntry == null and ($out.createdAt // "") > $head.committedDate and ($out.createdAt // "") > (.autoMergeRequest.enabledAt // "") and (($out.reason // "") | ascii_downcase) != "merged" then ($out.reason // "removed") else "" end), ($out.createdAt // ""),
         # The merge keeper (tools/rearm-merges) cannot update a fork, or a pull request that changes a workflow file, and gives
@@ -536,7 +561,25 @@ query($owner:String!,$repo:String!,$number:Int!,$endCursor:String){repository(ow
         (if .mergeQueue or .isCrossRepository or (.files.totalCount // 0) > 100 or any(.files.nodes[]?; .path | startswith(".github/workflows/")) then "by hand" elif (.reviewDecision | IN("REVIEW_REQUIRED", "CHANGES_REQUESTED")) or any(.reviewThreads.nodes[]?; .isResolved == false) then "review" else "" end)] | @tsv),
       # The checks rulesets require, and those of a branch protected the older way.
       (.baseRef | (.rules.nodes[]? | .parameters.requiredStatusChecks[]?.context), .refUpdateRule.requiredStatusCheckContexts[]? | ["must", ., @uri] | @tsv),
-      ($head.statusCheckRollup.contexts.nodes[]? | ["check", (.startedAt // "9"), ((.checkSuite.workflowRun.workflow.name // "") + "/" + .name), (.conclusion // if .status == "WAITING" then "WAITING" else "PENDING" end), (.isRequired | tostring), .name, (.checkSuite.workflowRun.databaseId // "" | tostring), (.checkSuite.workflowRun.event // ""), (.checkSuite.status // ""), (.checkSuite.workflowRun.workflow.databaseId // "" | tostring)] | @tsv)' 2>&1
+      (select(.mergeQueueEntry.state == "UNMERGEABLE") | .mergeQueueEntry
+        | (if has("headCommit") and .headCommit == null then "conflict" elif .headCommit.statusCheckRollup.state == "FAILURE" then "failed" else "unknown" end) as $reason
+        | [.headCommit.statusCheckRollup.contexts.nodes[]?
+          | select((.conclusion // .state // "") | IN("FAILURE","ERROR","CANCELLED","TIMED_OUT","ACTION_REQUIRED","STARTUP_FAILURE"))
+          | ((.name // .context // "check") | gsub("[[:cntrl:]]"; " ")) as $name
+          | (.checkSuite.workflowRun.url // .detailsUrl // .targetUrl // "") as $url
+          | $name + (if $url == "" then "" else " (" + $url + ")" end)] as $failed
+        | ["queue", $reason, (.mergeQueue.configuration.mergingStrategy // ""), (if $failed | length == 0 then "failed check details are unavailable" else $failed | join(", ") end)] | @tsv),
+      (select(.mergeQueueEntry.state == "UNMERGEABLE" and .mergeQueueEntry.headCommit.statusCheckRollup.state == "FAILURE" and .mergeQueueEntry.headCommit.statusCheckRollup.contexts.queuePage.more == true)
+        | ["queue-more", .mergeQueueEntry.headCommit.oid, .mergeQueueEntry.headCommit.statusCheckRollup.contexts.queuePage.cursor] | @tsv),
+      ($head.statusCheckRollup.contexts.nodes[]? | ["check", (.startedAt // "9"), ((.checkSuite.workflowRun.workflow.name // "") + "/" + .name), (.conclusion // if .status == "WAITING" then "WAITING" else "PENDING" end), (.isRequired | tostring), .name, (.checkSuite.workflowRun.databaseId // "" | tostring), (.checkSuite.workflowRun.event // ""), (.checkSuite.status // ""), (.checkSuite.workflowRun.workflow.databaseId // "" | tostring)] | @tsv)' 2>&1) || { printf '%s\n' "$got"; return 1; }
+  while IFS=$'\t' read -r kind oid cursor; do
+    [ "$kind" = queue-more ] && [ "$seen" != "$oid" ] || continue
+    seen=$oid
+    extra=$(queue_failed_checks "$1" "$oid" "$cursor" 2>&1) || { printf '%s\n' "$extra"; return 1; }
+    [ -n "$extra" ] || continue
+    got=$(jq -Rr --arg extra "$extra" 'split("\t") | if .[0] == "queue" then .[3] = (if .[3] == "failed check details are unavailable" then $extra else .[3] + ", " + $extra end) else . end | join("\t")' <<<"$got")
+  done <<<"$got"
+  printf '%s\n' "$got"
 }
 # A cancelled workflow can finish an always-running gate as a failure before its replacement has even made that gate.
 # Check the run itself and all newer runs of the same workflow and commit, not just checks with the same name.
@@ -621,6 +664,7 @@ judge() {
   answer=$(sort -t$'\t' -k1,1r -k2,2 <<<"$got" | awk -F'\t' -v only_checks="$only_checks" -v repo="$1" '
     function add(list, name) { return list == "" ? name : index(", " list ", ", ", " name ", ") ? list : list ", " name }
     $1 == "pull" { state = $2; merge = $3; draft = $4; itself = $5; out = $6; left = $7; hand = $8 }
+    $1 == "queue" { queue_reason = $2; queue_strategy = $3; queue_failed = $4 }
     $1 == "check" && $2 != "9" && (began == "" || $2 < began) { began = $2 }
     # Nothing but this stands between --checks and a merge, so a run for a push never stands in for one for the pull request.
     only_checks { $3 = $8 "/" $3; if ($4 == "STALE") $4 = "FAILURE" }
@@ -642,10 +686,14 @@ judge() {
       if (state == "MERGED") print "good merged"
       else if (state == "CLOSED") print "you closed without merging"
       else if (state != "OPEN") print "wait"
+      else if (itself == "stuck" && queue_reason == "failed") print (bad != "" || early != "" || merge == "DIRTY" ? "you" : "idle") " in the merge queue, where GitHub calls it UNMERGEABLE: its queue build failed: " queue_failed "." (queue_strategy == "HEADGREEN" ? " In this HEADGREEN queue, it can stay queued and still merge if a build behind it passes, unless the failure is its own." : "") (bad != "" ? " Its own required checks failed: " bad ". Fix those rather than leaving it queued." : "") (early != "" ? " Its own check failed: " early ". Required, in the same run and not reported yet: " later ", which may depend on it. To wait for that run anyway: gh ouro-pr watch" runs : "") (merge == "DIRTY" ? " The pull request also conflicts with its base branch." : "")
+      else if (itself == "stuck" && queue_reason == "unknown") print (bad != "" || early != "" || merge == "DIRTY" ? "you" : "idle") " in the merge queue, where GitHub calls it UNMERGEABLE, but the reason is not known." (bad != "" ? " Its own required checks failed: " bad "." : "") (early != "" ? " Its own check failed: " early ". Required, in the same run and not reported yet: " later ", which may depend on it. To wait for that run anyway: gh ouro-pr watch" runs : "") (merge == "DIRTY" ? " The pull request also conflicts with its base branch." : "")
       else if (merge == "DIRTY") print "you conflicts with its base branch"
       else if (bad != "") print "you failed: " bad
       else if (out != "") print "you taken out of the merge queue (" out "): read its queue run before you queue it again"
       else if (early != "") print "you failed: " early ". Required, in the same run and not reported yet: " later ", which may depend on it. To wait for that run anyway: gh ouro-pr watch" runs
+      # It may only be waiting for one ahead of it to leave, so this is told once a later look agrees.
+      else if (itself == "stuck") print "idle in the merge queue, where GitHub calls it UNMERGEABLE: it conflicts with its base branch or with one ahead of it. To see which commit: gh ouro-pr status"
       else if (running || itself == "queued") {
         print (merge == "UNKNOWN" ? "wait, unsure" : "wait")
         for (r in lost) {
@@ -722,7 +770,7 @@ glance() {
   # GitHub forgets it whenever the base branch moves, and works it out again. That's no news.
   if [ "$merge" = UNKNOWN ] && [ -n "${merges[$i]}" ]; then merge=${merges[$i]}; else merges[i]=$merge; fi
   known="$state $merge $draft $itself $out $stopped $running"
-  if [ "$state$stopped$running" = OPEN0true ] && [ "$merge" != DIRTY ] && [ -z "$out" ]; then all_well "$i"; settled "$i"; told_seen[i]=$known; return 0; fi
+  if [ "$state$stopped$running" = OPEN0true ] && [ "$merge" != DIRTY ] && [ -z "$out" ] && [ "$itself" != stuck ]; then all_well "$i"; settled "$i"; told_seen[i]=$known; return 0; fi
   if told_the_same "$i"; then told_seen[i]=$known; fi # the first look judged by it
   if [ "$known" = "${told_seen[$i]}" ]; then
     if [ -n "${idle[$i]}" ] && [ "$merge" != UNKNOWN ]; then [ $((turns[i] - idle_at[i])) -ge "$checks_every" ] || return 0
@@ -923,10 +971,10 @@ go_on() {
     [ "${kinds[$i]}" = run ] || since=" --since $next_from$skips$ahead"
   done
   [ -n "$links$listens" ] || return 0
-  [ -z "$any" ] || flags+=" --any"
+  [ -n "$any" ] || flags+=" --all"
   [ -z "$only_checks" ] || flags+=" --checks"
   [ -z "$minutes" ] || flags+=" --for $minutes"
-  if [ "${1:-}" = all ]; then say "nothing is left to wait for. To only listen for more words: gh ouro-pr watch$listens${only_checks:+ --checks}${minutes:+ --for $minutes}$since"
+  if [ "${1:-}" = all ]; then say "nothing is left to wait for. To only listen for more words: gh ouro-pr watch$listens$flags$since"
   else say "to go on waiting: gh ouro-pr watch$links$listens$flags$since"; fi
   [ -z "$listens" ] || say "--hear only listens, and says nothing of the checks there: once you've changed one that has --hear, name it without that, and its checks count again"
   [ -z "$told_of" ] || say "if you answer first, add --skip <the link of your answer>, one for each, or it ends the wait"
@@ -947,7 +995,7 @@ resumed() {
     fi
   done
   [ -z "$minutes" ] || again+=(--for "$minutes")
-  [ -z "$any" ] || again+=(--any)
+  if [ -n "$any" ]; then again+=(--any); else again+=(--all); fi
   # shellcheck disable=SC2086,SC2206 # flags and words that --skip has checked, without spaces or patterns
   [ -z "$heard_until" ] || again+=(--since "$heard_until" $skips)
   if [ -n "$merge_checks" ]; then again+=(--merge-checks); elif [ -n "$only_checks" ]; then again+=(--checks); fi
@@ -1171,7 +1219,7 @@ while :; do
     elif [ -n "$heard_until" ]; then go_on
     elif [ "${#rest[@]}" -gt 0 ]; then
       printf -v rest_command '%s ' "${rest[@]}"
-      say "to watch the rest: gh ouro-pr watch ${rest_command% }"
+      say "to watch the rest: gh ouro-pr watch ${rest_command% }${only_checks:+ --checks}${minutes:+ --for $minutes}"
     fi
     exit 0
   fi
