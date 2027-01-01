@@ -482,7 +482,7 @@ warn_queue_replay() {
   say "If you pushed this branch's last commit yourself, keep the pull request. Make it one commit on the latest $target, resolve what conflicts, check the diff and retest. GitHub takes the push once it's out of the queue:"
   say "  git fetch origin && git reset --soft \"\$(git merge-base HEAD origin/$quoted)\" && git commit && git rebase origin/$quoted"
   say "  git push --force-with-lease=<branch>:<the commit you last pushed> origin <branch>"
-  say "If you only fetched that commit, it may be another agent's: use git merge --squash with the PR head on a fresh branch from $target, and gh ouro-pr --base $quoted with \"Replaces #<the old one>\" in the description."
+  say "If you claimed the pull request after the merge keeper offered it, do the same, and name the commit its branch was at when you claimed it. Otherwise a commit you only fetched may be another agent's: use git merge --squash with the PR head on a fresh branch from $target, and gh ouro-pr --base $quoted with \"Replaces #<the old one>\" in the description."
 }
 
 # The issues a pull request is for: those its body closes, fixes or resolves, and those it refs or relates to. Reads the
