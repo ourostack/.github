@@ -51,6 +51,7 @@
 #   gh ouro-pr status <issue-or-pr> --claim              # for programs: "ouro-claim-reader 2", then the claim line an issue gets
 #   gh ouro-pr claim <issue> [--as name]                  # assigns you to it and keeps your claim in git, without a comment
 #   gh ouro-pr claim <issue> --handing-out                # claims it to find a worker for it: the claim says nobody has started
+#   gh ouro-pr claim <issue> --handing-out -- <command>   # the same, then starts the worker with <command>, and lets go if that fails
 #   gh ouro-pr claim <issue> --renew                      # renews your own claim after checking the worker
 #   gh ouro-pr claim <issue> --says "<notes>"             # puts your notes in your claim, in place of the ones before
 #   gh ouro-pr claim <issue> --take-over "<reason>" --from <holder> # takes over the named holder's claim
@@ -1145,6 +1146,7 @@ lose() {
   holder=$(claimant_user "$held" "$looked")
   if [ -n "$mine" ] && [ -n "$user_login" ] && [ -n "$holder" ] && [ "$holder" != "$user_login" ] && [[ ",$4," != *",$user_login,"* ]]; then unassign_user "$name" "$n" "$session"; fi
   [ -z "$mine" ] || came="so your claim was taken back"
+  claim_tried="" # nothing of this run's is left
   if [ -z "$held" ]; then say "#$n was released just before $renewal, so nothing was renewed. Nobody holds it now."; exit "$let_go"
   elif [ "${renew_claim:-0}" = 1 ]; then say "$held holds #$n ($held_since, $held_at), so your claim wasn't renewed. Leave it to them; there is nothing to release."
   elif [ "$held" = "$replaces" ]; then say "$held still has #$n: they claimed it again ($held_since, $held_at). Leave it to them and take another issue; there is nothing to release."
@@ -1377,6 +1379,9 @@ claims_git() {
 # (OURO_PR_CLAIMS_WAIT), because one took up to 18 on a busy Mac. The first without an answer is the last, so a silent GitHub costs that
 # once. When it was a push, it asks GitHub whether the commit is there. If it isn't, it may still come, so unsure then has its link.
 unsure=""
+# The session whose claim free_unstarted releases. Once its worker's own claim is there, nothing is written and it returns 7. GitHub takes a push only
+# onto the commits this looked at, so a worker that claims in the meantime keeps its claim.
+letting_go=""
 write_claim() {
   local name=$1 n=$2 url="${OURO_PR_CLAIMS_GIT:-https://github.com}/$1.git" dir _ tip prev at tree commit="" text wrote=1 git_seconds=${OURO_PR_CLAIMS_WAIT:-45}
   shift 2
@@ -1394,6 +1399,7 @@ write_claim() {
         [ "$wrote" = 0 ] || break
         wrote=1
       fi
+      if [ -n "$letting_go" ] && git --git-dir="$dir/git" log --format=%B refs/tip 2>/dev/null | grep -E "^(Claimed by ${letting_go//./\\.}: building this now|Claim renewed by ${letting_go//./\\.}: )" >/dev/null; then wrote=7; break; fi
       at=$(github_epoch) && [ -n "$at" ] || break
       [ "$at" -ge "$prev" ] || at=$prev
       commit=$tip
@@ -1638,7 +1644,7 @@ post_claim() {
   fi
   read_user "$name"
   for round in 1 2 3; do
-    got=0; guard=$session
+    got=0; guard=$session claim_tried=1
     keep_claim "$name" "$n" "$4" "$5" || got=$?
     guard=""
     case $got in
@@ -2571,6 +2577,11 @@ do_claim() {
   IFS='|' read -r issue_state assigned <<<"$issue_state"
   [ "$issue_state" = open ] || { say "#$n is $issue_state: nothing to claim."; exit 2; }
   events=$(issue_events "$name" "$n") || { say "could not read #$n's comments, so nothing was claimed."; exit 1; }
+  # A worker of an earlier start can still turn up. Under a name of its own it's refused once somebody else has the issue.
+  if [ "$starts" = 1 ] && awk -F'|' -v session="$session" '$1 ~ /^(claim|by|takeover|handed|release)$/ && $2 == session { found = 1 } END { exit !found }' <<<"$events"; then
+    say "$session has claimed #$n before, and each start needs a name of its own: with the same one, a late worker and a new one would both be let in. Nothing was claimed. Give --as and the worker a new name, such as $session-2."
+    exit 2
+  fi
   find_saved_work "$name" "$n" "$events"
   status=$(printf '%s\n' "$events" | claim_status "$now" "$claim_lapse_seconds")
   if [[ $status == "live|$session|"* ]] && [ "$dry" != 1 ]; then settle "$name" "$n" "$session" "$events"; fi
@@ -2716,6 +2727,105 @@ do_claim() {
   say "claimed #$n as $session."
   [[ $posted != */commit/* ]] || say "To add notes to it: gh ouro-pr claim https://github.com/$name/issues/$n --as $session --says \"<all your notes>\". They replace the ones before."
   what_next "$name" "$n" "$session"
+}
+
+# Whether the command that starts a worker tells it to claim number $1 (of $3, when that is known) as session $2, in its words or in a file one of them names. A worker that
+# isn't told both can't make the claim its own, and one for an issue and its pull request has to claim each.
+names_worker() {
+  local repo=${3:-[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+} word file say_so
+  [ -z "${3:-}" ] || repo=${3//./\\.}
+  say_so="ouro-pr(\\.sh)?[\"']? claim [\"'<]?(https://github\\.com/$repo/issues/|($repo)?#)?$1[\"'>]? --as [\"']?${2//./\\.}(\$|[^A-Za-z0-9._-]|\\.(\$|[^A-Za-z0-9._-]))"
+  if [[ "${start_command[*]}" =~ $say_so ]]; then return 0; fi
+  for word in "${start_command[@]}"; do
+    for file in "$word" "${word#*=}" "${word#@}"; do
+      if [ -f "$file" ] && grep -E -- "$say_so" "$file" >/dev/null 2>&1; then return 0; fi
+    done
+  done
+  return 1
+}
+
+# Claims issue $2 of $1 as $3 and runs the command that starts its worker, then exits as that did. However this ends, unless the command succeeded, it
+# lets go of a claim that no worker has made its own. Callers that did so themselves, in a later step, kept issues for up to 40 minutes that nobody was on.
+start_worker() {
+  local got=0 signal
+  worker_started=""
+  # shellcheck disable=SC2064 # the issue is known now
+  trap "$(printf 'let_go_unless_started $? %q %q %q' "$1" "$2" "$3")" EXIT
+  # shellcheck disable=SC2064 # as above
+  for signal in INT:130 TERM:143 HUP:129; do trap "exit ${signal#*:}" "${signal%:*}"; done
+  do_claim "$1" "$2" "$3"
+  # Another run made the same claim at the same moment, and starts the worker. Of two in comments the first does.
+  [ -n "$already" ] || [[ "$mine " == *" $(awk -F'|' -v who="$3" '($1 == "claim" || $1 == "takeover") && $2 == who { print $6; exit }' <<<"$looked") "* ]] || already=1
+  if [ -n "$already" ]; then say "another run has just claimed #$2 as $3, so this one starts nobody."; exit 1; fi
+  trap : INT TERM HUP # stopped while the command runs, it goes by how that ends
+  # gh's wrapper on our Macs sets GH_DEBUG for its own count, and the command's own gh would then print every request.
+  env -u GH_DEBUG "${start_command[@]}" || got=$?
+  [ "$got" != 0 ] || worker_started=1
+  exit "$got"
+}
+let_go_unless_started() {
+  local ended=$1 name=$2 n=$3 session=$4 try got
+  trap : INT TERM HUP
+  # A run stopped while it pushes doesn't know whether GitHub took the claim, so anything but a claim never tried is looked up.
+  if [ -n "$worker_started" ] || [ -n "$already" ] || [ -z "$claim_tried" ]; then leave; exit "$ended"; fi
+  for try in 1 2 3; do
+    [ "$try" = 1 ] || sleep "${OURO_PR_LET_GO_WAIT:-$((try * 20))}" || true
+    got=0
+    (free_unstarted "$name" "$n" "$session" "$ended") || got=$?
+    case $got in
+      0) leave; exit "$ended" ;;
+      3) ;; # It may have been stopped before it heard that GitHub took the claim, which can take a moment to show.
+      7) leave; say "no worker was started on #$n, or its start ended with exit $ended, but a worker has claimed it as $session, so it wasn't let go. See who has it: gh ouro-pr status https://github.com/$name/issues/$n"; exit "$ended" ;;
+    esac
+  done
+  leave
+  [ "$got" != 3 ] || { say "no worker was started on #$n (exit $ended), and it doesn't show a claim by $session. If one still appears, run this: gh ouro-pr release https://github.com/$name/issues/$n --as $session \"no worker started\""; exit "$ended"; }
+  say "no worker was started on #$n (exit $ended), and the claim couldn't be released. Run this: gh ouro-pr release https://github.com/$name/issues/$n --as $session \"no worker started\""
+  exit "$ended"
+}
+# Whether a worker has claimed as session $1, by claim_events lines on stdin. Each start has a name of its own, so any claim in it but the run's is a worker's.
+worker_claimed() {
+  awk -F'|' -v who="$1" '$1 == "handing" { handing[$6] = 1 } ($1 == "claim" || $1 == "takeover" || $1 == "handed") && $2 == who { made[$6] = 1 } END { for (at in made) if (!(at in handing)) exit 0; exit 1 }'
+}
+# Releases issue $2 for session $3 unless a worker has claimed it. Returns 3 when that session doesn't hold it, and 7 when a worker has it.
+free_unstarted() {
+  local name=$1 n=$2 session=$3 events who got=0 released words
+  words=$(printf 'Released by %s: no worker started. What starts one ended with exit %s, and no worker had claimed this. One that still turns up has to claim it first, as anybody else does.\n\n<!-- ouro-claim-release: %s -->' "$session" "$4" "$session")
+  unstarted_or_stop() {
+    events=$(claim_events "$name" "$n") || exit 1
+    IFS='|' read -r _ who _ <<<"$(claim_status "$(now_epoch)" "$claim_lapse_seconds" <<<"$events")"
+    if [ -z "$who" ] && awk -F'|' -v who="$session" '$1 == "release" && $2 == who { found = 1 } END { exit !found }' <<<"$events"; then
+      # An earlier try's release landed without an answer, or the worker let it go.
+      read_user "$name"; [ -z "$user_login" ] || unassign_user "$name" "$n" "$session"
+      exit 0
+    fi
+    [ "$who" = "$session" ] || exit 3
+    ! worker_claimed "$session" <<<"$events" || exit 7
+  }
+  unstarted_or_stop
+  guard="" judged="" # a run stopped while it claimed still has these, and then git would be asked whether it may claim
+  letting_go=$session
+  write_claim "$name" "$n" "$words" || got=$?
+  letting_go=""
+  case $got in
+    0) ;;
+    7) exit 7 ;;
+    *) unstarted_or_stop # git may have taken 45 seconds to say nothing
+      issue_comment "$name" "$n" "$words" "it was not released" ;;
+  esac
+  released=$posted
+  # A worker that claimed between the last look and the release was told that the issue is its own. So the release goes, not the claim.
+  if events=$(claim_events "$name" "$n") && worker_claimed "$session" <<<"$events"; then
+    if [ -z "$(claim_status "$(now_epoch)" "$claim_lapse_seconds" <<<"$events")" ]; then undo_release "$name" "$n" "$released"; fi
+    exit 7
+  fi
+  say "released #$n ($released), because no worker started."
+  read_user "$name"
+  [ -z "$user_login" ] || unassign_user "$name" "$n" "$session"
+}
+undo_release() {
+  if [[ $3 == */commit/* ]]; then write_claim "$1" "$2" "ouro-claim withdraws ${3##*/}"
+  else gh api --method DELETE "repos/$1/issues/comments/${3##*#issuecomment-}" --silent; fi || say "a worker claimed #$2 just as it was released, and the release ($3) couldn't be taken back. Have it claim again."
 }
 
 # Reads what this folder, a clone of $1, shows of the work a session leaves behind. Sets left_note, for the release, and
@@ -2944,7 +3054,8 @@ little_allowance() {
 }
 
 main() {
-title="" body_file="" base="" dry=0 merge_pr="" wait_pr="" stay_for="" take_out=0 wait_for="" done_waiting="" hold="" as="" probe=0 claim_cmd="" claim_issue="" claim_repo="" left="" to="" takes="" take_over="" take_over_from="" take_over_set=0 renew_claim=0 says_set=0 claim_says="" handing_out="" building="" selected_repo="" command=""
+title="" body_file="" base="" dry=0 merge_pr="" wait_pr="" stay_for="" take_out=0 wait_for="" done_waiting="" hold="" as="" probe=0 claim_cmd="" claim_issue="" claim_repo="" left="" to="" takes="" take_over="" take_over_from="" take_over_set=0 renew_claim=0 says_set=0 claim_says="" handing_out="" starts=0 building="" selected_repo="" command=""
+start_command=() already="" worker_started="" claim_tried=""
 extra=()
 repo_args=()
 # `gh ouro-pr <command> --help`: that command's own help.
@@ -2989,7 +3100,7 @@ gh ouro-pr wait <pr-or-url> "<what>, because <why>" [-R owner/repo] [--which <co
 HELP
       ;;
     claim) cat <<'HELP'
-gh ouro-pr claim <issue> [-R owner/repo] [--as <name>] [--handing-out] [--renew | --says "<notes>" | --take-over "<reason>" --from <holder>]
+gh ouro-pr claim <issue> [-R owner/repo] [--as <name>] [--handing-out [-- <command>]] [--renew | --says "<notes>" | --take-over "<reason>" --from <holder>]
   Claims the issue for this session and assigns it. A number uses -R, GH_REPO, or this folder's repository; use a link without -R.
   The name comes from --as or OURO_SESSION. Another session's live claim refuses, unless --take-over says why
   or nobody has started on it for half an hour.
@@ -2997,6 +3108,10 @@ gh ouro-pr claim <issue> [-R owner/repo] [--as <name>] [--handing-out] [--renew 
   that has been so for half an hour, whoever can start takes an issue with a plain claim, and the worker leaves it to them. The worker's own
   claim, under the name you claimed with or gave it with release --to, changes that to "building this now". So claim first when you're
   handed an issue, even though it's already in your name.
+  With -- <command> it then runs that command, which starts the worker, and exits as it does. If the command fails and no worker has
+  claimed the issue, it lets go at once. Use a new name for each start, and tell the worker to claim with it before anything else.
+  For an issue and its pull request (as https://github.com/<owner>/<repo>/issues/<its number>), the command can be a second gh ouro-pr claim, and the
+  worker claims both. If either is refused or the start fails, it lets go of each one that no worker has claimed.
   To hand your own claim to a named session: gh ouro-pr release <issue> --to <name> "<why>". It posts no comment unless git can't take it.
   Taking another session's claim always posts one: gh ouro-pr claim <issue> --as <name> --take-over "<why>" --from <holder>.
   With --from, take over only if that session still holds the claim; otherwise say who holds it and stop. Always give it: without
@@ -3043,7 +3158,7 @@ HELP
 }
 usage() {
   echo "Usage: gh ouro-pr [--title T] [--body-file F] [--base B] [--as name] [--take-over \"<reason>\"] [--probe] [--dry-run] [gh pr create flags]"
-  echo "       gh ouro-pr claim <issue> [--as name] [--handing-out] [--renew | --says \"<notes>\" | --take-over \"<reason>\" --from holder] | release|unclaim <issue> [\"<what is left>\"] [--as name] [--to name]"
+  echo "       gh ouro-pr claim <issue> [--as name] [--handing-out [-- <command>]] [--renew | --says \"<notes>\" | --take-over \"<reason>\" --from holder] | release|unclaim <issue> [\"<what is left>\"] [--as name] [--to name]"
   echo "       gh ouro-pr watch <pr, run or url>... [--all] [--for <minutes>] [--checks] [--comments | --since <time>] [--skip <app or link>] [--hear <pr>]"
   echo "       gh ouro-pr status <issue-or-pr> [--claim]"
   echo "       gh ouro-pr edit <pr-or-url> [--title T] [--body-file F]"
@@ -3330,7 +3445,7 @@ while [ $# -gt 0 ]; do
   esac
   if [ -n "$command" ] && [[ $1 == -* ]]; then
     case "$command:$1" in
-      *:-R|*:--repo|*:--repo=*|*:--dry-run|*:--help|*:-h|merge:--done-waiting|merge:--which|merge:--hold|wait:--which|wait:--hold|wait:--as|wait:--stay-for|wait:--take-out|claim:--as|claim:--renew|claim:--says|claim:--handing-out|claim:--take-over|claim:--from|release:--as|release:--to|release:--building) ;;
+      *:-R|*:--repo|*:--repo=*|*:--dry-run|*:--help|*:-h|merge:--done-waiting|merge:--which|merge:--hold|wait:--which|wait:--hold|wait:--as|wait:--stay-for|wait:--take-out|claim:--as|claim:--renew|claim:--says|claim:--handing-out|claim:--take-over|claim:--from|claim:--|release:--as|release:--to|release:--building) ;;
       *) say "$command does not take $1"; exit 2 ;;
     esac
   fi
@@ -3380,6 +3495,11 @@ while [ $# -gt 0 ]; do
     --draft|-d) no_drafts ;;
     -h|--help) whole_help; exit 0 ;;
     --) # ends the flags
+      if [ "$command" = claim ] && { [ $# -gt 1 ] || [ "$handing_out" = 1 ]; }; then
+        [ $# -gt 1 ] || { say "-- needs the command that starts the worker. Nothing was claimed."; exit 2; }
+        [ "$handing_out" = 1 ] || { say "a command after -- starts a worker, so it goes with --handing-out. Nothing was claimed."; exit 2; }
+        shift; start_command=("$@"); starts=1; break
+      fi
       [ $# -eq 1 ] || { say "nothing goes after --, and \"$2\" does. Nothing was pushed."; exit 2; }
       shift ;;
     -*)
@@ -3447,6 +3567,13 @@ fi
 [ -z "$take_over_from" ] || [ "$take_over_set" = 1 ] || { say "--from needs --take-over and a reason."; exit 2; }
 [ "$says_set" != 1 ] || [ "$renew_claim$take_over_set" = 00 ] || { say "--says cannot be combined with --renew or --take-over."; exit 2; }
 [ "$renew_claim" != 1 ] || [ "$take_over_set" != 1 ] || { say "--renew cannot be combined with --take-over."; exit 2; }
+if [ "$starts" = 1 ]; then
+  [ "$renew_claim$says_set" = 00 ] || { say "a command that starts a worker cannot be combined with --renew or --says. Nothing was claimed."; exit 2; }
+  [ -z "$session" ] || names_worker "$claim_issue" "$session" "${claim_repo:-$selected_repo}" || {
+    say "the command after -- doesn't tell the worker to claim $claim_issue as $session, in its words or in a file they name, so the worker couldn't make this claim its own. Nothing was claimed. Put this first in what the worker is told: Before anything else, run gh ouro-pr claim https://github.com/<owner>/<repo>/issues/$claim_issue --as $session. If that fails, stop and change nothing."
+    exit 2
+  }
+fi
 
 little_allowance
 
@@ -4027,7 +4154,10 @@ if [ -n "$claim_cmd" ]; then
   elif git remote get-url origin >/dev/null 2>&1; then name=$(origin_repo)
   else say "this folder isn't a clone, so give the issue's link: gh ouro-pr $claim_cmd https://github.com/<owner>/<repo>/issues/$claim_issue"; exit 2; fi
   if [ "$claim_cmd" = claim ]; then
-    if [ "$says_set" = 1 ]; then say_on_claim "$name" "$claim_issue" "$session" "$claim_says"; else do_claim "$name" "$claim_issue" "$session"; fi
+    if [ "$says_set" = 1 ]; then say_on_claim "$name" "$claim_issue" "$session" "$claim_says"
+    elif [ "$starts$dry" = 10 ]; then start_worker "$name" "$claim_issue" "$session"
+    else do_claim "$name" "$claim_issue" "$session"; fi
+    [ "$starts" != 1 ] || { say "dry run: would start its worker with ${start_command[0]}"; exit 0; }
     # 3.3 GB of art comes with a whole clone, and agents made one for a one-line change (.github#726).
     if [ "$name" = ourostack/.github ] && [[ "$(git remote get-url origin 2>/dev/null)" != *ourostack/.github* ]]; then
       say "a small copy of $name takes seconds (a whole clone is 3.3 GB, nearly all art):"
