@@ -140,10 +140,27 @@ test("a label that has only just gone on is left, so its writer can say why", ()
 
 test("a time is read in each form agents write, and nowhere else", () => {
   const at = ["2027-01-02T18:00Z"];
-  for (const line of ["Look again by: 2027-01-02T18:00Z", "Look again by: 2027-01-02 18:00Z", "Look again by: 2027-01-02 18:00 UTC. If it's open then, ask why.", "- **Look again by:** 2027-01-02T18:00Z", "Look again by: `2027-01-02T18:00Z`", "Look again by: 2027-01-02T18:00:00Z"])
+  for (const line of ["Look again by: 2027-01-02T18:00Z", "Look again by: 2027-01-02 18:00Z", "Look again by: 2027-01-02 18:00 UTC. If it's open then, ask why.", "- **Look again by:** 2027-01-02T18:00Z", "Look again by: `2027-01-02T18:00Z`", "Look again by: 2027-01-02T18:00:00Z", "Waits for #12 to merge. Look again by: 2027-01-02T18:00Z", "Waits for #12 to merge. **Look again by:** 2027-01-02T18:00Z", "**Waits for #12 to merge.** Look again by: 2027-01-02T18:00Z", "It waits for the `key` field, look again by `2027-01-02T18:00Z`"])
     assert.deepEqual(times(line), at, line);
-  for (const line of ["Look again by: Saturday", "Look again by: 2027-02-31T18:00Z", "```\nLook again by: 2027-01-02T18:00Z\n```", "> Look again by: 2027-01-02T18:00Z", "<!-- Look again by: 2027-01-02T18:00Z -->", "I'll look again by 2027-01-02T18:00Z"])
+  for (const line of ["Look again by: Saturday", "Look again by: 2027-02-31T18:00Z", "```\nLook again by: 2027-01-02T18:00Z\n```", "> Look again by: 2027-01-02T18:00Z", "<!-- Look again by: 2027-01-02T18:00Z -->", "I'll look again by 2027-01-02T18:00Z", "It broke. I'll look again by 2027-01-02T18:00Z", "It misreads `Waits for #12. Look again by: 2027-01-02T18:00Z`."])
     assert.deepEqual(times(line), [], line);
+});
+
+test("a time in the same line as its wait holds until it comes or what it names finishes (ourostack/ouro-md#428)", () => {
+  for (const line of ["Waits for ourostack/app#12 to merge. Look again by: 2027-01-02T12:00Z", "**Waits for #12 to merge.** Look again by: 2027-01-02T12:00Z", "Waits for #12 to merge, look again by: `2027-01-02T12:00Z`"]) {
+    const wait = [said(`The fix is in #12.\n\n${line}`)];
+    assert.equal(judged("A bug.", wait).act, LEAVE, line);
+    const got = judged("A bug.", wait, TWELVE);
+    assert.deepEqual([got.act, got.names], [LOOK, ["ourostack/app#12"]], line);
+  }
+});
+
+test("a passed time in the same line as its wait, which no drain reads, hides neither news nor an old release", () => {
+  const passed = "Look again by: 2026-12-31T20:00Z";
+  assert.equal(judged(`It waits for the count.${AHEAD}`, [said(`It ran out again. ${passed}`, "2026-12-31T12:00:00Z")]).why, "a comment came in after its wait");
+  const says = `Released by mac-7: waits for #12 to merge. ${passed}`;
+  assert.equal(judged("A bug.", [], { claim: { state: "free", says } }).act, LOOK);
+  assert.equal(judged("A bug.", [], { claim: { state: "free", says: says.replace("2026-12-31T20", "2027-01-02T20") } }).act, LEAVE);
 });
 
 const WAIT = `Whether it lasts needs a full day to show.${AHEAD}`;
