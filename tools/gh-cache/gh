@@ -99,6 +99,12 @@ if [ -z "${GH_CACHE_OFF:-}${SSL_CERT_FILE+x}${SSL_CERT_DIR+x}" ] && { read -r _c
 fi
 helper=$helper/../current/gh_cache.py
 filtered=${GH_CACHE_FILTERING:-}; unset GH_CACHE_FILTERING
+own_watch=${GH_CACHE_OWN_WATCH:-}; unset GH_CACHE_OWN_WATCH
+if [ "${1:-} ${2:-}" = "run watch" ] && [ "$turns" = 0 ] && [ -z "${GH_CACHE_OFF:-}$own_watch" ] && [ -f "${helper%/*}/run-watch.sh" ]; then
+  note_command "$@"
+  unset GH_CACHE_PASSED # set just above for the gh that runs next, and here that's a look, which finds its own. One that was handed on even once is gh's own watch, so this can't go round
+  exec /bin/bash "${helper%/*}/run-watch.sh" "$0" "$@" # its looks come back here, one by one
+fi
 if [ "${1:-}" = api ] && [ -z "$filtered" ]; then
   filter="" include="" verbose="" value=""
   for arg in "${@:2}"; do
