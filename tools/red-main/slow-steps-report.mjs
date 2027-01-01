@@ -244,12 +244,18 @@ export const OVERDUE_ISSUE = {
 
 // Stop reading at the read cap or the time budget, so a long scan ends in order and its cache is kept for the next one.
 // `spare` is what it leaves of this hour's allowance, which every job of this repository shares: when it's gone, required checks fail (#1364).
-export function limited(read, { maxReads, until, spare = 0 }, clock = Date.now, wait = sleep) {
+// It leaves `spare` reads, or what the repository's other jobs spend at `othersPerMinute` until the allowance refills, if that's more.
+export function limited(read, { maxReads, until, spare = 0, othersPerMinute = 0 }, clock = Date.now, wait = sleep) {
+  const keep = () => {
+    const { reset } = read.calls;
+    const minutes = reset ? Math.max(0, (reset * 1000 - clock()) / 60000) : 60;
+    return Math.max(spare, Math.ceil(othersPerMinute * minutes));
+  };
   const get = async (path) => {
     for (let tries = 1; ; tries++) {
       if (read.calls.total >= maxReads) throw new Error(`Stopped at read cap (${maxReads})`);
       if (clock() >= until) throw new Error("Stopped at the time budget");
-      if (read.calls.remaining !== null && read.calls.remaining < spare) throw new Error(`Stopped at ${read.calls.remaining} reads left this hour, kept for this repository's other jobs`);
+      if (read.calls.remaining != null && read.calls.remaining < keep()) throw new Error(`Stopped at ${read.calls.remaining} reads left this hour, kept for this repository's other jobs`);
       try {
         return await read(path);
       } catch (error) {
@@ -340,6 +346,10 @@ async function issueRequest(method, path, data) {
 }
 
 const SPARE = 3000; // a fifth of the 15,000 an hour, as tools/orphan-runs leaves
+// What this repository's other workflows spend of that allowance a minute in a busy hour, about 10,000 an hour once pull requests
+// stopped dry-running PR clock and Waiting too long (#1364). Leaving only SPARE, a scan early in the hour took 7,500 and the others
+// ran out before it refilled, failing their checks.
+const OTHERS_PER_MINUTE = 170;
 
 export async function main() {
   const dir = process.env.SLOW_STEPS_CACHE ?? ".slow-steps-cache";
@@ -352,7 +362,7 @@ export async function main() {
   const read = makeGet();
   const maxReads = Number(process.env.SLOW_STEPS_READ_LIMIT) || 6000;
   const minutes = Number(process.env.SLOW_STEPS_MINUTES) || 18;
-  const limits = (reads) => ({ maxReads: reads, until: Date.now() + minutes * 60000, spare: SPARE });
+  const limits = (reads) => ({ maxReads: reads, until: Date.now() + minutes * 60000, spare: SPARE, othersPerMinute: OTHERS_PER_MINUTE });
   const search = searcher();
   const canWrite = (repo) => Boolean(writeToken(repo.split("/")[0]));
   const log = (line) => { console.log(line); if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${line}\n`); };
@@ -362,7 +372,7 @@ export async function main() {
   const due = process.env.GITHUB_EVENT_NAME === "workflow_dispatch" || Date.now() - at >= 11 * 3600000;
   let failedAgain = false;
   if (due || left.length) {
-    const slowGet = limited(read, { ...limits(maxReads / 4), spare: SPARE * 1.5 }); // so that it stops before the stall scan has to
+    const slowGet = limited(read, { ...limits(maxReads / 4), spare: SPARE * 1.5, othersPerMinute: OTHERS_PER_MINUTE * 1.5 }); // so that it stops before the stall scan has to
     const place = (repo) => (left.includes(repo) ? left.indexOf(repo) : left.length);
     const list = async () => (await listPublicRepos(slowGet)).watchedRepos.filter((repo) => canWrite(repo) && (due || left.includes(repo)));
     const slow = await reportAll(async () => (await list()).sort((a, b) => place(a) - place(b)), { get: slowGet, search, send: issueRequest, log });
