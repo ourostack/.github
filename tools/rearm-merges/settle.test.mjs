@@ -4,7 +4,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { after, test } from "node:test";
-import { settleHunk, settleTree } from "./merge-words.mjs";
+import { settleHunk, settleImports, settleTree } from "./merge-words.mjs";
 import { mayTryToSettle, offerDropped, setTransport } from "./rearm-merges.mjs";
 import { REPO, SESSION, claimText, finish, make, pick, readClaims, releaseText, repository, triedBefore, writeClaim } from "./settle.mjs";
 
@@ -81,6 +81,20 @@ test("a conflict with one sensible answer gets it, and any other gets none", () 
   assert.equal(settleHunk(["a c\n", "a b\n", "a\n"]), null, "changes that touch");
 });
 
+test("an import list both sides changed keeps what either added, without what either took out", () => {
+  const merged = (...texts) => { const made = settleImports(texts); assert.equal(new Set(made).size, 1, "no conflict is left"); return made[0]; };
+  assert.equal(merged("use a::{b, c};\n", "use a::{b, c, d};\n", "use a::{\n    c, e::{x, y},\n};\n"), "use a::{c, d, e::{x, y}};\n");
+  assert.equal(merged("pub(crate) use a::b::{c};\n", "pub(crate) use a::b::{c, d as e};\n", "pub(crate) use a::b::{c, self};\n"), "pub(crate) use a::b::{c, d as e, self};\n");
+  for (const [why, ...texts] of [
+    ["only one side changed it", "use a::{b};\n", "use a::{b, c};\n", "use a::{b};\n"],
+    ["a comment in it", "use a::{b};\n", "use a::{b, /* why */ c};\n", "use a::{b, d};\n"],
+    ["the same path twice", "use a::{b};\nuse a::{c};\n", "use a::{b, x};\nuse a::{c};\n", "use a::{b, y};\nuse a::{c};\n"],
+    ["nothing left of it", "use a::{b, c};\n", "use a::{b};\n", "use a::{c};\n"],
+    ["main put it under a condition", "use a::{b};\n", "\nfn f() {}\n\n#[cfg(unix)]\nuse a::{b, c};\n", "use a::{b, d};\n"],
+    ["one is public", "use a::{b};\n", "pub use a::{b, c};\n", "use a::{b, d};\n"],
+  ]) assert.deepEqual(settleImports(texts), texts, why);
+});
+
 test("nothing is settled when one file's conflict has no answer, or the two sides added a file each", () => {
   const two = setUp({ start: { "engine/a.rs": "a b\n", "engine/b.rs": "1\n" }, main: { "engine/a.rs": "A b\n", "engine/b.rs": "2\n" }, pr: { "engine/a.rs": "a B\n", "engine/b.rs": "3\n" } });
   two.repo.must(["fetch", "-q", "origin", two.head]);
@@ -119,6 +133,8 @@ test("one that fails its tests is left as it was, released, and not tried again 
   assert.deepEqual(again.picked, []);
   assert.match(again.said, /a script tried it and couldn't/);
   assert.equal(triedBefore(readClaims(at.repo, 7).kept, "another commit"), null);
+  const before = { body: releaseText(at.head, "no", "a script settled its conflict, but it doesn't compile cleanly.") };
+  assert.equal(triedBefore([before], at.head), null, "one that failed under older rules is tried with the new ones");
 });
 
 test("a try that never finished is made once more, then no more", () => {
