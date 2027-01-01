@@ -30,7 +30,7 @@ A look starts `curl` and a `sleep`, not `gh`, and doesn't read the keychain. The
 
 On your own pull requests add `--comments`, and the wait also ends within about two minutes of a new comment or review, so advice reaches you while you wait. It prints the link and the command that goes on from there. A new wait pays for at least three reads of each pull request, and after that a read that finds nothing new is free.
 
-Don't write a loop around `gh pr view`, `gh pr checks` or `gh run view`: each pass is charged.
+Don't write a loop around `gh pr view`, `gh pr checks` or `gh run view`: each pass is charged. Don't wait with `gh run watch` either: every 3 seconds it reads the run, its jobs and the notes of each job that hasn't finished, so a run with five such jobs can cost over 100 calls a minute. Only where [`gh-cache`](../gh-cache/README.md) is installed are the looks that find nothing new free.
 
 ## Making the reads you already have cheaper
 
