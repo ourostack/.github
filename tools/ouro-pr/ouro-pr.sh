@@ -3142,6 +3142,8 @@ names_checker() {
   done
   [ "$got" = 1 ] && grep -qE '^[0-9a-f]{64}' "$names/hashes.txt" && command -v node >/dev/null
 }
+# $1 from the top folder down. On Windows, mktemp answers with C:\... when TMPDIR is written that way, and that is whole already.
+whole_path() { case $1 in /* | \\\\* | [A-Za-z]:[\\/]*) printf '%s\n' "$1" ;; *) printf '%s\n' "$PWD/$1" ;; esac; }
 # Sets named to where title $1 or body file $2 holds an internal name, and to nothing when neither does. Needs names_checker first.
 names_in_text() {
   local in_body
@@ -4163,7 +4165,7 @@ fi
 
 # A new pull request's title and body pass the claims lint before anything is pushed, where the repository has one.
 top=$(git rev-parse --show-toplevel)
-case $body_file in /*) ;; *) body_file="$PWD/$body_file" ;; esac
+body_file=$(whole_path "$body_file")
 if [ -z "$url" ] && ! claims_lint "$top" "$title" "$body_file"; then
   say "the claims lint fails this title or body; nothing was pushed or opened. Fix the text (--title, --body-file) and rerun."
   exit 1
@@ -4175,7 +4177,11 @@ fi
 if [[ "$name" == ourostack/* ]] && [ "$(remembered gh api "repos/$name" --jq .private 2>/dev/null)" = false ]; then
   if names_checker; then
     named=""
-    [ -n "$url" ] || names_in_text "$title" "$body_file"
+    if [ -z "$url" ]; then
+      # Nobody has read a body that isn't there, and that is no internal name: the agent would stop for a privacy rule it never broke.
+      [ -r "$body_file" ] || { say "could not read the text at $body_file, so it wasn't checked for internal names, and nothing was pushed or opened. No name was found. Pipe the text in instead (--body-file - <<'EOF'), and if it says this again, set TMPDIR to a folder this shell can read."; exit 1; }
+      names_in_text "$title" "$body_file"
+    fi
     in_commits=$(node "$names/check.mjs" "$range" 2>&1) || named="${named:+$named and }the message of commit $(printf '%s\n' "$in_commits" | sed -nE 's/.*Commit ([0-9a-f]+).*/\1/p' | paste -sd ' ' -)"
     if [ -n "$named" ]; then
       say "an internal app, repository or organization is named in $named. $name is public, so nothing was pushed or opened."
