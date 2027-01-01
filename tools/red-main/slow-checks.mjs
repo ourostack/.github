@@ -219,6 +219,27 @@ async function othersIssues(repo, { get, search }) {
   return about;
 }
 
+/** The checks a merge into main waits for, from both ways a repository can set them. */
+async function requiredChecks(repo, get) {
+  const rules = await get(`/repos/${repo}/rules/branches/main?per_page=100`);
+  const branch = await get(`/repos/${repo}/branches/main`).catch((error) => {
+    if (/^404 /.test(error.message)) return {};
+    throw error;
+  });
+  return new Set([...rules.flatMap((rule) => rule.parameters?.required_status_checks ?? []).map((check) => check.context), ...branch.protection?.required_status_checks?.contexts ?? []]);
+}
+
+/** Puts `labels` on an issue, each only once: whoever took one off meant it. */
+async function setLabels(repo, issue, labels, { get, send }) {
+  let missing = labels.filter((name) => !issue.labels?.some((label) => label.name === name));
+  for (let page = 1; missing.length; page++) {
+    const events = await get(`/repos/${repo}/issues/${issue.number}/events?per_page=100&page=${page}`);
+    missing = missing.filter((name) => !events.some((event) => event.event === "labeled" && event.label?.name === name));
+    if (events.length < 100) break;
+  }
+  if (missing.length) await send("POST", `/repos/${repo}/issues/${issue.number}/labels`, { labels: missing });
+}
+
 /** One issue for each workflow of `repo` with slow checks, or a comment where somebody has one about them. Answers what it wrote or left as it was. */
 export async function reportSlowChecks(repo, { get, send, search, now = Date.now() }) {
   const issues = await ourIssues(repo, get);
@@ -229,6 +250,7 @@ export async function reportSlowChecks(repo, { get, send, search, now = Date.now
   const all = measure(read);
   const said = [];
   let others;
+  let required;
   // Reading the runs takes minutes, so what's there now is read again: what somebody wrote meanwhile stays.
   const change = async (issue, text, how, data = {}) => {
     const at = `/repos/${repo}/issues/${issue.number}`;
@@ -256,19 +278,25 @@ export async function reportSlowChecks(repo, { get, send, search, now = Date.now
     const done = closed.filter((i) => i.state_reason === "completed").sort((a, b) => time(b.closed_at) - time(a.closed_at));
     const before = done.find((i) => i.number);
     // Whoever fixed it closed it, and most runs are still from before that. Only later ones say it's slow again, also once it's open.
-    const fresh = from(Math.max(time(done[0]?.closed_at) || 0, time(SINCE.exec(mine[0]?.body)?.[1]) || 0)).filter((c) => others !== null && isSlow(c) && c.missing < FEWEST && !taken.has(c.label));
-    // Work labelled `bug` is handed out first. A check that's only slow now and then can wait its turn.
+    const later = from(Math.max(time(done[0]?.closed_at) || 0, time(SINCE.exec(mine[0]?.body)?.[1]) || 0));
+    const fresh = later.filter((c) => others !== null && isSlow(c) && c.missing < FEWEST && !taken.has(c.label));
     const news = fresh.filter((c) => !named.get(path)?.has(c.label));
-    const bug = news.some((c) => c.usual >= LIMIT);
+    // `bug` and `asked-for` are handed out first, and `asked-for` also goes ahead of older asks (work.md in ourostack/desk), so it's only for
+    // a workflow with a check a merge waits for. A required check often only sums up the slow ones. One that's slow now and then gets neither.
+    const urgent = new Set(later.filter((c) => c.usual >= LIMIT && c.missing < FEWEST).map((c) => c.label));
+    if (urgent.size) required ??= await requiredChecks(repo, get);
+    const waited = urgent.size > 0 && read.some(({ run, jobs }) => run.path === path && jobs.some((job) => required.has(job.name)));
+    const labelsFor = (names) => ([...names].some((name) => urgent.has(name)) ? ["bug", ...(waited ? ["asked-for"] : [])] : []);
     const count = (i) => (added.some((a) => a.issue === i) ? Infinity : news.filter((c) => names(i.said, c)).length);
     const held = (i) => i.labels?.some((l) => /^(?:waiting|blocked)$/.test(l.name)); // nobody is given those, so it would sit there
     const theirs = (others ?? []).filter((i) => i.state === "open" && !held(i) && count(i)).sort((a, b) => count(b) - count(a) || b.number - a.number)[0];
     if (theirs && news.length) {
       await send("POST", `/repos/${repo}/issues/${theirs.number}/comments`, { body: comment(path, news.sort((a, b) => b.usual - a.usual).map((c) => line(c, now))) });
-      if (bug) await send("POST", `/repos/${repo}/issues/${theirs.number}/labels`, { labels: ["bug"] });
+      await setLabels(repo, theirs, labelsFor(news.map((c) => c.label)), { get, send });
       said.push(`${theirs.html_url} (added there)`);
       for (const c of news) taken.add(c.label);
     }
+    for (const a of added) if (a.state === "open" && !(a.issue === theirs && news.length)) await setLabels(repo, a.issue, labelsFor(linesIn(a).keys()), { get, send });
     // One issue, unless somebody opened a closed one again beside it. Then each keeps its own checks, and new ones go to the first.
     for (const issue of mine.length ? mine : [undefined]) {
       const since = issue ? SINCE.exec(issue.body)?.[1] : done[0]?.closed_at;
@@ -280,11 +308,12 @@ export async function reportSlowChecks(repo, { get, send, search, now = Date.now
       if (issue && !lines.length && its.size) await change(issue, undefined, "closed", { state: "closed", state_reason: "completed" });
       if (!lines.length) continue;
       const text = section(path, lines, since);
+      const labels = labelsFor(linesIn({ body: text }).keys());
       if (issue) {
         await change(issue, text, "updated");
-        if (issue === mine[0] && bug && !theirs) await send("POST", `/repos/${repo}/issues/${issue.number}/labels`, { labels: ["bug"] });
+        await setLabels(repo, issue, labels, { get, send });
       } else if (before) await change(before, text, "opened again", { state: "open" });
-      else said.push(`${(await send("POST", `/repos/${repo}/issues`, { title: titleFor(path), body: `${text}\n`, ...(bug ? { labels: ["bug"] } : {}) })).html_url} (new)`);
+      else said.push(`${(await send("POST", `/repos/${repo}/issues`, { title: titleFor(path), body: `${text}\n`, ...(labels.length ? { labels } : {}) })).html_url} (new)`);
     }
   }
   return said;

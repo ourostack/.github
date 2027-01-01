@@ -18,7 +18,7 @@ const runs = (n, jobs, { event = "merge_group", ago = 40, path = PATH, branch } 
 
 // A repository with its runs and issues, answering as GitHub does.
 function github(...issues) {
-  const g = { issues, writes: [], reads: [], searches: 0, runs: [], files: [PATH] };
+  const g = { issues, writes: [], reads: [], searches: 0, runs: [], required: [], events: [], files: [PATH] };
   g.get = async (path) => {
     g.reads.push(path);
     const url = new URL(path, "https://x");
@@ -29,6 +29,10 @@ function github(...issues) {
     const run = /\/actions\/runs\/(\d+)\/jobs$/.exec(url.pathname);
     if (run) return { jobs: cut(g.runs.find((r) => r.id === Number(run[1])).jobs) };
     if (url.pathname.endsWith("/issues")) return cut(g.issues.filter((i) => i.user.login === url.searchParams.get("creator")));
+    const events = /\/issues\/(\d+)\/events$/.exec(url.pathname);
+    if (events) return cut(g.events.filter((e) => e.number === Number(events[1])));
+    if (url.pathname.endsWith("/rules/branches/main")) return [{ type: "deletion" }, { type: "required_status_checks", parameters: { required_status_checks: g.required.map((context) => ({ context })) } }];
+    if (url.pathname.endsWith("/branches/main")) return { protection: { required_status_checks: { contexts: g.classic ?? [] } } };
     const one = /\/issues\/(\d+)(\/comments)?$/.exec(url.pathname);
     if (one) {
       const issue = g.issues.find((i) => i.number === Number(one[1]));
@@ -45,17 +49,22 @@ function github(...issues) {
     const words = /in:comments "([^"]+)"/.exec(q)?.[1];
     return { items: structuredClone(g.issues.filter((i) => (words ? i.talk?.some((c) => c.body.includes(words)) : i.state === "open" && /minutes|hour/i.test(i.title)))) };
   };
+  const label = (issue, names) => {
+    issue.labels.push(...names.map((name) => ({ name })));
+    g.events.push(...names.map((name) => ({ number: issue.number, event: "labeled", label: { name } })));
+  };
   g.send = async (method, path, data) => {
     g.writes.push(method);
     const more = /\/issues\/(\d+)\/(comments|labels)$/.exec(path);
     if (more) {
       const issue = g.issues.find((i) => i.number === Number(more[1]));
-      if (more[2] === "labels") issue.labels.push(...data.labels);
+      if (more[2] === "labels") label(issue, data.labels);
       else issue.comments = issue.talk.push({ body: data.body, user: { login: REPORTER }, author_association: "NONE" });
       return {};
     }
     if (method === "POST") {
-      g.issues.push({ number: g.issues.length + 1, state: "open", user: { login: REPORTER }, html_url: `https://github.com/o/r/issues/${g.issues.length + 1}`, ...data });
+      g.issues.push({ number: g.issues.length + 1, state: "open", user: { login: REPORTER }, html_url: `https://github.com/o/r/issues/${g.issues.length + 1}`, ...data, labels: [] });
+      label(g.issues.at(-1), data.labels ?? []);
       return g.issues.at(-1);
     }
     return Object.assign(g.issues.find((i) => path.endsWith(`/${i.number}`)), data);
@@ -64,6 +73,7 @@ function github(...issues) {
   return g;
 }
 const shut = (g, reason, hoursAgo) => Object.assign(g.issues[0], { state: "closed", state_reason: reason, closed_at: iso(NOW - hoursAgo * 3600000) });
+const labels = (issue) => issue.labels.map((l) => l.name);
 const named = (issue) => [...issue.body.matchAll(/^- `(.+?)`/gm)].map((m) => m[1]);
 
 test("ouroboros's Mac tests, slow in every run, are found and named with their time, in one issue for the workflow", async () => {
@@ -164,7 +174,7 @@ test("an issue that's already about a slow check gets one comment and its text s
     theirs(8, "The queue's checks take hours", "The snapshot tests", { talk: ["newapp tests"] }), // another check
     theirs(9, WAITS, "Written by hand.", { talk: ["App tests take 74 minutes."] }));
   await g.scan(runs(12, { [APP]: 84 }));
-  assert.deepEqual([g.issues.length, g.issues[3].body, g.issues[3].labels], [4, "Written by hand.", ["bug"]]);
+  assert.deepEqual([g.issues.length, g.issues[3].body, labels(g.issues[3])], [4, "Written by hand.", ["bug"]]);
   assert.match(g.issues[3].talk[1].body, /`App tests \(simulator\)` in the merge queue: usually 84\.0 min/);
   g.issues[3].title = "Macs"; // nothing in the new title says it's about this
   g.issues[3].labels = [];
@@ -233,6 +243,50 @@ test("a run whose jobs GitHub can't list at once is read in smaller parts, all o
   assert.deepEqual(named(g.issues[0]), [MAC]);
 });
 
+test("only a workflow with a check that merges wait for is asked for, also when that check just sums up the slow ones", async () => {
+  const slow = runs(12, { "App tests (simulator)": 84, ci: 0.1 });
+  for (const [required, classic, expected] of [[["ci"], [], ["bug", "asked-for"]], [[], ["App tests (simulator)"], ["bug", "asked-for"]], [["Server"], [], ["bug"]]]) {
+    const g = github();
+    Object.assign(g, { required, classic });
+    await g.scan(slow);
+    assert.deepEqual(labels(g.issues[0]), expected);
+  }
+  const seldom = github();
+  seldom.required = ["ci"];
+  await seldom.scan(runs(15, { [MAC]: 5, ci: 1 }), runs(5, { [MAC]: 12, ci: 1 }, { ago: 20 }));
+  assert.deepEqual(labels(seldom.issues[0]), []);
+});
+
+test("runs from before a fix don't make the check urgent again", async () => {
+  const own = github();
+  own.required = ["ci"];
+  const old = runs(12, { [MAC]: 84, ci: 1 }, { ago: 60 });
+  await own.scan(old);
+  shut(own, "completed", 30);
+  own.issues[0].labels = [];
+  own.events = [];
+  await own.scan(old, runs(10, { [MAC]: 5, ci: 1 }, { ago: 20 }), runs(2, { [MAC]: 12, ci: 1 }, { ago: 10 }));
+  await own.scan(old, runs(10, { [MAC]: 5, ci: 1 }, { ago: 20 }), runs(2, { [MAC]: 12, ci: 1 }, { ago: 10 }));
+  assert.equal(own.issues[0].state, "open");
+  assert.match(own.issues[0].body, /usually 5\.0 min/);
+  assert.deepEqual(labels(own.issues[0]), []);
+});
+
+test("an issue from before gets the label it lacks, ours or somebody else's, and one that was taken off stays off", async () => {
+  const g = github(theirs(9, WAITS, "`App tests`"));
+  const other = ".github/workflows/other.yml";
+  g.files.push(other);
+  const slow = [runs(12, { [APP]: 84, ci: 1 }), runs(12, { lint: 20, ci: 1 }, { path: other })];
+  await g.scan(...slow);
+  assert.deepEqual(g.issues.map(labels), [["bug"], ["bug"]]);
+  g.required = ["ci"];
+  await g.scan(...slow);
+  assert.deepEqual(g.issues.map(labels), [["bug", "asked-for"], ["bug", "asked-for"]]);
+  for (const issue of g.issues) issue.labels = [];
+  await g.scan(...slow);
+  assert.deepEqual([g.issues.map(labels), g.issues[0].talk.length], [[[], []], 1]);
+});
+
 test("what somebody writes in our issue while the runs are read stays", async () => {
   const g = github();
   await g.scan(runs(12, { [MAC]: 38 }));
@@ -270,7 +324,7 @@ test("a check most runs skip is found further back, as Poopalz's app tests, and 
   await g.scan(app(6, 90), often(30, 80), app(3, 60), often(28, 50), app(2, 20));
   assert.deepEqual(named(g.issues[0]), ["app"]);
   assert.match(g.issues[0].body, /11 of its newest 11/);
-  assert.deepEqual(g.issues[0].labels, ["bug"]);
+  assert.deepEqual(labels(g.issues[0]), ["bug"]);
   // The fix is seen as far back, and a check that's gone doesn't cost every run there is.
   await g.scan(often(30, 80), app(3, 70, 4), often(28, 50), app(8, 20, 4));
   assert.equal(g.issues[0].state, "closed");
@@ -279,10 +333,9 @@ test("a check most runs skip is found further back, as Poopalz's app tests, and 
   assert.ok(gone.reads.filter((p) => p.includes("/jobs")).length <= 150);
   const sometimes = github();
   await sometimes.scan(runs(15, { [MAC]: 5 }), runs(5, { [MAC]: 12 }, { ago: 20 }));
-  assert.equal(sometimes.issues[0].labels, undefined);
-  sometimes.issues[0].labels = [];
+  assert.deepEqual(labels(sometimes.issues[0]), []);
   for (let i = 0; i < 2; i++) await sometimes.scan(runs(15, { [MAC]: 5, lint: 20 }), runs(5, { [MAC]: 12, lint: 20 }, { ago: 20 }));
-  assert.deepEqual(sometimes.issues[0].labels, ["bug"]);
+  assert.deepEqual(labels(sometimes.issues[0]), ["bug"]);
 });
 
 test("somebody else's issue with our report in it is neither closed nor taken for ours", async () => {
