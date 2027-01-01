@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { makeGet } from "./red-main.mjs";
-import { every, groupIncidents, limited, main, overdue, readLines, reconcile, runMonitor, saveLines, searchRelated, searcher, updateSection } from "./slow-steps-report.mjs";
+import { budgets, every, groupIncidents, limited, main, overdue, readLines, reconcile, runMonitor, saveLines, searchRelated, searcher, updateSection } from "./slow-steps-report.mjs";
 
 const NOW = Date.parse("2026-12-28T12:00:00Z");
 const event = (run, options = {}) => ({
@@ -229,6 +229,30 @@ test("a scan stops while the repository's other jobs still have requests left, b
     assert.deepEqual(result, { partial: true, completed: 0, failed: 0, repos });
     assert.match(lines.join("\n"), /PARTIAL: Stopped at 2999 reads left this hour/);
   }
+});
+
+test("a scan leaves the other jobs what they spend until the allowance refills", async () => {
+  const clock = 1_800_000_000_000;
+  const read = async () => (read.calls.total++, read.calls.remaining--, "ok");
+  const minutes = (m) => (clock + m * 60000) / 1000;
+  // 50 minutes to go at 170 a minute is 8,500 kept: a scan that left only 3,000 read on here, and the others ran out.
+  for (const [remaining, reset, reads] of [[8000, minutes(50), false], [8000, minutes(30), true], [5000, minutes(30), false], [3100, minutes(5), true], [2900, minutes(5), false], [9000, null, false]]) {
+    read.calls = { total: 0, remaining, reset };
+    const get = limited(read, { maxReads: 6000, until: Infinity, spare: 3000, othersPerMinute: 170 }, () => clock);
+    const got = await get("/x").then(() => true, (error) => (assert.match(error.message, /kept for this repository's other jobs/), false));
+    assert.equal(got, reads, `${remaining} left, resetting in ${reset && (reset * 1000 - clock) / 60000} minutes`);
+  }
+  // The finder stops first, but still reads in a new hour: keeping 1.5 times the rate asked for 15,300, so on 1 January it read nothing.
+  const { stall, finder } = budgets(6000, Infinity);
+  for (const [remaining, reset, finds, scans] of [[14999, minutes(59), true, true], [11000, minutes(59), false, true], [9000, minutes(59), false, false], [4000, minutes(5), false, true]]) {
+    for (const [budget, reads] of [[finder, finds], [stall, scans]]) {
+      read.calls = { total: 0, remaining, reset };
+      assert.equal(await limited(read, budget, () => clock)("/x").then(() => true, () => false), reads, `${budget === finder ? "finder" : "stall scan"}, ${remaining} left`);
+    }
+  }
+  // Of two counts, the one with more left can be the one short of what the others need before it refills.
+  read.calls = { total: 0, remaining: 5000, reset: minutes(5), counts: [{ remaining: 6000, reset: minutes(50) }, { remaining: 5000, reset: minutes(5) }] };
+  await assert.rejects(limited(read, { maxReads: 6000, until: Infinity, spare: 3000, othersPerMinute: 170 }, () => clock)("/x"), /Stopped at 6000 reads left/);
 });
 
 test("a scan starts with the repository where the last one stopped", async () => {

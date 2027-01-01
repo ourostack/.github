@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { configFor, copilot, issuesFor } from "../start.mjs"
+import { configFor, copilot, issuesFor, rename } from "../start.mjs"
 import { busyBetween, room } from "../room.mjs"
 
 const GB = 2 ** 30
@@ -52,4 +52,14 @@ test("there is room only with memory, processor and disk to spare", () => {
 test("busy is the part of the time that wasn't idle", () => {
   const cpu = (user, idle) => [{ times: { user, nice: 0, sys: 0, irq: 0, idle } }]
   assert.equal(busyBetween(cpu(10, 10), cpu(40, 20)), 0.75)
+})
+
+test("a folder that something holds for a moment is renamed all the same, and any other error isn't tried again", () => {
+  const moves = (...codes) => { let n = 0; return [() => { const code = codes[n++]; if (code) throw Object.assign(new Error(code), { code }) }, () => n] }
+  const [held, tries] = moves("EPERM", "EBUSY")
+  rename("a", "b", held)
+  assert.equal(tries(), 3)
+  const [gone, times] = moves("ENOENT")
+  assert.throws(() => rename("a", "b", gone), /ENOENT/u)
+  assert.equal(times(), 1)
 })

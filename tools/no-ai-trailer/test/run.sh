@@ -16,10 +16,10 @@ expect() { # expect <0|1> <name> <command...>
 mkdir "$tmp/bin"
 cat > "$tmp/bin/gh" <<'G'
 #!/usr/bin/env bash
+[ -z "${FAKE_CALLS:-}" ] || echo "$*" >> "$FAKE_CALLS"
 case "$*" in
-  *"orgs/ourostack/repos"*) echo demo ;;
-  *"--jq .default_branch"*) echo main ;;
-  *"repos/ourostack/demo/commits"*) cat "$FAKE_COMMITS" ;;
+  *"orgs/ourostack/repos"*) echo "demo main" ;;
+  *"repos/ourostack/demo/commits?sha=main&"*) cat "$FAKE_COMMITS" ;;
   *) exit 1 ;;
 esac
 G
@@ -35,6 +35,10 @@ expect 0 "sweep is green when the only offender is acknowledged" sweep
 printf '[%s,%s,%s]' "$(commit_json $clean 'Clean (#2)')" "$(commit_json $old "$trailer")" "$(commit_json $new "$trailer")" > "$tmp/commits.json"
 expect 1 "sweep is red for a new offender beside an acknowledged one" sweep
 grep -q "${new:0:12}" "$tmp/out" && ! grep -q "${old:0:12}" "$tmp/out" && echo "ok   only the new offender is reported" || { echo "FAIL wrong offenders reported"; fails=1; }
+# It runs every 10 minutes on an allowance shared by every workflow here (#1364): one list, then one call a repository.
+: > "$tmp/calls"
+FAKE_CALLS="$tmp/calls" sweep >/dev/null 2>&1
+[ "$(wc -l < "$tmp/calls" | tr -d ' ')" = 2 ] && echo "ok   sweep reads one list and one page a repository" || { echo "FAIL sweep made $(wc -l < "$tmp/calls") calls, wanted 2:"; sed 's/^/     /' "$tmp/calls"; fails=1; }
 
 # Dependency bots signing off their own bump are not AI credit; an AI co-author line still is.
 dep=4444444444444444444444444444444444444444; dep2=5555555555555555555555555555555555555555; imp=6666666666666666666666666666666666666666

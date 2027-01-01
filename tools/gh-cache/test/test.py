@@ -476,19 +476,20 @@ ended({"data": {"nodes": nodes}, **({"errors": errors} if errors else {})}, code
         # Sends the signal from inside the helper, as soon as gh has started and before the helper's next line runs.
         early = "import os, signal, subprocess\nclass Early(subprocess.Popen):\n    def __init__(self, *a, **k):\n        super().__init__(*a, **k)\n        if a[0][1:3] == %r and '--json' not in a[0]: open(os.environ['HOME'] + '/started', 'w').write(str(self.pid)); os.kill(os.getpid(), signal.SIGTERM)\nsubprocess.Popen = Early\n"
         for name, args, env in (("rerun.py", ["run", "rerun", "5", "-R", "o/r"], {"FAKE_RERUN": "1", "FAKE_SLEEP": "60"}),
+                                ("waiting.py", ["issue", "comment", "5", "-R", "o/r", "-b", "x"], {"FAKE_RERUN": "1", "FAKE_SLEEP": "60"}),
                                 ("signin.py", ["auth", "status"], {"FAKE_SIGN_IN": self.sign_in(), "FAKE_HOLD": "60"}),
                                 ("api_filter.py", ["api", "/thing", "--jq", "."], {"FAKE_API_RESULT": "partial", "FAKE_API_SLEEP": "60"}),
                                 ("closest.py", ["issue", "create", "-R", "o/r", "-t", "x", "-b", "words"], {"FAKE_FOUND": '{"items": []}', "FAKE_FILING": "1"})):
             with self.subTest(name=name):
                 helper = self.home + "/.local/share/gh-cache/current/" + name; whole = open(helper).read(); open(helper, "w").write(early % (args[:2],) + whole)
-                p = subprocess.Popen(["gh", *args], executable=self.cache_gh, env={**self.env, **env}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                code = p.wait(40); gh = int(open(self.home + "/started").read()); os.unlink(self.home + "/started")
+                p = subprocess.Popen(["gh", *args], executable=self.cache_gh, env={**self.env, **env}, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+                code = p.wait(40); p.stderr.close(); gh = int(open(self.home + "/started").read()); os.unlink(self.home + "/started")
                 try: os.kill(gh, signal.SIGKILL); went_on = True
                 except ProcessLookupError: went_on = False
                 self.assertEqual((went_on, code), (False, 128 + signal.SIGTERM if name == "closest.py" else -signal.SIGTERM))
 
     def test_gh_starts_ignoring_what_its_caller_ignored(self): # as under nohup, or in a script's background job
-        for args in (["run", "rerun", "5", "-R", "o/r"], ["auth", "status"], ["api", "/thing", "--jq", "."], ["issue", "create", "-R", "o/r", "-t", "x", "-b", "words"]):
+        for args in (["run", "rerun", "5", "-R", "o/r"], ["issue", "comment", "5", "-R", "o/r", "-b", "x"], ["auth", "status"], ["api", "/thing", "--jq", "."], ["issue", "create", "-R", "o/r", "-t", "x", "-b", "words"]):
             for ignored in ([], [signal.SIGHUP, signal.SIGINT]):
                 with self.subTest(args=args, ignored=ignored):
                     subprocess.run(["gh", *args], executable=self.cache_gh, env={**self.env, "FAKE_INHERITED": " ".join(args[:2]), "FAKE_FOUND": '{"items": []}'}, capture_output=True, timeout=60, preexec_fn=lambda: [signal.signal(s, signal.SIG_IGN if s in ignored else signal.SIG_DFL) for s in (1, 2, 3, 15)])
@@ -520,6 +521,102 @@ ended({"data": {"nodes": nodes}, **({"errors": errors} if errors else {})}, code
         for command in (("run", "rerun", "--job", "2", "-R", "o/r"), ("api", "-X", "POST", "repos/o/r/actions/jobs/2/rerun")):
             a = self.run5(self.FAILED, ("lint", "failure", 10, [("Lint", "failure", 9)])); answers.update({a + "jobs/2": {"run_id": 5}, a + "jobs/2/logs": b"##[error]unused name"})
             self.gh(*command, FAKE_RERUN="1"); self.assertIn('  lint failed in "Lint": unused name\n', self.err); self.assertNotIn("build", self.err)
+
+    ISSUE = "/repos/o/r/issues/5"
+
+    def waits(self, *labels, **more):
+        """Issue 5 of o/r, open, with these labels."""
+        asked.clear(); answers.clear(); answers[self.ISSUE] = {"number": 5, "state": "open", "labels": [{"name": n} for n in labels], **more}
+
+    def shell(self, line, **env):
+        r = subprocess.run(["/bin/bash", "-c", line], env={**self.env, "FAKE_RERUN": "1", **env}, cwd=self.home, capture_output=True, text=True, timeout=60); self.err, self.code = r.stderr, r.returncode; return r.stdout
+
+    def quiet(self, *args, calls=0, code=0, **env):
+        """gh with these arguments says and ends as it does by itself, and GitHub is asked this often."""
+        self.assertEqual(self.gh(*args, FAKE_RERUN="1", **env), "rerun started %s\n" % " ".join(args)); self.assertEqual((self.err, self.code, len(asked)), ("", code, calls))
+
+    def test_a_comment_on_a_waiting_issue_says_it_still_waits(self):
+        api = ("api", "repos/o/r/issues/5/comments", "-f", "body=The allowance ran out.")
+        for command in (("issue", "comment", "5", "-R", "o/r", "--body", "It ran out."), ("issue", "comment", "https://github.com/o/r/issues/5#issuecomment-1", "-bIt ran out."), ("issue", "-R", "o/r", "comment", "#5", "-b", "x"), ("-R", "o/r", "issue", "comment", "5", "-b", "x"),
+                        ("issue", "comment", "5", "--body=x", "--edit-last=false"), api, (*api, "--jq", ".html_url"), ("api", "-XPOST", "/repos/{owner}/{repo}/issues/5/comments?x=1", "-Fbody=x"), ("api", "--method", "post", "https://api.github.com/repos/o/r/issues/5/comments", "--silent", "--raw-field=body=x")):
+            with self.subTest(command=command):
+                self.waits("bug", "waiting"); self.assertEqual(self.gh(*command, FAKE_RERUN="1", GH_REPO="o/r"), "rerun started %s\n" % " ".join(command)); self.assertEqual((self.code, [a[:2] for a in asked]), (0, [("GET", self.ISSUE)]))
+                for said in ("still marked `waiting`", "https://github.com/o/r/issues/5\n", "  gh issue edit 5 -R o/r --remove-label waiting\n", "`Look again by: <", "a person gave"): self.assertIn(said, self.err)
+                self.assertNotIn("already gives", self.err)
+
+    def test_a_comment_that_needs_no_note_gets_none(self):
+        say = ("issue", "comment", "5", "-R", "o/r", "--body"); api = ("api", "repos/o/r/issues/5/comments")
+        for labels, more in ((("bug",), {}), (("waiting for review",), {}), (("waiting",), {"state": "closed"}), (("waiting",), {"pull_request": {}})): self.waits(*labels, **more); self.quiet(*say, "x", calls=1)
+        self.waits("waiting")
+        for args in ((*say, "It waits for a day.\n\n**Look again by:** 2027-01-05T10:00Z"), (*api, "-f", "body=x\nLook again by: 2027-01-05T10:00Z"), (*say, "Claimed.\n<!-- ouro-claim: someone -->"), (*api, "-f", "body=Free.\n<!-- ouro-claim-release: someone -->"),
+                     api, (*api, "-X", "GET", "-f", "per_page=100"), (*api, "--method=DELETE", "-f", "body=x"), ("api", "-X", "PATCH", "repos/o/r/issues/comments/5", "-f", "body=x"), ("api", "-X", "PATCH", *api[1:], "-f", "body=x"), ("api", "repos/o/r/issues", "-f", "body=see /issues/5/comments"),
+                     ("issue", "comment", "5", "--edit-last", "-b", "x"), ("issue", "comment", "5", "--delete-last", "--yes"), ("issue", "comment", "https://github.com/o/r/pull/5", "-b", "x"), ("issue", "comment", "5", "-R", "git.example.com/o/r", "-b", "x"), (*api, "-f", "body=x", "--hostname", "git.example.com")):
+            with self.subTest(args=args): self.quiet(*args)
+        for env in ({"GH_CACHE_OFF": "1"}, {"GH_HOST": "git.example.com"}): self.quiet(*say, "x", **env)
+        self.quiet(*say, "x", code=7, FAKE_RERUN_EXIT="7"); self.quiet(*api, "-f", "body=x", code=7, FAKE_RERUN_EXIT="7")
+        self.assertEqual((self.shell("gh issue comment 5 -R o/r -b x 2>/dev/null"), len(asked)), ("rerun started issue comment 5 -R o/r -b x\n", 0)) # nobody can read it
+
+    def test_a_comment_by_number_goes_by_the_folders_repository_when_that_is_on_github(self):
+        subprocess.run(["git", "init", "-q", self.home], check=True); subprocess.run(["git", "-C", self.home, "remote", "add", "origin", "x"], check=True)
+        for url, notes in (("https://github.com/o/r.git", 1), ("git@github.com:o/r.git", 1), ("ssh://git@ssh.github.com:443/o/r.git", 1), ("git@github.com-work:o/r.git", 1), ("https://git.example.com/o/r.git", 0), ("git@github.example.com:o/r.git", 0), ("ssh://git@git.example.com:22/o/r", 0)):
+            subprocess.run(["git", "-C", self.home, "remote", "set-url", "origin", url], check=True)
+            for line in ("gh issue comment 5 -b x", "gh api 'repos/{owner}/{repo}/issues/5/comments' -f body=x"):
+                with self.subTest(url=url, line=line): self.waits("waiting"); self.shell(line, GH_HOST=""); self.assertEqual((self.err.count("-R o/r --remove-label"), len(asked)), (notes, notes))
+
+    def test_a_label_in_capitals_counts_and_an_issue_that_moved_is_asked_about_once(self):
+        say = ("issue", "comment", "5", "-R", "o/r", "-b", "x"); self.waits("Waiting"); self.gh(*say, FAKE_RERUN="1"); self.assertIn("--remove-label Waiting\n", self.err)
+        self.waits("waiting"); answers["/repositories/9/issues/5"] = answers[self.ISSUE]; answers[self.ISSUE] = self.env["GH_CACHE_API"] + "/repositories/9/issues/5"; self.quiet(*say, calls=1)
+
+    def test_a_script_in_front_that_only_a_shell_can_start_still_posts(self):
+        picker = self.home + "/.local/bin/gh"; open(picker, "w").write('exec "$HOME/real/gh" "$@"\n'); os.chmod(picker, 0o755)
+        self.assertEqual(self.gh("issue", "comment", "5", "-R", "o/r", "-b", "x", FAKE_RERUN="1"), "rerun started issue comment 5 -R o/r -b x\n"); self.assertEqual(self.code, 0)
+
+    def test_an_error_stream_that_is_full_does_not_hold_the_comment(self):
+        self.waits("waiting"); ours, theirs = os.pipe(); os.set_blocking(theirs, False)
+        try:
+            while True: os.write(theirs, b"x" * 512)
+        except BlockingIOError: os.set_blocking(theirs, True)
+        p = subprocess.Popen(["gh", "issue", "comment", "5", "-R", "o/r", "-b", "x"], executable=self.cache_gh, env={**self.env, "FAKE_RERUN": "1"}, stdout=subprocess.DEVNULL, stderr=theirs)
+        try: self.assertEqual((p.wait(25), len(asked)), (0, 1))
+        finally: p.kill(); os.close(ours); os.close(theirs)
+
+    def test_a_comment_from_a_file_or_standard_input_is_read_without_taking_it(self):
+        timed = "It waits.\nLook again by: 2027-01-05T10:00Z"; open(self.home + "/timed", "w").write(timed); open(self.home + "/plain", "w").write("x\n> Look again by: 2027-01-05T10:00Z\n"); open(self.home + "/timed.json", "w").write(json.dumps({"body": timed}))
+        for how in ("gh issue comment 5 -R o/r -F %s", "gh issue comment 5 -R o/r --body-file - <%s", "gh api repos/o/r/issues/5/comments -F body=@%s", "gh api repos/o/r/issues/5/comments -F body=@- <%s"):
+            for name, notes in (("timed", 0), ("plain", 1)):
+                with self.subTest(how=how, name=name): self.waits("waiting"); self.shell(how % name); self.assertEqual((self.err.count("still marked"), len(asked)), (notes, notes))
+        self.waits("waiting"); self.shell("gh api repos/o/r/issues/5/comments --input timed.json"); self.assertEqual((self.err, asked), ("", []))
+        self.waits("waiting"); self.assertIn("words\n", self.shell("gh api repos/o/r/issues/5/comments --input <(echo words)")); self.assertIn("already gives", self.err) # a pipe is left to gh, so what it says isn't known
+        got = subprocess.run(["gh", "issue", "comment", "5", "-R", "o/r", "-F", "-"], executable=self.cache_gh, env={**self.env, "FAKE_ECHO": "1"}, input=b"a\x00b\n", capture_output=True); self.assertEqual(json.loads(got.stdout)[1], b"a\x00b\n".hex())
+
+    def test_a_waiting_issue_with_another_hold_says_nothing_about_taking_labels_off(self):
+        for other in ("blocked", "hold", "needs a decision"): self.waits("waiting", other); self.gh("issue", "comment", "5", "-R", "o/r", "-b", "x", FAKE_RERUN="1"); self.assertIn("also has the label `%s`" % other, self.err); self.assertNotIn("remove-label", self.err); self.assertNotIn("end the wait", self.err)
+
+    def test_a_slow_or_refused_look_at_the_issue_changes_nothing(self):
+        say = ("issue", "comment", "5", "-R", "o/r", "-b", "x"); self.waits("waiting"); answers[self.ISSUE] = None; self.quiet(*say, calls=1)
+        answers.clear(); scripted[self.ISSUE] = [(200, {}, lambda: time.sleep(30) or {})]; asked.clear(); began = time.time(); self.quiet(*say, calls=1); self.assertLess(time.time() - began, 25)
+        asked.clear(); p = subprocess.Popen(["gh", *say], executable=self.cache_gh, env={**self.env, "FAKE_RERUN": "1"}, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) # stopped while it looks: the comment is there, so it must not look failed
+        while not asked: time.sleep(.05)
+        p.send_signal(signal.SIGTERM); said = p.communicate(timeout=8); self.assertEqual((said, p.returncode), (("rerun started %s\n" % " ".join(say), ""), 0))
+
+    def test_killing_a_comment_stops_gh_too(self):
+        p = subprocess.Popen(["gh", "issue", "comment", "5", "-R", "o/r", "-b", "x"], executable=self.cache_gh, env={**self.env, "FAKE_FILING": "1"}, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        self.appears(self.home + "/filing"); time.sleep(.5); gh = int(open(self.home + "/filing").read()); p.kill(); p.wait(20)
+        for _ in range(100):
+            try: os.kill(gh, 0); time.sleep(.1)
+            except ProcessLookupError: break
+        else: os.kill(gh, signal.SIGKILL); self.fail("gh went on, and would post what its caller takes for failed")
+        p.stderr.close()
+
+    def test_a_comment_still_goes_through_the_cache_and_is_noted_once(self):
+        picker = self.home + "/.local/bin/gh"; scripted[self.ISSUE] = [(200, {}, {"state": "open", "labels": [{"name": "waiting"}]})]
+        for front in (None, 'exec gh "$@"', 'gh "$@"'):
+            for more in ((),) if front else ((), ("--jq", ".html_url")):
+                with self.subTest(front=front, more=more):
+                    if front: open(picker, "w").write("#!/bin/bash\n" + front + "\n"); os.chmod(picker, 0o755)
+                    asked.clear(); shutil.rmtree(self.home + "/.cache/gh-cache", ignore_errors=True)
+                    out = self.gh("api", "-X", "POST", "-f", "body=x", *more, "/repos/o/r/issues/5/comments", FAKE_METHOD="POST"); self.assertEqual((self.code, self.err.count("still marked")), (0, 1)); self.assertIn("answer 200", out)
+                    self.assertEqual([a[:2] for a in asked], [("POST", "/repos/o/r/issues/5/comments"), ("GET", self.ISSUE)]); self.assertEqual([l[1:4] for l in self.lines() if l[2] != "GH"], [["charged", "POST", "/repos/o/r/issues/5/comments"]])
 
     SECRET = "gho_MADEUPMADEUPMADEUPMADEUPMADEUPMADEUP"
 

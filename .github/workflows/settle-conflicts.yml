@@ -1,0 +1,176 @@
+name: Settle conflicts that need no agent
+
+# A pull request the merge queue dropped over a conflict waited for a Dev Box, mostly for hours. About two in five of those conflicts have
+# one sensible answer, and a script finds it: tools/rearm-merges/merge-words.mjs says how, and settle.mjs what happens with it (#1403).
+# Nothing is pushed unless it compiled and passed the engine's tests. Only ourostack/ouroboros, whose tests can tell.
+#
+# A pull request's code runs only in `try`, which has no secret, on GitHub's free machines. `pick` and `finish` sign in as the merge keeper
+# (rearm-merges.yml) and run nothing of it.
+#
+# Its tests run in brand-audit.yml's red-main-tests, before a merge. Here a failing one would stop the job (#1263).
+on:
+  schedule:
+    - cron: "4-59/10 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One pass at a time. Its claims all have one name, so two passes couldn't tell each other's apart.
+concurrency:
+  group: settle-conflicts
+  cancel-in-progress: false
+
+jobs:
+  pick:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      picked: ${{ steps.pick.outputs.picked }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          sparse-checkout: tools
+      - name: The checkout failed or hung, so move it aside and try once more
+        if: steps.checkout.outcome != 'success'
+        run: mkdir "$RUNNER_TEMP/stalled" && find . -mindepth 1 -maxdepth 1 -exec mv {} "$RUNNER_TEMP/stalled/" \;
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
+        with:
+          sparse-checkout: tools
+      - name: Get ourostack/ouroboros, without a login
+        run: tools/rearm-merges/clone-ouroboros.sh
+      - name: Install mergiraf
+        run: tools/rearm-merges/install-mergiraf.sh
+      - name: Sign in as the Ouro Merge Keeper app
+        id: app
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          client-id: Iv23lieT9cDMxqkJuA11
+          private-key: ${{ secrets.MERGE_KEEPER_PRIVATE_KEY }}
+          owner: ourostack
+          repositories: ouroboros
+          permission-contents: write
+          permission-pull-requests: read
+          permission-issues: read
+      - name: Find and claim them
+        id: pick
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+        shell: bash
+        run: node tools/rearm-merges/settle.mjs pick ouroboros 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
+
+  try:
+    needs: pick
+    if: needs.pick.outputs.picked != '' && needs.pick.outputs.picked != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        pr: ${{ fromJSON(needs.pick.outputs.picked) }}
+    name: try ${{ matrix.pr.number }}
+    runs-on: ubuntu-latest
+    # It took 9 to 15 minutes; a failing test is tried again on main: Ouroboros 1-1, #1403, 42 runs; measured.
+    timeout-minutes: 60
+    env:
+      RUSTFLAGS: "-C debuginfo=0"
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          sparse-checkout: tools
+          persist-credentials: false
+      - name: The checkout failed or hung, so move it aside and try once more
+        if: steps.checkout.outcome != 'success'
+        run: mkdir "$RUNNER_TEMP/stalled" && find . -mindepth 1 -maxdepth 1 -exec mv {} "$RUNNER_TEMP/stalled/" \;
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
+        with:
+          sparse-checkout: tools
+          persist-credentials: false
+      - name: Get ourostack/ouroboros, without a login
+        run: tools/rearm-merges/clone-ouroboros.sh
+      - name: Install mergiraf
+        run: tools/rearm-merges/install-mergiraf.sh
+      - name: Settle it again, here
+        env:
+          PICKED: ${{ toJSON(matrix.pr) }}
+          HEAD: ${{ matrix.pr.head }}
+          NUMBER: ${{ matrix.pr.number }}
+        run: |
+          mkdir -p "results/settled-$NUMBER"
+          git -C ouroboros fetch -q --no-tags origin "$HEAD"
+          node tools/rearm-merges/settle.mjs make ouroboros
+      - name: Install what the tests need
+        run: |
+          (cd ouroboros/engine && { rustup show active-toolchain || rustup toolchain install; })
+          ouroboros/engine/tools/ci-install-ffmpeg.sh
+          curl -fsSL --max-time 30 --retry 3 --retry-all-errors -o "$RUNNER_TEMP/nextest.tgz" \
+            https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-0.9.155/cargo-nextest-0.9.155-x86_64-unknown-linux-gnu.tar.gz
+          echo "57a03a92e0777006803c182d1008645f63970ee1a6ccba205f06ae9971d3ded3  $RUNNER_TEMP/nextest.tgz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/nextest.tgz" -C ~/.cargo/bin
+      - name: Compile and test it
+        working-directory: ouroboros
+        env:
+          NUMBER: ${{ matrix.pr.number }}
+        run: ../tools/rearm-merges/try-settled.sh "$GITHUB_WORKSPACE/results/settled-$NUMBER"
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: settled-${{ matrix.pr.number }}
+          path: results
+          if-no-files-found: ignore
+          retention-days: 7
+
+  finish:
+    needs: [pick, try]
+    if: always() && needs.pick.outputs.picked != '' && needs.pick.outputs.picked != '[]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          sparse-checkout: tools
+      - name: The checkout failed or hung, so move it aside and try once more
+        if: steps.checkout.outcome != 'success'
+        run: mkdir "$RUNNER_TEMP/stalled" && find . -mindepth 1 -maxdepth 1 -exec mv {} "$RUNNER_TEMP/stalled/" \;
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
+        with:
+          sparse-checkout: tools
+      - name: Get ourostack/ouroboros, without a login
+        run: tools/rearm-merges/clone-ouroboros.sh
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        continue-on-error: true
+        with:
+          path: results
+          pattern: settled-*
+          merge-multiple: true # each has a folder of its own in it, and without this a single one would be unpacked differently
+      - name: Sign in as the Ouro Merge Keeper app
+        id: app
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          client-id: Iv23lieT9cDMxqkJuA11
+          private-key: ${{ secrets.MERGE_KEEPER_PRIVATE_KEY }}
+          owner: ourostack
+          repositories: ouroboros
+          permission-contents: write
+          permission-pull-requests: write
+          permission-issues: write
+      - name: Push what passed and release the claims
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          PICKED: ${{ needs.pick.outputs.picked }}
+        shell: bash
+        run: node tools/rearm-merges/settle.mjs finish ouroboros results 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"

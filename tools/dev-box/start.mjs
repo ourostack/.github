@@ -42,11 +42,22 @@ export function configFor({ repositories, hostname, agent, version, own: { repos
     room: [process.execPath, path.join(here, "room.mjs")],
     agent: [...agent, "--yolo", "--no-ask-user", "-p", "{brief}"],
     claim: ["gh", "ouro-pr", "claim", "{issue}", "--as", "{worker}"],
+    takeOver: ["gh", "ouro-pr", "claim", "{issue}", "--as", "{worker}", "--take-over", "{why}", "--from", "{holder}"], // from a worker of this same box that has ended
     holder: ["gh", "ouro-pr", "status", "{issue}"], // a worker that wakes up after another took its issue can't push any more
     brief: path.join(here, "worker-notes.md"),
     githubSeconds: 300, // every machine of ours shares one GitHub allowance
     version,
     ...own,
+  }
+}
+
+/** On Windows something can hold a new folder for a moment, and then it can't be renamed yet. */
+export function rename(from, to, move = renameSync) {
+  for (let n = 1; ; n++) {
+    try { return move(from, to) } catch (error) {
+      if (n === 60 || !["EPERM", "EACCES", "EBUSY"].includes(error.code)) throw error
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 500)
+    }
   }
 }
 
@@ -71,7 +82,7 @@ function main() {
       // Renamed once it's whole, so a clone that was cut off is made again.
       const fresh = `${desk}.new`
       rmSync(fresh, { recursive: true, force: true })
-      if (git("clone", "-q", "--depth", "1", "--branch", process.env.DEV_BOX_DESK_BRANCH ?? "release", DESK, fresh)) renameSync(fresh, desk)
+      if (git("clone", "-q", "--depth", "1", "--branch", process.env.DEV_BOX_DESK_BRANCH ?? "release", DESK, fresh)) rename(fresh, desk)
     }
     const ownFile = path.join(home, "box.json")
     const own = existsSync(ownFile) ? JSON.parse(readFileSync(ownFile, "utf8")) : {}

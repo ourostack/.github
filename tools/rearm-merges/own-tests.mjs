@@ -178,6 +178,43 @@ export function jobLog(url) {
 }
 export const pullDiff = ({ url }) => readText("-H", "Accept: application/vnd.github.v3.diff", url.replace("https://github.com/", "repos/").replace("/pull/", "/pulls/"));
 
+// Queues where a build that only ran out of time is known by its jobs: the ones with tests whose failures FAILING finds in an unfinished
+// log, and the ones that can't fail by themselves, because they only pass on what the jobs before them said.
+export const SLOW_QUEUES = {
+  "ourostack/ouro-ui": { tests: /^browser \(\d+\/\d+\)$/, repeats: /^(coverage|ci)$/ },
+};
+// Lines for a failed test or file while the run is still going: Vitest's own, where ❯ before a file means it failed, and the ones
+// ouro-ui prints at once because Vitest waits for the file to end. whatFailed reads only the closing summary.
+const FAILING = /^(?:\S+Z )?\s*(?:[×✗✖]\s|❯ .*\(\d+ tests?\b|\[ouro-ui\] Vitest: .+ failed(?: after \d+ ms)?: )/m;
+// Another step's time limit, such as a checkout that was tried again, doesn't say why the job failed.
+const OUT_OF_TIME = /^(?:The action 'Browser tests' has timed out after \d+ minutes?\.|The job .*has exceeded the maximum execution time of .+)$/;
+// GitHub ends a job at its own time limit as cancelled, and only its annotation says why.
+const UNFINISHED = `query($owner:String!,$name:String!,$oid:GitObjectID!){repository(owner:$owner,name:$name){object(oid:$oid){... on Commit{checkSuites(first:100){pageInfo{hasNextPage}
+  nodes{checkRuns(first:50,filterBy:{checkType:LATEST,conclusions:[FAILURE,TIMED_OUT,CANCELLED]}){pageInfo{hasNextPage} nodes{id name conclusion detailsUrl}}}}}}}}`;
+const NOTES = "query($ids:[ID!]!){nodes(ids:$ids){... on CheckRun{id annotations(first:20){nodes{message}}}}}";
+
+// The test jobs of a queue build that ran out of time, when nothing else went wrong there and no test failed. Logs are read last.
+export function onlyRanOutOfTime(gql, repo, oid, { readLog = jobLog, queues = SLOW_QUEUES } = {}) {
+  const { tests, repeats } = queues[repo] ?? {};
+  if (!tests) return [];
+  const [owner, name] = repo.split("/");
+  const suites = gql(UNFINISHED, { owner, name, oid }).repository?.object?.checkSuites;
+  if (!suites || [suites, ...suites.nodes.map((s) => s.checkRuns)].some((page) => page.pageInfo.hasNextPage)) return [];
+  const jobs = suites.nodes.flatMap((s) => s.checkRuns.nodes).filter((job) => !repeats.test(job.name));
+  const own = (job) => tests.test(job.name);
+  if (!jobs.some(own) || jobs.length > 100 || jobs.some((job) => !own(job) && job.conclusion !== "CANCELLED")) return [];
+  const notes = new Map(gql(NOTES, { ids: jobs.map(({ id }) => id) }).nodes.map(({ id, annotations }) => [id, annotations.nodes]));
+  const late = (job) => notes.get(job.id)?.some(({ message }) => OUT_OF_TIME.test(message)) ?? false;
+  // Another job that was cancelled says nothing, unless that was for its own time.
+  if (!jobs.every((job) => own(job) === late(job))) return [];
+  const slow = jobs.filter(own);
+  const clean = ({ detailsUrl }) => {
+    const log = readLog(detailsUrl).replace(/\x1b\[[0-9;]*[A-Za-z]/g, "");
+    return !whatFailed(log).size && !FAILING.test(log);
+  };
+  return slow.every(clean) ? slow.map(({ name: job, detailsUrl: url }) => ({ job, url })) : [];
+}
+
 // Whether a diff brings a Rust test that wasn't there before. The test has to be in a file its module can be in, because others may
 // share its last name. When that file loses a function too, it may be the same test under a new name, so that doesn't count.
 export function addsTest(diff, test) {

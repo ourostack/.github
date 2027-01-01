@@ -18,13 +18,23 @@ const runs = (n, jobs, { event = "merge_group", ago = 40, path = PATH, branch } 
 
 // A repository with its runs and issues, answering as GitHub does.
 function github(...issues) {
-  const g = { issues, writes: [], reads: [], searches: 0, runs: [], required: [], events: [], files: [PATH] };
+  const g = { issues, writes: [], reads: [], searches: 0, runs: [], required: [], events: [], files: [PATH], builds: [] };
   g.get = async (path) => {
     g.reads.push(path);
     const url = new URL(path, "https://x");
     const page = Number(url.searchParams.get("page") ?? 1);
     const size = Number(url.searchParams.get("per_page") ?? 100);
     const cut = (all) => all.slice((page - 1) * size, page * size);
+    const sha = url.searchParams.get("head_sha");
+    if (sha) return { workflow_runs: g.builds.find((b) => b.sha === sha).runs };
+    if (url.pathname.endsWith("/actions/runs") && !url.searchParams.has("status")) return { workflow_runs: g.builds.flatMap((b) => b.runs).slice(0, 1) };
+    if (url.pathname.endsWith("/commits")) return cut(g.builds.filter((b) => b.at <= Date.parse(url.searchParams.get("until"))).map((b) => ({ sha: b.sha, commit: { committer: { date: iso(b.at) } } })));
+    const commit = /\/commits\/(\w+)\/check-runs$/.exec(url.pathname)?.[1];
+    if (commit) return { check_runs: cut(g.builds.find((b) => b.sha === commit).checks.filter((c) => c.name === (url.searchParams.get("check_name") ?? c.name))) };
+    const queued = g.builds.flatMap((b) => b.runs).find((r) => url.pathname.endsWith(`/actions/runs/${r.id}/jobs`));
+    if (queued) return { jobs: queued.jobs };
+    const by = /\/actions\/runs\/(\d+)$/.exec(url.pathname)?.[1];
+    if (by && g.dispatched?.[by]) return { path: g.dispatched[by] };
     if (url.pathname.endsWith("/actions/runs")) return { workflow_runs: cut(g.runs.filter((r) => r.event === url.searchParams.get("event")).sort((a, b) => b.id - a.id)) };
     const run = /\/actions\/runs\/(\d+)\/jobs$/.exec(url.pathname);
     if (run) return { jobs: cut(g.runs.find((r) => r.id === Number(run[1])).jobs) };
@@ -467,4 +477,98 @@ test("a step that waits while others have no machine isn't counted, and the job'
   assert.deepEqual(named(g.issues[0]).sort(), ["slow", "tests"]);
   assert.match(body, /`tests` in the merge queue: usually 12\.0 min/);
   assert.match(body, /`slow` in the merge queue: usually 20\.0 min/);
+});
+
+// Merged merge queue builds, three a day, newest first. `chain` is [wait, work] in minutes for jobs that each need the one before; the last
+// is the check `name`. `posted` are checks that no job of the build is: [name, began, ended, external_id], in minutes.
+const COVERAGE = ".github/workflows/coverage.yml";
+const queue = (n, name, chain, { posted = [], day = 0 } = {}) => Array.from({ length: n }, (_, i) => {
+  const at = NOW - (day + Math.floor(i / 3)) * 86400000 - (i % 3) * 3600000;
+  const sha = `c${++id}`;
+  const run = { id: ++id, path: COVERAGE, event: "merge_group", head_branch: "gh-readonly-queue/main/pr-1-x", run_attempt: 1, created_at: iso(at) };
+  let clock = at;
+  run.jobs = chain.map(([wait, work], j) => {
+    const created = clock;
+    clock += (wait + work) * 60000;
+    return { id: ++id, name: j === chain.length - 1 ? name : `part ${j}`, conclusion: "success", created_at: iso(created), started_at: iso(created + wait * 60000), completed_at: iso(clock) };
+  });
+  const checks = [
+    ...run.jobs.map((job) => ({ ...job, details_url: `https://github.com/o/r/actions/runs/${run.id}/job/${job.id}`, html_url: "https://x/job" })),
+    ...posted.map(([called, began, ended, external_id = ""]) => ({ name: called, conclusion: "success", started_at: iso(at + began * 60000), completed_at: iso(at + ended * 60000), external_id, details_url: "https://github.com/o/r/runs/9", html_url: "https://x/posted" })),
+  ];
+  return { sha, at, runs: [run], checks };
+});
+async function queued(builds, more = {}) {
+  const g = Object.assign(github(), { builds, required: ["coverage"], files: [PATH, COVERAGE] }, more);
+  await g.scan();
+  return g;
+}
+
+test("a required check whose short jobs each wait for a machine is reported with its waits, and leaves once it's quick", async () => {
+  const g = await queued(queue(12, "coverage", [[0.2, 0.2], [5, 3.4], [2.7, 2.1]])); // ouroboros's run 53069373879
+  assert.match(g.issues[0].body, /^- `coverage` in the merge queue, waits included: usually 13\.6 min\. 12 of its newest 12 /m);
+  assert.equal(g.issues[0].title, titleFor(COVERAGE));
+  assert.deepEqual(labels(g.issues[0]), ["bug", "asked-for"]);
+  await g.scan();
+  assert.equal(g.issues.length, 1);
+  g.builds = queue(12, "coverage", [[0.2, 0.2], [1, 3.4], [0.5, 2.1]]);
+  await g.scan();
+  assert.equal(g.issues[0].state, "closed");
+});
+
+test("short jobs in a row that add up to ten minutes are reported without any wait", async () => {
+  assert.deepEqual(named((await queued(queue(12, "coverage", [[0, 4], [0, 4], [0, 4]]))).issues[0]), ["coverage"]);
+});
+
+test("a shortage of machines, a slow job the finder already names, and a check no merge waits for bring no report", async () => {
+  const quick = (from) => queue(12, "coverage", [[0, 1], [0, 2]], { day: from });
+  const none = async (builds, more) => assert.equal((await queued(builds, more)).issues.length, 0);
+  await none(queue(12, "coverage", [[14, 2]])); // one wait, and every check has it
+  await none([...queue(6, "coverage", [[6, 1], [6, 2]]), ...quick(2)]); // two bad days
+  await none(queue(12, "coverage", [[2, 1], [2, 12]]));
+  await none(queue(12, "coverage", [[5, 3], [5, 3]]), { required: ["lint"] });
+});
+
+test("a check that a job posts is reported with its own time, under the workflow that posted it", async () => {
+  const macos = ".github/workflows/rust-v2-macos.yml";
+  // In pieces under one name, which a merge waits for the slowest of.
+  const g = await queued(queue(12, "lint", [[0, 1]], { posted: [["rust-v2 on macOS", 20, 23, "77:2/8"], ["rust-v2 on macOS", 20, 35, "77:1/8"], ["nightly", 0, 50, "77:1"]] }), { required: ["rust-v2"], files: [macos], dispatched: { 77: macos } });
+  assert.equal(g.issues.length, 1);
+  assert.match(g.issues[0].body, /^- `rust-v2 on macOS` in the merge queue, posted by a job: usually 15\.0 min/m);
+  assert.equal(g.issues[0].title, titleFor(macos));
+});
+
+test("a posted check that only sums up others counts from when the build was asked for, when machines came at once", async () => {
+  const posted = [["rust-v2", 14, 14]];
+  const g = await queued(queue(12, "lint", [[0, 1]], { posted }), { required: ["rust-v2"] });
+  assert.match(g.issues[0].body, /^- `rust-v2` in the merge queue, waits included: usually 14\.0 min/m);
+  assert.equal(g.issues[0].title, titleFor(PATH));
+  assert.equal((await queued(queue(12, "lint", [[6, 1]], { posted }), { required: ["rust-v2"] })).issues.length, 0);
+  assert.equal((await queued(queue(12, "lint", [[0, 13.5]], { posted }), { required: ["rust-v2"] })).issues.length, 0, "one slow job, which has a report of its own");
+});
+
+test("a slow job goes first when its workflow is named after a required check that a job posts", async () => {
+  const g = Object.assign(github(), { required: ["rust-v2"] });
+  await g.scan(runs(12, { "rust-v2 on Windows": 24 }));
+  assert.deepEqual(labels(g.issues[0]), ["bug", "asked-for"]);
+});
+
+test("when the merge queue's builds can't be read, slow jobs are still reported, and the repository counts as failed", async () => {
+  const g = Object.assign(github(), { builds: queue(12, "coverage", [[5, 3], [5, 3]]), required: ["coverage"], runs: runs(12, { [MAC]: 38 }) });
+  const get = async (path) => { if (path.includes("/check-runs")) throw new Error("502 "); return g.get(path); };
+  const { failed } = await reportAll(() => ["o/r"], { get, send: g.send, search: g.search, now: NOW, log: () => {} });
+  assert.deepEqual(failed, ["o/r"]);
+  assert.deepEqual(named(g.issues[0]), [MAC]);
+});
+
+test("a slow posted check that most builds skip is looked for in more of them", async () => {
+  // Twelve builds a day for five days, of which twenty are read whole. One in four has the check.
+  const builds = Array.from({ length: 60 }, (_, i) => {
+    const [build] = queue(1, "lint", [[0, 1]], { posted: i % 4 ? [] : [["rust-v2 on macOS", 5, 20]] });
+    const at = NOW - Math.floor(i / 12) * 86400000 - (i % 12) * 3600000;
+    build.runs[0].created_at = iso(at);
+    return { ...build, at };
+  });
+  const g = await queued(builds, { required: ["rust-v2"] });
+  assert.match(g.issues[0].body, /^- `rust-v2 on macOS` in the merge queue, posted by a job: usually 15\.0 min\. 1\d of its newest 1\d /m);
 });

@@ -3,7 +3,7 @@
 // the merge starts their sync (brand/tools/pending.mjs). This runs the live audit on main and keeps one issue honest:
 // a surface that is stale (past its pending window, or stale for any other reason) opens "Brand surfaces have not converged",
 // or comments on it when the set of stale surfaces changed; a green audit closes it. The brand-audit workflow's
-// converge job runs it on every push to main and every 30 minutes. The audit job itself stays read-only.
+// converge job runs it on main every 30 minutes. The audit job itself stays read-only.
 //
 //   GH_TOKEN=... node brand/tools/converge.mjs [--dry-run]
 

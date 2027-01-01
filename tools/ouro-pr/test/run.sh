@@ -861,6 +861,47 @@ for push in 40 unread 90; do
   same "and is taken only when that's older than the hand-out" "$posts" "$(jq length "$work/stub/comments")"
 done
 rm "$work/stub/activity-by-ref"
+# A push can land after a run read a claim as lapsed, or its worker as not started, and before the run claims. Once its claim is there,
+# nobody can tell that the push came first, so the run looks again just before it claims (#1428). Pushes that leave a branch on the
+# commit it had show only in its activity, and count the same.
+meanwhile() { # meanwhile <what>: a script that does it at the second list of comments, the look just before the claim
+  printf 'echo $(($(cat "$STUB_DIR/lists" 2>/dev/null || echo 0) + 1)) >"$STUB_DIR/lists"; [ "$(cat "$STUB_DIR/lists")" != 2 ] || %s\n' "$1" >"$work/stub/on-list"
+}
+pushes_meanwhile() { # pushes_meanwhile <kind of push>: one to every branch, just now
+  jq -n --arg kind "$1" --arg at "$(at7 "$NOW")" '[{activity_type: $kind, timestamp: $at}]' >"$work/stub/later-activity"
+  meanwhile 'mv "$STUB_DIR/later-activity" "$STUB_DIR/activity"'
+}
+for where in pull branch; do
+  for push in push force_push none; do
+    stub ""; rm -f "$work/stub/activity" "$work/stub/open-pulls" "$work/stub/on-list" "$work/stub/lists" "$work/stub/fresh-activity"
+    if [ "$where" = pull ]; then said7 150 "$a_claims" | said; open_pull 4 "Fixes #7" | jq -s . >"$work/stub/open-pulls"
+    else { said7 150 "$a_claims"; said7 149 "Its branch: $tree/lane/a"; } | said; fi
+    pushed_at "$((NOW - 8000))|$(at7 $((NOW - 8000)))"
+    if [ "$push" = none ]; then
+      expect 0 "a lapsed claim with no push since, on its $where, is replaced" ouro "$work/c1/clone" session-b claim 7
+      # A link may name lane/a or lane, so both are looked up.
+      same "after looking at its pushes again" "$([ "$where" = pull ] && echo 2 || echo 4)" "$(grep -c '/activity' "$work/stub/log")"
+      # A gh that keeps answers for a minute would give the second look the first one's.
+      same "each time asking GitHub" "asked within 1s" "$(sort -u "$work/stub/fresh-activity")"
+    else
+      pushes_meanwhile "$push"
+      expect 1 "a lapsed claim whose $where gets a $push while another run claims it isn't replaced" ouro "$work/c1/clone" session-b claim 7
+      same "with nothing posted" "$([ "$where" = pull ] && echo 1 || echo 2)" "$(jq length "$work/stub/comments")"
+      check "it says why" outputs "session-a's claim on #7 is live again: it has been active since this run found it lapsed, so nothing was claimed."
+    fi
+  done
+done
+stub ""; rm -f "$work/stub/activity" "$work/stub/lists"; said7 50 "$run_claims" | said
+open_pull 4 "Fixes #7" | jq -s . >"$work/stub/open-pulls"; pushed_at "$((NOW - 3600))|$(at7 $((NOW - 3600)))"; pushes_meanwhile force_push
+expect 1 "one whose worker pushes while another run takes it stays with it" ouro "$work/c1/clone" session-b claim 7
+same "with nothing posted" 1 "$(jq length "$work/stub/comments")"
+check "it says why" outputs "session-a's worker may have started on #7 since this run looked, so it was not taken over."
+stub ""; rm -f "$work/stub/activity" "$work/stub/lists"; said7 150 "$a_claims" | said
+open_pull 4 "Fixes #7" | jq -s . >"$work/stub/open-pulls"; pushed_at "$((NOW - 8000))|$(at7 $((NOW - 8000)))"; meanwhile 'echo example/activity >"$STUB_DIR/refuse"'
+expect 1 "a lapsed claim whose pushes can't be read again isn't replaced" ouro "$work/c1/clone" session-b claim 7
+same "with nothing posted" 1 "$(jq length "$work/stub/comments")"
+check "it says so" outputs "could not read #7 just before claiming it, so nothing was claimed."
+rm -f "$work/stub/open-pulls" "$work/stub/activity" "$work/stub/later-activity" "$work/stub/on-list" "$work/stub/lists" "$work/stub/refuse"
 for late in "$(said7 0 "$a_claims")" "$(said7 1 $'Stopped.\n\n<!-- ouro-claim-release: session-a -->'; said7 0 "$run_claims")"; do
   stub ""; said7 40 "$run_claims" | said; { said7 40 "$run_claims"; printf '%s\n' "$late"; } | overlaps after-read
   expect 1 "one that's started or handed out anew in the same moment stays" ouro "$work/c1/clone" session-b claim 7
