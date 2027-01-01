@@ -435,3 +435,15 @@ test("a repository that can't be read writes nothing there, and the rest are sti
   assert.deepEqual(await reportAll(() => ["o/a", "o/b"], { get: stop, send: g.send, now: NOW, log: () => {} }), { left: ["o/b", "o/a"], failed: ["o/a"] }, "the one it stopped in goes last, and counts as failed when it had all the reads");
   assert.match(log.join("\n"), /o\/bad: checks over ten minutes not looked at \(500 \)/);
 });
+
+test("where a repository looks for itself, its own token's issues are ours, and the app's aren't", async () => {
+  const g = github();
+  const own = { get: g.get, search: g.search, now: NOW, reporter: "github-actions[bot]" };
+  g.runs = runs(12, { [MAC]: 38 });
+  await reportSlowChecks("o/r", { ...own, send: async (...write) => Object.assign(await g.send(...write), { user: { login: "github-actions[bot]" } }) });
+  await reportSlowChecks("o/r", { ...own, send: g.send });
+  assert.equal(g.issues.length, 1);
+  g.runs = runs(20, { [MAC]: 4 });
+  await reportSlowChecks("o/r", { ...own, send: g.send });
+  assert.equal(g.issues[0].state, "closed");
+});

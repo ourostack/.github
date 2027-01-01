@@ -16,7 +16,7 @@ const HOME = "ourostack/.github";
 const MARKER = "<!-- pins-behind-tags -->";
 
 // A tool whose files aren't in the folder of its own name.
-const FOLDERS = { "auto-revert": "tools/red-main" };
+const FOLDERS = { "auto-revert": "tools/red-main", "slow-checks": "tools/red-main" };
 const folder = (tool) => FOLDERS[tool] ?? `tools/${tool}`;
 
 /** Each tool's newest tag: Map of tool to { version, sha, date }. */
