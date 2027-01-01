@@ -7,7 +7,7 @@
 // It also merges green Dependabot PRs labelled merge-when-green, a label their repository's dependabot.yml sets, and green Ouro
 // Current updates whose auto-merge couldn't be turned on.
 // A PR it took out of a merge queue, or GitHub dropped over a conflict, gets its auto-merge back, since leaving the queue turns that off, or is told to queue
-// itself again (ourostack/ouro-ui#7606).
+// itself again (ourostack/ouro-ui#7606). One whose commits a REBASE queue can't replay is told which commit, and stays out (#1433).
 // One that is out with a conflict, or can't get in over one, and that nobody has is offered to a Dev Box, with the `dev-box` label (#1155).
 // A queued PR that conflicts with one ahead of it is told which one, and offered while it's still queued (#1156).
 // Where branches must be up to date and there is no queue, it updates only the PR that lands next (ourostack/ouro-md#433).
@@ -890,12 +890,19 @@ export function processPrs(open, args, opts = {}) {
     if (untold) failed++;
     if (kept) keepFor(pr);
   }
+  const stuck = cannotReplay(prs, now, { ...opts, log });
   for (const pr of [...prs].sort((a, b) => stopped(a) - stopped(b) || isUrgent(b) - isUrgent(a) || goesFirst(b) - goesFirst(a) || byTurn(now)(a, b))) {
     const blocker = pr.mergeQueue === null && !pr.isInMergeQueue
       ? null
       : queueUpdateBlocker(pr.mergeQueue?.configuration?.mergeMethod);
     try {
       sayTurnedOff(pr, { ...opts, log });
+      if (stuck.has(pr.id)) {
+        const { entry, culprit } = stuck.get(pr.id);
+        sayReplay(entry, culprit, { ...opts, log });
+        log(`left ${label(pr)} out of the queue: it can't replay ${culprit.commit.slice(0, 9)}`);
+        continue;
+      }
       sayQueueIt(pr, { ...opts, log });
       unsayLeft(pr, { ...opts, log });
       aboutOwner(pr, "take back a notice on", () => unsayMessageProblem(pr, { ...opts, log }));
@@ -1209,6 +1216,8 @@ export function processQueue(entries, { dryRun = false, now = Date.now(), log = 
         log(`dequeued ${name} (${why}) so the entries behind it can merge`);
         if (why === "failed-checks") {
           comment(pr, `Taken out of the merge queue: required checks failed (see the PR's Checks tab). Fix them and push; ${comesBack(entry)}`, log);
+        } else if (why === "conflict" && checker.culprit?.(entry)) {
+          sayReplay(entry, checker.culprit(entry), { log });
         } else if (why === "conflict") {
           const action = entry.queueMethod === "REBASE" ? afterDrop(pr, entry.base, entry.repo)
             : `${blocker ? "Rebase onto" : "Rebase or merge"} \`${entry.base}\` and resolve the conflict; `;
@@ -1253,7 +1262,59 @@ export function processQueue(entries, { dryRun = false, now = Date.now(), log = 
 // names the writer's own last push: any other could write over another agent's commit, since agents share an account. The branch is pushed by name,
 // because HEAD in the middle of a rebase would leave the pull request empty. Whoever claims it may do the same, offered or not: the claim keeps
 // others off, and a lease on the commit from then is refused if anybody has pushed since.
-const afterDrop = (pr, base, repo) => `If you pushed this branch's last commit yourself, keep this pull request: rebase onto \`${base}\`, resolve the conflict and run \`git push --force-with-lease=${pr.headRefName}:<the commit you last pushed> origin ${pr.headRefName}\`. If you only fetched that commit, claim this pull request first (\`gh ouro-pr claim https://github.com/${repo}/issues/${pr.number}\`), and right after that read which commit the branch is at (\`git ls-remote origin ${pr.headRefName}\`). Start from that commit, do the same, and name it in the lease. Open a replacement that says \`Replaces #${pr.number}\` in its description only if somebody else has pushed since, GitHub won't take the push for another reason than the queue, or somebody else has the claim or is still on the branch and this can't wait. After a push here, `;
+const afterDrop = (pr, base, repo, how = `rebase onto \`${base}\`, resolve the conflict`) => `If you pushed this branch's last commit yourself, keep this pull request: ${how} and run \`git push --force-with-lease=${pr.headRefName}:<the commit you last pushed> origin ${pr.headRefName}\`. If you only fetched that commit, claim this pull request first (\`gh ouro-pr claim https://github.com/${repo}/issues/${pr.number}\`), and right after that read which commit the branch is at (\`git ls-remote origin ${pr.headRefName}\`). Start from that commit, do the same, and name it in the lease. Open a replacement that says \`Replaces #${pr.number}\` in its description only if somebody else has pushed since, GitHub won't take the push for another reason than the queue, or somebody else has the claim or is still on the branch and this can't wait. After a push here, `;
+
+// ---- A PR whose commits a REBASE queue can't replay, though the branch as a whole is clean and GitHub calls it mergeable (#1433). ----
+
+// Told once for each head, because only a push can settle it.
+function sayReplay(entry, { commit, files }, { dryRun = false, log = console.log } = {}) {
+  const { pullRequest: pr, repo, base } = entry;
+  const marker = `<!-- ourostack:rearm-merges:replay:${pr.headRefOid} -->`;
+  const prior = gql(COMMENTS, { id: pr.id }).node?.comments?.nodes ?? [];
+  if (prior.some((c) => c.body?.includes(marker))) return;
+  const where = files.slice(0, 5).map((f) => `\`${f}\``).join(", ") + (files.length > 5 ? ` and ${files.length - 5} more` : "");
+  const how = `make it one commit on the latest \`${base}\` (\`git fetch origin && git reset --soft "$(git merge-base HEAD origin/${base})" && git commit && git rebase origin/${base}\`), resolve what conflicts, check the diff, test it`;
+  if (!dryRun) gql(COMMENT, { id: pr.id, b: `**The merge queue can't merge this as it is, and would drop it every time.** It replays each commit on \`${base}\` by itself, and ${commit} conflicts there in ${where}. The branch as a whole merges cleanly, so GitHub calls it mergeable. The merge keeper won't queue it again until this is settled.\n\n**How to settle it:** ${afterDrop(pr, base, repo, how)}${comesBack(entry)}\n\n${marker}` });
+  log(`${dryRun ? "would tell" : "told"} ${repo}#${pr.number} that the queue can't replay ${commit.slice(0, 9)} on ${base}`);
+}
+
+// Few are out of the queue, clean and more than one commit, so this mostly costs nothing. The run has 8 minutes for everything.
+const REPLAY_BUDGET_MS = 45_000;
+
+// Those the keeper would put back, or has given up on, that the queue can't replay: by PR ID, the entry and the commit. One that can't be
+// tested is treated as before.
+function cannotReplay(prs, now, { log, replayChecker = (entries) => baseConflictChecker(entries, { budget: REPLAY_BUDGET_MS }) }) {
+  const found = new Map();
+  const entries = [];
+  for (const pr of prs) {
+    if (pr.mergeQueue?.configuration?.mergeMethod !== "REBASE" || pr.mergeable !== "MERGEABLE" || !(pr.messages?.nodes?.length > 1) || !leftToKeeper(pr, now)) continue;
+    try {
+      const at = gql(QUEUED_HEAD, { id: pr.id }).node;
+      if (at?.state !== "OPEN" || at.isInMergeQueue || at.headRefOid !== headCommit(pr)?.oid) continue;
+      entries.push({ repo: pr.repository.nameWithOwner, base: at.baseRefName, baseOid: at.baseRef?.target?.oid, queueMethod: "REBASE", dropped: true, pullRequest: { ...pr, headRefOid: at.headRefOid } });
+    } catch (err) {
+      log(`couldn't test whether the queue can replay ${label(pr)}: ${errorText(err).trim().split("\n")[0]}`);
+    }
+  }
+  if (!entries.length) return found;
+  const checker = replayChecker(entries);
+  try {
+    for (const entry of entries) {
+      let verdict;
+      try {
+        verdict = checker.check(entry);
+      } catch (err) {
+        verdict = `check failed: ${errorText(err).trim().split("\n")[0]}`; // such as a full disk, which mustn't end the whole pass
+      }
+      const culprit = checker.culprit(entry);
+      if (culprit) found.set(entry.pullRequest.id, { entry, culprit });
+      else if (verdict !== "clean") log(`couldn't test whether the queue can replay ${entry.repo}#${entry.pullRequest.number}: ${verdict}`);
+    }
+  } finally {
+    checker.close();
+  }
+  return found;
+}
 
 // One comment per PR is enough: a PR that was already told stays quiet.
 function comment(pr, text, log) {
