@@ -19,6 +19,26 @@ Run `node tools/red-main/slow-steps-scan.mjs owner/repository --until 2026-12-29
 
 The two scans share 6,000 reads, of which the slow-check finder takes at most 1,500, so a pass of its own takes about three scans. Each also stops after 18 minutes, or when 3,000 reads are left of the hour's allowance (4,500 for the finder), which every job of this repository shares. The stall scan then leaves the repository it was reading unreconciled and stays green, and the next scan starts with that repository. With an empty cache the first pass over every repository takes about three days; `gh workflow run slow-steps.yml` starts one early, at most one an hour, because its reads share this repository's hourly allowance with auto-revert. It doesn't read an organization where the issue reporter's app isn't installed, and names what it left out. What a scan read is kept for a week in an artifact, one file for each repository, also after a failure; not in an Actions cache, which GitHub deletes within hours here. A repository that no scan has read to the end for five days is named in one issue here, which closes itself. A repository read or issue-write failure makes the workflow red. Cache files contain job and step data and are written with private permissions.
 
+A repository in an organization without that app can look for its own slow checks, with its own token and no app, through `slow-checks-reusable.yml`. Spoonjoy's two do. The caller, whose reads count against the 1,000 an hour that repository's jobs share, is:
+
+```yaml
+name: Report slow checks
+on:
+  schedule:
+    - cron: "37 9 * * *"    # once a day; pick your own minute
+  workflow_dispatch:
+permissions:
+  actions: read
+  checks: read
+  contents: read
+  issues: write
+jobs:
+  report:
+    uses: ourostack/.github/.github/workflows/slow-checks-reusable.yml@main
+```
+
+Don't add one where the app is installed: both would open issues.
+
 The measure reads the whole window, not just the API's newest 1,000 runs: it queries `created` ranges and halves any range that reports more than 1,000.
 
 ## API budget

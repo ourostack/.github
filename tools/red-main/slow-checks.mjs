@@ -161,10 +161,10 @@ const linesIn = (issue) => new Map([...(issue?.body ?? "").matchAll(LINE)].map((
  * Our issues there, open and closed: only what the reporter app opened, so a person who pastes a report into an issue of their own
  * keeps it. A list and not a search, which can lag or answer in part.
  */
-async function ourIssues(repo, get) {
+async function ourIssues(repo, get, reporter) {
   const found = [];
   for (let page = 1; ; page++) {
-    const issues = await get(`/repos/${repo}/issues?state=all&creator=${encodeURIComponent(REPORTER)}&per_page=100&page=${page}`);
+    const issues = await get(`/repos/${repo}/issues?state=all&creator=${encodeURIComponent(reporter)}&per_page=100&page=${page}`);
     if (!Array.isArray(issues)) throw new Error(`Issue list for ${repo} is incomplete`);
     found.push(...issues.filter(pathOf));
     if (issues.length < 100) return found;
@@ -200,19 +200,19 @@ function names(text, { label, path }) {
  * any issue, open or closed, where we added a report. `said` is everything a trusted person said there and `ours` our comments. Answers
  * null when GitHub's search doesn't.
  */
-async function othersIssues(repo, { get, search }) {
+async function othersIssues(repo, { get, search, reporter }) {
   const found = new Map();
   for (const words of ["is:open in:title minutes OR hours OR hour", `in:comments "${ADDED}"`]) {
     const answer = await search(`/search/issues?q=${encodeURIComponent(`repo:${repo} is:issue ${words}`)}&sort=updated&per_page=100`);
     if (!Array.isArray(answer?.items) || answer.incomplete_results) return null;
-    for (const issue of answer.items) if (issue.user?.login !== REPORTER && TRUSTED.includes(issue.author_association)) found.set(issue.number, issue);
+    for (const issue of answer.items) if (issue.user?.login !== reporter && TRUSTED.includes(issue.author_association)) found.set(issue.number, issue);
   }
   const about = [];
   for (const issue of found.values()) {
     const titled = issue.state === "open" && TIMED.test(issue.title) && CHECKED.test(issue.title);
     const comments = [];
     for (let page = 1; issue.comments > (page - 1) * 100; page++) comments.push(...await get(`/repos/${repo}/issues/${issue.number}/comments?per_page=100&page=${page}`));
-    const ours = comments.filter((c) => c.user?.login === REPORTER && c.body?.includes("<!-- slow-checks:"));
+    const ours = comments.filter((c) => c.user?.login === reporter && c.body?.includes("<!-- slow-checks:"));
     const said = [issue.title, issue.body, ...comments.filter((c) => TRUSTED.includes(c.author_association)).map((c) => c.body)].join("\n");
     if (titled || ours.length) about.push({ ...issue, ours, said: titled ? said : "" });
   }
@@ -241,8 +241,8 @@ async function setLabels(repo, issue, labels, { get, send }) {
 }
 
 /** One issue for each workflow of `repo` with slow checks, or a comment where somebody has one about them. Answers what it wrote or left as it was. */
-export async function reportSlowChecks(repo, { get, send, search, now = Date.now() }) {
-  const issues = await ourIssues(repo, get);
+export async function reportSlowChecks(repo, { get, send, search, reporter = REPORTER, now = Date.now() }) {
+  const issues = await ourIssues(repo, get, reporter);
   const open = issues.filter((i) => i.state === "open");
   const named = new Map();
   for (const issue of open) named.set(pathOf(issue), new Set([...named.get(pathOf(issue)) ?? [], ...linesIn(issue).keys()]));
@@ -268,7 +268,7 @@ export async function reportSlowChecks(repo, { get, send, search, now = Date.now
     if (!mine.length && !(await onMain(path))) continue; // only a pull request has it, or it was deleted
     const from = (at) => (at ? measure(read, at) : all).filter((c) => c.path === path);
     const slow = from(0).filter(isSlow);
-    if (slow.some((c) => !named.get(path)?.has(c.label)) && others === undefined) others = await othersIssues(repo, { get, search });
+    if (slow.some((c) => !named.get(path)?.has(c.label)) && others === undefined) others = await othersIssues(repo, { get, search, reporter });
     if (others === null) said.push(`nothing new for ${path}, because GitHub's search didn't answer`);
     // Our reports in other people's issues, and who closed which.
     const added = (others ?? []).flatMap((i) => i.ours.filter((c) => c.body.includes(markerFor(path))).map((c) => ({ issue: i, state: i.state, state_reason: i.state_reason, closed_at: i.closed_at, body: c.body })));
@@ -323,7 +323,7 @@ export async function reportSlowChecks(repo, { get, send, search, now = Date.now
  * Every repository in turn. A failure in one, or in listing them, leaves the rest of the scan alone. Answers `left`, the ones it didn't get
  * to the end of, for the next scan, and `failed`, those of them where something went wrong.
  */
-export async function reportAll(list, { get, send, search, now = Date.now(), log = console.log }) {
+export async function reportAll(list, { get, send, search, reporter, now = Date.now(), log = console.log }) {
   const failed = [];
   const stopped = (error) => error instanceof QuotaFloor || /Stopped at/.test(error.message);
   let repos;
@@ -334,7 +334,7 @@ export async function reportAll(list, { get, send, search, now = Date.now(), log
   for (const [at, repo] of repos.entries()) {
     try {
       const before = get.calls?.total ?? 0;
-      const said = await reportSlowChecks(repo, { get, send, search, now });
+      const said = await reportSlowChecks(repo, { get, send, search, reporter, now });
       log(`${repo}: checks over ten minutes: ${said.join(", ") || "none to report"} (${(get.calls?.total ?? 0) - before} reads)`);
     } catch (error) {
       if (stopped(error)) {
