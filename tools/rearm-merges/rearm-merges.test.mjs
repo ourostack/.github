@@ -1665,6 +1665,7 @@ const and = (...more) => ({ comments: { totalCount: 1 + more.length, nodes: [...
 // The label as the keeper put it on at that time, with its comment.
 const offeredBy = (at, login = "ouro-merge-keeper") => ({
   labels: { nodes: [{ name: "dev-box" }] }, labelled: { nodes: [{ createdAt: at, actor: { login }, label: { name: "dev-box" } }, { createdAt: "2026-12-29T23:00:00Z", actor: { login: "somebody" }, label: { name: "other" } }] },
+  unlabelled: { nodes: [] },
 });
 const boxClaim = (at) => writer("Claimed by devbox-r-8-r1: building this now.\n\n<!-- ouro-claim: devbox-r-8-r1 -->", at);
 const offerNote = keeperSaid("<!-- ourostack:rearm-merges:offered -->", "2026-12-29T03:05:01Z");
@@ -1678,17 +1679,23 @@ function readRef(query, refs) {
   return refs[n].slice((page - 1) * 100, page * 100);
 }
 // What offerDropped wrote, as [operation, variables]. issue: what #5 has. prs: the PRs that mention #5. refs: the claims kept as commits, by number. mentions: the PRs that mention this one.
-function offers(t, prs, { now = "2026-12-29T03:05:00Z", issue = [], refs = {}, mentions = [], prs: forIssue = [], labelId = "L", ...opts } = {}) {
+function offers(t, prs, { now = "2026-12-29T03:05:00Z", issue = [], refs = {}, mentions = [], prs: forIssue = [], dependencies = {}, reads = [], results = [], labelId = "L", ...opts } = {}) {
   const writes = recordMutations(t, (query, vars) => {
+    reads.push([query, vars]);
     if (query.startsWith("GET ")) return readRef(query, refs);
     if (query.includes("label(name")) return { repository: { label: labelId && { id: labelId } } };
+    if (query.includes("issueOrPullRequest(number")) {
+      if (dependencies[vars.n] instanceof Error) throw dependencies[vars.n];
+      return { repository: { issueOrPullRequest: { state: dependencies[vars.n] ?? "CLOSED" } } };
+    }
+    if (query.includes("issue(number") && query.includes("{state}")) throw Object.assign(new Error("NOT_FOUND"), { stderr: `Could not resolve to an Issue with the number of ${vars.n}.` });
     if (!query.includes("issue(number")) return { node: { timelineItems: { nodes: mentions.map((source) => ({ source: { number: 9, state: "OPEN", title: "T", repository: { nameWithOwner: "o/r" }, ...source } })) } } };
     assert.equal(vars.n, 5);
     if (query.includes("CROSS_REFERENCED")) return { repository: { issue: { timelineItems: { nodes: forIssue.map((source) => ({ source: { number: 9, state: "OPEN", body: "Fixes #5", updatedAt: "2026-12-29T02:00:00Z", repository: { nameWithOwner: "o/r" }, ...source } })) } } } };
     if (issue instanceof Error) throw issue;
     return { repository: { issue: { comments: { nodes: issue } } } };
   });
-  offerDropped([].concat(prs), { now: Date.parse(now), log: () => {}, repos: ["o/r"], ...opts });
+  results.push(offerDropped([].concat(prs), { now: Date.parse(now), log: () => {}, repos: ["o/r"], ...opts }));
   return writes;
 }
 
@@ -1897,6 +1904,88 @@ test("a dropped PR isn't offered while somebody is on it, it's on hold, or a box
     ["one in another repository", {}, { mentions: [{ body: "Replaces #8", repository: { nameWithOwner: "o/other" } }] }],
     ...["Replaces #80. Goes after #8. Replaced by #8 once.", "This replaces the lock that #8 adds", "Not a replacement for #8", "The current history replacement #8 is next.", "Waits for the replacement pull request #8.", "Was replaced by #8.", "#7 (superseded by #8) is closed.", "Superseded: #8 replaces this.", "It never replaced #8.", "It hasn't replaced #8.", "Replaced #8's lock with a queue.", "It hasn't yet replaced #8.", "Superseded\n\n#8 has the fix.", "Replaces o/other#8"].map((body) => [body, {}, { mentions: [{ body }] }]),
   ]) assert.equal(offers(t, dropped(over), opts).length, 2, why);
+});
+
+test("an existing offer pauses for a live issue claim or an open dependency and returns when they clear", (t) => {
+  const claim = writer("Claimed by issue-worker: building this now.\n\n<!-- ouro-claim: issue-worker -->", "2026-12-29T03:10:00Z");
+  const release = writer("Released by issue-worker.\n\n<!-- ouro-claim-release: issue-worker -->", "2026-12-29T03:20:00Z");
+  const offered = (...more) => dropped({ ...and(offerNote, ...more), ...offeredBy("2026-12-29T03:05:00Z") });
+  const run = (pr, options) => offers(t, pr, { now: "2026-12-29T03:20:00Z", ...options }).map(([op]) => op);
+  assert.deepEqual(run(offered(), { issue: [claim] }), ["addComment", "removeLabelsFromLabelable"], "a live linked-issue claim withdraws an existing offer");
+  assert.deepEqual(run(offered(), { issue: Object.assign(new Error("unreadable"), { stderr: "HTTP 403" }) }), ["addComment", "removeLabelsFromLabelable"], "an unreadable blocker state pauses an existing offer");
+  const ended = (...more) => dropped({
+    ...and(offerNote, keeperSaid("Offer paused.\n\n<!-- ourostack:rearm-merges:paused -->", "2026-12-29T03:05:30Z"), ...more),
+    labels: { nodes: [] },
+    unlabelled: { nodes: [{ createdAt: "2026-12-29T03:06:00Z", actor: { login: "ouro-merge-keeper" }, label: { name: "dev-box" } }] },
+  });
+  assert.deepEqual(run(ended(), { issue: [claim, release] }), ["addLabelsToLabelable", "addComment"], "a released claim lets the still-needed PR return");
+  assert.deepEqual(run(ended(), { issue: [writer(claim.body, "2026-12-29T00:00:00Z")] }), ["addLabelsToLabelable", "addComment"], "a lapsed claim lets the still-needed PR return");
+  assert.deepEqual(run(dropped({
+    ...and(offerNote),
+    labels: { nodes: [] },
+    unlabelled: { nodes: [{ createdAt: "2026-12-29T03:06:00Z", actor: { login: "somebody" }, label: { name: "dev-box" } }] },
+  }), { issue: [claim, release] }), [], "a manual label removal is not a keeper pause");
+
+  const dependency = writer("Released by devbox-r-8-r1: Unfinished: implementation remains (#7).\n\nLook again by: 2026-12-29T10:00Z\n\n<!-- ouro-claim-release: devbox-r-8-r1 -->", "2026-12-29T03:10:00Z");
+  assert.deepEqual(run(offered(dependency), { dependencies: { 7: "OPEN" } }), ["addComment", "removeLabelsFromLabelable"], "an open prerequisite withdraws an existing offer");
+  assert.deepEqual(run(ended(dependency), { dependencies: { 7: "CLOSED" } }), ["addLabelsToLabelable", "addComment"], "a closed prerequisite lets the still-needed PR return");
+  assert.deepEqual(run(ended(dependency), { dependencies: { 7: "MERGED" } }), ["addLabelsToLabelable", "addComment"], "a merged pull-request prerequisite lets the PR return");
+  assert.deepEqual(run(ended(dependency), { dependencies: { 7: "OPEN" } }), [], "a paused offer stays paused while its prerequisite is open");
+
+  assert.deepEqual(run(offered(boxClaim("2026-12-29T03:06:00Z")), {}), [], "a worker who stopped halfway leaves the offer for the next box");
+});
+
+test("standing blockers are checked once in six ticks; new offers are checked every tick", (t) => {
+  const start = Date.parse("2026-12-29T04:00:00Z");
+  const dependency = writer("Released by devbox-r-8-r1: Unfinished: work remains (#7).\n\n<!-- ouro-claim-release: devbox-r-8-r1 -->", "2026-12-29T03:10:00Z");
+  const prs = Array.from({ length: 12 }, (_, n) => dropped({ id: `p${n}`, number: 60 + n, body: `Fixes #${100 + n}`, ...and(offerNote, dependency), ...offeredBy("2026-12-29T03:05:00Z") }));
+  const freshDependency = writer(dependency.body.replace("#7", "#17"), dependency.createdAt);
+  const fresh = dropped({ id: "fresh", number: 999, body: "Fixes #501", ...and(freshDependency) });
+  let reads = [];
+  const writes = recordMutations(t, (query, vars) => {
+    reads.push([query, vars]);
+    if (query.startsWith("GET ")) throw Object.assign(new Error("not found"), { stderr: "Not Found (HTTP 404)" });
+    if (query.includes("label(name")) return { repository: { label: { id: "L" } } };
+    if (query.includes("issueOrPullRequest")) return { repository: { issueOrPullRequest: { state: "CLOSED" } } };
+    if (query.includes("issue(number")) return { repository: { issue: { comments: { nodes: [] } } } };
+    return { node: { timelineItems: { nodes: [] } } };
+  });
+  const seen = new Map(prs.map((pr) => [pr.number + 40, 0]));
+  for (let tick = 0; tick < 6; tick++) {
+    reads = [];
+    writes.length = 0;
+    offerDropped([...prs, fresh], { now: start + tick * 600000, repos: ["o/r"], log: () => {} });
+    const issues = reads.filter(([q]) => q.includes("issue(number") && q.includes("comments(last:100)")).map(([, v]) => v.n);
+    for (const n of issues.filter((n) => seen.has(n))) seen.set(n, seen.get(n) + 1);
+    assert.equal(issues.filter((n) => seen.has(n)).length, 2, `two standing issues in tick ${tick}`);
+    assert.ok(issues.includes(501), `new offer's issue is checked in tick ${tick}`);
+    assert.ok(reads.some(([q]) => q.startsWith("GET ") && q.includes("/999&")), `new offer's claim is checked in tick ${tick}`);
+    assert.ok(reads.some(([q, vars]) => q.includes("issueOrPullRequest") && vars.n === 17), `new offer's prerequisite is checked in tick ${tick}`);
+    assert.ok(reads.some(([q, vars]) => q.includes("CROSS_REFERENCED") && vars.id === "fresh"), `new offer's replacements are checked in tick ${tick}`);
+    assert.ok(writes.some(([op, vars]) => op === "addLabelsToLabelable" && vars.id === "fresh"));
+  }
+  assert.deepEqual([...seen.values()], Array(12).fill(1));
+});
+
+test("pull-request dependency reads do not fail the keeper, and shared blockers are read once per tick", (t) => {
+  const dependency = writer("Released by devbox-r-8-r1: Unfinished: work remains (#7).\n\n<!-- ouro-claim-release: devbox-r-8-r1 -->", "2026-12-29T03:10:00Z");
+  const prs = Array.from({ length: 70 }, (_, n) => dropped({ id: `p${n}`, number: 84 + 6 * n, ...and(offerNote, dependency), ...offeredBy("2026-12-29T03:05:00Z") }));
+  const reads = [];
+  const results = [];
+  const writes = offers(t, prs, { reads, results, dependencies: { 7: "OPEN" } });
+  assert.equal(results[0].failed, 0, "pull-request dependencies do not fail the keeper");
+  assert.equal(writes.filter(([op]) => op === "removeLabelsFromLabelable").length, 70);
+  assert.equal(writes.filter(([op, vars]) => op === "addComment" && vars.b.includes("<!-- ourostack:rearm-merges:paused -->")).length, 70, "blocker withdrawals record their reason");
+  assert.equal(reads.filter(([q]) => q.includes("issueOrPullRequest")).length, 1);
+  assert.equal(reads.filter(([q]) => q.includes("comments(last:100)")).length, 1);
+  assert.equal(reads.filter(([q]) => q.startsWith("GET ")).length, 1);
+  assert.equal(reads.filter(([q]) => q.includes("CROSS_REFERENCED")).length, 0, "standing offers only need claim and dependency checks");
+  const second = [];
+  offers(t, prs.slice(0, 1), { reads: second, dependencies: { 7: "MERGED" } });
+  assert.equal(second.filter(([q]) => q.includes("issueOrPullRequest")).length, 1, "a new tick reads fresh state");
+  const unreadable = [];
+  offers(t, prs, { reads: unreadable, issue: Object.assign(new Error("unreadable"), { stderr: "HTTP 403" }) });
+  assert.equal(unreadable.filter(([q]) => q.includes("comments(last:100)")).length, 1, "failed shared reads are cached too");
 });
 
 // One the queue dropped at that time.
@@ -2183,6 +2272,13 @@ test("the offer of a queued PR ends when GitHub builds it after all, or it joins
   assert.deepEqual(over({}), [], "one look that couldn't test it, or found it waiting for a build, doesn't end it");
   assert.deepEqual(over({ building: new Set(["out"]) }), ["removeLabelsFromLabelable"]);
   assert.deepEqual(over({}, "2026-12-29T01:00:00Z"), ["removeLabelsFromLabelable"]);
+  const ended = behindOne({
+    ...says(clashNote("7", "2026-12-29T02:10:00Z"), keeperSaid("<!-- ourostack:rearm-merges:offered -->", "2026-12-29T02:10:02Z")),
+    labels: { nodes: [] },
+    unlabelled: { nodes: [{ createdAt: "2026-12-29T02:20:00Z", actor: { login: "ouro-merge-keeper" }, label: { name: "dev-box" } }] },
+  });
+  assert.deepEqual(offers(t, ended, { ...clash(), building: new Set(["out"]) }), [], "a settled offer must not be offered again");
+  assert.deepEqual(offers(t, ended, clash()), [], "a keeper removal without a blocker marker is not a pause");
 });
 
 test("the offer ends once the conflict is settled, but not while a box may have more to do (#1155)", (t) => {

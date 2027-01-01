@@ -1422,6 +1422,7 @@ const SIGN_MS = 2 * 60 * 60 * 1000;
 const OFFER_AT_ONCE = 10;
 const BOX_LABEL = "dev-box";
 const OFFERED_MARKER = "<!-- ourostack:rearm-merges:offered -->";
+const PAUSED_MARKER = "<!-- ourostack:rearm-merges:paused -->";
 export const HOLD_LABEL = /^(hold|on-hold|waiting|blocked|probe)\b/i;
 // Notes that scripts leave on a PR. They say what is wrong, not that anybody is on it.
 const SCRIPT_NOTE = /<!-- (pr-route |ouro-drain-status|ouro-settle:)/;
@@ -1440,7 +1441,12 @@ function issuesOf(pr) {
 
 export const comments = (pr) => (pr.comments?.nodes ?? []).filter(mayDecide).map((c) => ({ ...c, body: c.body ?? "" }));
 const isPutOff = (said, now) => said.some((c) => Date.parse(waitOn([c])?.until) > now);
-const isTalkedOf = (said, from, now) => said.some((c) => Date.parse(c.createdAt) > from && now - Date.parse(c.createdAt) < SIGN_MS && !SCRIPT_NOTE.test(c.body));
+const isTalkedOf = (said, out, now) => said.some((c) => Date.parse(c.createdAt) > out && now - Date.parse(c.createdAt) < SIGN_MS && !SCRIPT_NOTE.test(c.body));
+function dependencyRelease(pr, said = comments(pr)) {
+  const released = said.findLast((comment) => /<!-- ouro-claim-release: devbox-[\w.-]+ -->/.test(comment.body));
+  const number = /^Released by [^:\n]+: Unfinished:[^\n]*\(#(\d+)\)/m.exec(released?.body ?? "")?.[1];
+  return number ? { released, number } : null;
+}
 
 // From when a plain comment shows that somebody is on it: since it joined the queue, or in the last hour once it's out.
 const signsFrom = (pr, now) => pr.isInMergeQueue ? Date.parse(pr.lastMove?.nodes?.[0]?.createdAt) : now - QUIET_MS;
@@ -1517,19 +1523,29 @@ function clashesNow(pr, told, due, now) {
 
 // Whether nothing on the PR stops an offer: no sign of somebody since `from`, and no offer since `news`.
 function isFree(pr, from, news, now) {
-  if (labelled(pr, [BOX_LABEL]) || keeperSaid(pr, OFFERED_MARKER).some((c) => Date.parse(c.createdAt) > news)) return false;
+  if (labelled(pr, [BOX_LABEL])) return false;
+  const offered = keeperSaid(pr, OFFERED_MARKER).findLast((c) => Date.parse(c.createdAt) > news);
+  // Only an offer the keeper paused for a blocker, and then took its label off, may be made again for the same conflict.
+  const ended = (pr.unlabelled?.nodes ?? []).findLast((event) => event?.label?.name === BOX_LABEL);
+  const paused = ended?.actor?.login === KEEPER && keeperSaid(pr, PAUSED_MARKER).some((comment) =>
+    Date.parse(comment.createdAt) > Date.parse(offered?.createdAt) && Date.parse(comment.createdAt) <= Date.parse(ended.createdAt));
+  if (offered && !paused) return false;
   return !showsSomebody(pr, from, now);
 }
 
-// Whether the PR shows that somebody has it since `from` or put it off, or may show it where this can't see.
+// Whether the PR shows that somebody has it since `from` or put it off, or may show it where this can't see. A box's release that
+// waits for another pull request is no such sign.
 function showsSomebody(pr, from, now) {
   if (pr.isCrossRepository || pr.comments?.totalCount > 100) return true;
   if ((pr.labels?.nodes ?? []).some((l) => HOLD_LABEL.test(l?.name))) return true;
   const said = comments(pr);
-  return Boolean(pr.assignees?.totalCount) || isPutOff(said, now) || isTalkedOf(said, from, now);
+  const dependencyNote = dependencyRelease(pr, said)?.released;
+  const available = dependencyNote ? said.filter((comment) => comment !== dependencyNote) : said;
+  return Boolean(pr.assignees?.totalCount) || isPutOff(available, now) || isTalkedOf(available, from, now);
 }
 
 const ISSUE_COMMENTS = `query($owner:String!,$name:String!,$n:Int!){repository(owner:$owner,name:$name){issue(number:$n){comments(last:100){nodes{body createdAt updatedAt authorAssociation author{login}}}}}}`;
+const ISSUE_STATE = `query($owner:String!,$name:String!,$n:Int!){repository(owner:$owner,name:$name){issueOrPullRequest(number:$n){... on Issue{state} ... on PullRequest{state}}}}`;
 const MENTIONS = `query($id:ID!){node(id:$id){... on PullRequest{timelineItems(last:100,itemTypes:[CROSS_REFERENCED_EVENT]){nodes{... on CrossReferencedEvent{source{... on PullRequest{number state title body repository{nameWithOwner}}}}}}}}}`;
 const ISSUE_PRS = `query($owner:String!,$name:String!,$n:Int!){repository(owner:$owner,name:$name){issue(number:$n){timelineItems(last:100,itemTypes:[CROSS_REFERENCED_EVENT]){nodes{... on CrossReferencedEvent{source{... on PullRequest{number state body updatedAt repository{nameWithOwner}}}}}}}}}`;
 
@@ -1549,16 +1565,16 @@ function commitClaims(repo, n) {
   }
 }
 
-function issueComments(repo, n) {
+function issueComments(repo, n, read = gql, claims = commitClaims) {
   const [owner, name] = repo.split("/");
   let said;
   try {
-    said = gql(ISSUE_COMMENTS, { owner, name, n }).repository?.issue?.comments?.nodes ?? [];
+    said = read(ISSUE_COMMENTS, { owner, name, n }).repository?.issue?.comments?.nodes ?? [];
   } catch (err) {
     if (/Could not resolve to an? /i.test(errorText(err))) return []; // no such issue, or it's a pull request
     throw err;
   }
-  return inOrder([...said, ...commitClaims(repo, n)]);
+  return inOrder([...said, ...claims(repo, n)]);
 }
 
 // Whether somebody has the PR itself. A box takes no PR with a claim nobody released, however old.
@@ -1579,22 +1595,36 @@ export function saysItReplaces({ title, body }, repo, number) {
 }
 
 // Whether its issue has a live claim, or another PR replaces it: neither shows on the PR.
-export function takenElsewhere(pr, now) {
+export function takenElsewhere(pr, now, read = gql, claims = commitClaims, replacements = true) {
   const repo = pr.repository.nameWithOwner;
   for (const n of issuesOf(pr)) {
-    const claim = claimOn(issueComments(repo, n).filter(mayDecide));
+    const claim = claimOn(issueComments(repo, n, read, claims).filter(mayDecide));
     if (!claim || now - claim.at >= SIGN_MS) continue;
     // One whose worker still waits in line is nobody at work, and `gh ouro-pr claim` gives the issue to whoever can start (arimendelow/desk#891).
     if (!claim.unstarted || claim.wait || now - claim.unstarted < UNSTARTED_MS) return `#${n} has a live claim`;
     // A worker that never claims shows only in a pull request of its own.
     const [owner, name] = repo.split("/");
-    const own = (gql(ISSUE_PRS, { owner, name, n }).repository?.issue?.timelineItems?.nodes ?? []).map((e) => e?.source)
+    const own = (read(ISSUE_PRS, { owner, name, n }).repository?.issue?.timelineItems?.nodes ?? []).map((e) => e?.source)
       .find((s) => s?.state === "OPEN" && s.number !== pr.number && s.repository.nameWithOwner === repo && Date.parse(s.updatedAt) >= claim.unstarted && issuesOf(s).includes(n));
     if (own) return `#${own.number} is open for #${n} too`;
   }
-  const by = (gql(MENTIONS, { id: pr.id }).node?.timelineItems?.nodes ?? []).map((n) => n?.source)
+  if (!replacements) return null;
+  const by = (read(MENTIONS, { id: pr.id }).node?.timelineItems?.nodes ?? []).map((n) => n?.source)
     .find((s) => s?.number && s.state !== "CLOSED" && s.repository?.nameWithOwner === repo && saysItReplaces(s, repo, pr.number));
   return by ? `#${by.number} says it was replaced` : null;
+}
+
+function waitsForOpenPullRequest(pr, read = gql) {
+  const dependency = dependencyRelease(pr);
+  if (!dependency) return null;
+  const { number } = dependency;
+  const [owner, name] = pr.repository.nameWithOwner.split("/");
+  const upstream = read(ISSUE_STATE, { owner, name, n: Number(number) }).repository?.issueOrPullRequest;
+  if (upstream === null) return null;
+  const state = upstream?.state;
+  if (state === "OPEN") return `#${number} is still open`;
+  if (state !== "CLOSED" && state !== "MERGED") throw new Error(`could not read the state of #${number}`);
+  return null;
 }
 
 // A worker who takes this nearly always inherits the branch. Told that only its last pusher may rewrite it, nearly every box opened a new pull request:
@@ -1648,6 +1678,25 @@ function clashOffer(pr, numbers) {
 // clear: those that conflict with nothing ahead any more, due: see dueNow.
 export function offerDropped(prs, { now = Date.now(), dryRun = false, log = console.log, repos = boxRepos(), clashes = new Map(), told = new Set(), building = new Set(), clear = new Set(), due = new Map() } = {}) {
   const offered = [];
+  // Share reads, including failures, only within this tick; the next tick must see releases and closed prerequisites.
+  const cached = (read) => {
+    const answers = new Map();
+    return (...args) => {
+      const key = JSON.stringify(args);
+      if (!answers.has(key)) {
+        try {
+          answers.set(key, { value: read(...args) });
+        } catch (error) {
+          answers.set(key, { error });
+        }
+      }
+      const answer = answers.get(key);
+      if (answer.error) throw answer.error;
+      return answer.value;
+    };
+  };
+  const read = cached(gql);
+  const claims = cached(commitClaims);
   let failed = 0;
   let spent = false;
   let stumbled = false;
@@ -1686,34 +1735,44 @@ export function offerDropped(prs, { now = Date.now(), dryRun = false, log = cons
     return last?.actor?.login === KEEPER ? Date.parse(last.createdAt) : NaN;
   };
   const offers = prs.filter((pr) => labelled(pr, [BOX_LABEL]) && offeredAt(pr));
+  const blockers = new Map();
+  const blockedBy = (pr) => {
+    if (!blockers.has(pr)) {
+      blockers.set(pr, "blocker status could not be confirmed");
+      tryOn(pr, () => blockers.set(pr, takenElsewhere(pr, now, read, claims, false) ?? waitsForOpenPullRequest(pr, read) ?? null), { reads: true });
+    }
+    return blockers.get(pr);
+  };
   // Whether somebody claimed it since it was offered, or undefined when its claims can't be read: then the offer stays.
   const isClaimed = (pr) => {
     const since = (said) => said.some((c) => Date.parse(c.createdAt) > offeredAt(pr) && /<!-- ouro-claim: /.test(c.body));
-    return since(comments(pr)) || tryOn(pr, () => since(commitClaims(pr.repository.nameWithOwner, pr.number)));
+    return since(comments(pr)) || tryOn(pr, () => since(claims(pr.repository.nameWithOwner, pr.number)));
   };
   // The offer has done its work once the PR is queued again, or somebody settled the conflict before any box claimed it. A worker who
   // claimed it may stop before the checks pass, and then the next one needs the label. So it does after settle.mjs, which always stops there.
   // While a queued PR waits behind one it conflicts with, the offer stands until GitHub builds it after all, or it conflicts with nothing ahead any more.
-  const isOver = (pr) => pr.isInMergeQueue ? building.has(pr.id) || clear.has(pr.id) || !clashNotes(pr).length : (pr.mergeable === "MERGEABLE" && isClaimed(pr) === false);
+  const settled = (pr) => pr.isInMergeQueue ? building.has(pr.id) || clear.has(pr.id) || !clashNotes(pr).length : (pr.mergeable === "MERGEABLE" && isClaimed(pr) === false);
+  const isOver = (pr) => settled(pr) || (pr.number % 6 === Math.floor(now / 600000) % 6 && Boolean(blockedBy(pr)));
   const over = offers.filter(isOver);
   for (const pr of over) {
     tryOn(pr, () => {
+      if (!dryRun && !settled(pr)) gql(COMMENT, { id: pr.id, b: `Offer paused: ${blockedBy(pr)}.\n\n${PAUSED_MARKER}` });
       if (!dryRun) gql(UNLABEL, { id: pr.id, l: labelId(pr.repository.nameWithOwner) });
-      log(`${dryRun ? "would end" : "ended"} the offer of ${label(pr)}: its conflict is settled`);
+      log(`${dryRun ? "would end" : "ended"} the offer of ${label(pr)}: ${settled(pr) ? "its conflict is settled" : blockedBy(pr)}`);
     });
   }
   // A conflict with one ahead dates from when the PR was told of it.
   const toldAt = (pr) => told.has(pr.id) ? now : clashes.has(pr.id) ? Date.parse(clashNotes(pr).at(-1)?.createdAt) : NaN;
   // One whose auto-merge was turned on after the queue dropped it has waited since the drop.
   const since = (pr) => pr.isInMergeQueue ? toldAt(pr) : droppedAt(pr) || Date.parse(pr.lastMove?.nodes?.[0]?.createdAt);
-  const lying = prs.filter((pr) => repos.includes(pr.repository?.nameWithOwner) && (lies(pr, now) || clashesNow(pr, toldAt(pr), due, now))).sort((a, b) => isUrgent(b) - isUrgent(a) || since(a) - since(b));
+  const lying = prs.filter((pr) => !building.has(pr.id) && !clear.has(pr.id) && repos.includes(pr.repository?.nameWithOwner) && (lies(pr, now) || clashesNow(pr, toldAt(pr), due, now))).sort((a, b) => isUrgent(b) - isUrgent(a) || since(a) - since(b));
   for (const pr of lying) {
     if (spent) break;
     if (offered.length >= OFFER_AT_ONCE) {
       log(`${OFFER_AT_ONCE} PRs were offered; the next run goes on from there`);
       break;
     }
-    const why = tryOn(pr, () => takenHere(pr, now) ?? takenElsewhere(pr, now) ?? "", { reads: true });
+    const why = tryOn(pr, () => takenHere(pr, now, claims(pr.repository.nameWithOwner, pr.number)) ?? takenElsewhere(pr, now, read, claims) ?? waitsForOpenPullRequest(pr, read) ?? "", { reads: true });
     if (why) log(`didn't offer ${label(pr)}: ${why}`);
     if (why !== "") continue;
     tryOn(pr, () => {
