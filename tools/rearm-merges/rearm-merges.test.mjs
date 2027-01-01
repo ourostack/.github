@@ -1861,7 +1861,7 @@ test("an existing offer pauses for a live issue claim or an open dependency and 
   const claim = writer("Claimed by issue-worker: building this now.\n\n<!-- ouro-claim: issue-worker -->", "2026-12-29T03:10:00Z");
   const release = writer("Released by issue-worker.\n\n<!-- ouro-claim-release: issue-worker -->", "2026-12-29T03:20:00Z");
   const offered = (...more) => dropped({ ...and(offerNote, ...more), ...offeredBy("2026-12-29T03:05:00Z") });
-  const run = (pr, options) => offers(t, pr, { now: "2026-12-29T03:30:00Z", ...options }).map(([op]) => op);
+  const run = (pr, options) => offers(t, pr, { now: "2026-12-29T03:20:00Z", ...options }).map(([op]) => op);
   assert.deepEqual(run(offered(), { issue: [claim] }), ["addComment", "removeLabelsFromLabelable"], "a live linked-issue claim withdraws an existing offer");
   assert.deepEqual(run(offered(), { issue: Object.assign(new Error("unreadable"), { stderr: "HTTP 403" }) }), ["addComment", "removeLabelsFromLabelable"], "an unreadable blocker state pauses an existing offer");
   const ended = (...more) => dropped({
@@ -1886,9 +1886,41 @@ test("an existing offer pauses for a live issue claim or an open dependency and 
   assert.deepEqual(run(offered(boxClaim("2026-12-29T03:06:00Z")), {}), [], "a worker who stopped halfway leaves the offer for the next box");
 });
 
+test("standing blockers are checked once in six ticks; new offers are checked every tick", (t) => {
+  const start = Date.parse("2026-12-29T04:00:00Z");
+  const dependency = writer("Released by devbox-r-8-r1: Unfinished: work remains (#7).\n\n<!-- ouro-claim-release: devbox-r-8-r1 -->", "2026-12-29T03:10:00Z");
+  const prs = Array.from({ length: 12 }, (_, n) => dropped({ id: `p${n}`, number: 60 + n, body: `Fixes #${100 + n}`, ...and(offerNote, dependency), ...offeredBy("2026-12-29T03:05:00Z") }));
+  const freshDependency = writer(dependency.body.replace("#7", "#17"), dependency.createdAt);
+  const fresh = dropped({ id: "fresh", number: 999, body: "Fixes #501", ...and(freshDependency) });
+  let reads = [];
+  const writes = recordMutations(t, (query, vars) => {
+    reads.push([query, vars]);
+    if (query.startsWith("GET ")) throw Object.assign(new Error("not found"), { stderr: "Not Found (HTTP 404)" });
+    if (query.includes("label(name")) return { repository: { label: { id: "L" } } };
+    if (query.includes("issueOrPullRequest")) return { repository: { issueOrPullRequest: { state: "CLOSED" } } };
+    if (query.includes("issue(number")) return { repository: { issue: { comments: { nodes: [] } } } };
+    return { node: { timelineItems: { nodes: [] } } };
+  });
+  const seen = new Map(prs.map((pr) => [pr.number + 40, 0]));
+  for (let tick = 0; tick < 6; tick++) {
+    reads = [];
+    writes.length = 0;
+    offerDropped([...prs, fresh], { now: start + tick * 600000, repos: ["o/r"], log: () => {} });
+    const issues = reads.filter(([q]) => q.includes("issue(number") && q.includes("comments(last:100)")).map(([, v]) => v.n);
+    for (const n of issues.filter((n) => seen.has(n))) seen.set(n, seen.get(n) + 1);
+    assert.equal(issues.filter((n) => seen.has(n)).length, 2, `two standing issues in tick ${tick}`);
+    assert.ok(issues.includes(501), `new offer's issue is checked in tick ${tick}`);
+    assert.ok(reads.some(([q]) => q.startsWith("GET ") && q.includes("/999&")), `new offer's claim is checked in tick ${tick}`);
+    assert.ok(reads.some(([q, vars]) => q.includes("issueOrPullRequest") && vars.n === 17), `new offer's prerequisite is checked in tick ${tick}`);
+    assert.ok(reads.some(([q, vars]) => q.includes("CROSS_REFERENCED") && vars.id === "fresh"), `new offer's replacements are checked in tick ${tick}`);
+    assert.ok(writes.some(([op, vars]) => op === "addLabelsToLabelable" && vars.id === "fresh"));
+  }
+  assert.deepEqual([...seen.values()], Array(12).fill(1));
+});
+
 test("pull-request dependency reads do not fail the keeper, and shared blockers are read once per tick", (t) => {
   const dependency = writer("Released by devbox-r-8-r1: Unfinished: work remains (#7).\n\n<!-- ouro-claim-release: devbox-r-8-r1 -->", "2026-12-29T03:10:00Z");
-  const prs = Array.from({ length: 70 }, (_, n) => dropped({ id: `p${n}`, number: 80 + n, ...and(offerNote, dependency), ...offeredBy("2026-12-29T03:05:00Z") }));
+  const prs = Array.from({ length: 70 }, (_, n) => dropped({ id: `p${n}`, number: 84 + 6 * n, ...and(offerNote, dependency), ...offeredBy("2026-12-29T03:05:00Z") }));
   const reads = [];
   const results = [];
   const writes = offers(t, prs, { reads, results, dependencies: { 7: "OPEN" } });
