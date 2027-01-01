@@ -70,6 +70,14 @@ test("a wait Desk follows needs no time, and any other still gets a look (ourost
   assert.equal(judged("A page.", later(30)).act, LOOK, "Desk reads only the last 30 comments");
 });
 
+test("a newer wait that Desk follows replaces an older one with its time (ourostack/housesitter#1959)", () => {
+  const passed = "Look again by: 2026-12-31T20:00Z (an agent's choice)";
+  for (const old of [`Waits for #12 to merge\n\n${passed}`, `The fix is upstream. Waits for #12 to merge. ${passed}`, `It needs a full day.\n${passed}`])
+    for (const line of ["Waits for #14 to close", "* Waits for #14 to close"])
+      assert.deepEqual(judged("A page.", [said(old), said(line, "2026-12-31T21:00:00Z")]), { act: LEAVE, why: "Desk follows what it waits for" }, `${old} / ${line}`);
+  assert.equal(judged("A page.", [said("Waits for #14 to close"), said(`It needs a full day.\n${passed}`)]).why, "no time", "the time is the newer word");
+});
+
 test("a wait that's half over keeps its time (ourostack/ouro-ui#7871)", () => {
   for (const line of ["Start once #12 is in a core release and this kit draws the list.", "#12 merging and being released ends the wait.", "The wait ends when a release has #12.", "Ends when #12 or what replaces it merges.",
     "The wait ends when #12 merges and somebody has tried it.", "Waits for #12.\nIt also waits for the 2.0 release.", "Waits for #12; then the 2.0 release.", "Waits for #12\nand the 2.0 release."]) assert.equal(judged(line + AHEAD, [], TWELVE).act, LEAVE, line);
