@@ -4,7 +4,7 @@ Fails when a committed npm, pnpm or yarn lockfile takes a package from a registr
 
 A repository calls it with the lines at the top of [`lockfiles-reusable.yml`](../../.github/workflows/lockfiles-reusable.yml). If no other job installs from a lockfile, name its folder in `install`, and the check also runs `npm ci` there.
 
-Once a day, [`scan.mjs`](scan.mjs) checks every public repository of ours, forks included and archived ones left out, and keeps one issue here naming those with a wrong address. It also runs `npm ci` in `my-agent`, which has no CI because people start from a copy of it.
+Once a day, [`scan.mjs`](scan.mjs) checks every public repository of ours, forks included and archived ones left out, and keeps one issue here naming those with a wrong address. A clone that fails is tried twice more before the run fails. It also runs `npm ci` in `my-agent`, which has no CI because people start from a copy of it.
 
 To run the check on a checkout you have: `node tools/lockfiles/check.mjs <folder>`
 

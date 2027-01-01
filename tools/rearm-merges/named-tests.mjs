@@ -54,7 +54,7 @@ export function notOnMain(failedUrl, passedUrl, { testsIn, readDiff, log }) {
     return missing.filter(({ source }) => adds(diff, source)).map(({ name }) => name);
   } catch (err) {
     const why = errorText(err).trim().split("\n")[0];
-    if (TRANSIENT.test(why) || QUOTA_OUT.test(why)) throw err;
+    if (TRANSIENT.test(why) || QUOTA_OUT.test(why)) throw Object.assign(err, { onlyReading: true });
     log(`can't compare ${failedUrl} with ${passedUrl}: ${why}`);
     return [];
   }
