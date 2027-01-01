@@ -107,7 +107,7 @@ export function measure(read, since = 0, fewest = FEWEST) {
     const slowest = new Map(); // of two jobs with one name, the pull request waits for the slower
     for (const job of jobs) {
       const began = Math.min(...(job.steps ?? []).map((s) => time(s.started_at)).filter(Number.isFinite));
-      const seconds = (time(job.completed_at) - began) / 1000;
+      const seconds = (time(job.completed_at) - began) / 1000 - yielded(job);
       if (job.conclusion !== "success" || !Number.isFinite(seconds) || seconds < 0) continue;
       const label = labelOf(run, job);
       slowest.set(label, Math.max(seconds, slowest.get(label) ?? 0));
@@ -125,6 +125,9 @@ export function measure(read, since = 0, fewest = FEWEST) {
     return { path, label, usual: sorted[Math.floor(sorted.length / 2)], slowest: sorted.at(-1), over: sorted.filter((s) => s >= LIMIT).length, runs: newest.length, url: newest.find((x) => x.seconds >= LIMIT)?.url, missing: before };
   }).filter((c) => c.runs >= fewest);
 }
+// A step that holds a job back while others have no machine (tools/yield-to-default-branch) is a wait for a machine too.
+const yielded = (job) => (job.steps ?? []).filter((s) => /^(?:Yield to the (?:default branch|merge queue)|Wait while default-branch jobs have no runner)$/.test(s.name ?? ""))
+  .reduce((sum, s) => sum + Math.max(0, (time(s.completed_at) - time(s.started_at)) / 1000 || 0), 0);
 export const isSlow = (c) => often(c.over, c.runs);
 
 const mins = (seconds) => `${(seconds / 60).toFixed(1)} min`;
