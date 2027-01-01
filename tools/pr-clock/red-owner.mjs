@@ -62,7 +62,7 @@ function keptWaits(claims, own) {
   }
   return most ? kept.map(({ why, until, thing, grace }) => ({ why, until: Math.min(until, most), thing, grace })) : [];
 }
-const thingKey = ({ kind, repo, number }) => `${kind} ${repo}#${number}`;
+export const thingKey = ({ kind, repo, number }) => `${kind} ${repo}#${number}`;
 
 const HANDED = /^Handed on by ([\w.-]+) at ([\dT:-]+Z): /;
 const handOn = (line) => { const found = HANDED.exec(line); return found && Date.parse(found[2]) ? found : null; };

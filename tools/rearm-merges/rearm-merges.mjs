@@ -24,7 +24,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { standingWaits } from "../pr-clock/pr-clock.mjs";
-import { COMMITS_PAGE, UNSTARTED_MS, aboutRedMain, claimOn, claimsPath, inOrder, keptClaims, mayDecide, waitOn } from "../pr-clock/red-owner.mjs";
+import { COMMITS_PAGE, UNSTARTED_MS, aboutRedMain, claimOn, claimsPath, inOrder, keptClaims, mayDecide, thingKey, waitOn } from "../pr-clock/red-owner.mjs";
 import { BUILDING, baseConflictChecker, isKnownClean } from "./base-conflicts.mjs";
 import { queueClashes } from "./queue-clashes.mjs";
 import { MARKER as OWN_TESTS_MARKER, UNSAY, onlyRanOutOfTime, removeOwnFailures } from "./own-tests.mjs";
@@ -1652,14 +1652,35 @@ export function saysItReplaces({ title, body }, repo, number) {
   return new RegExp(`(?<!(?:\\b(?:not|never)|n['’]t)\\s+(?:an?\\s+|yet\\s+)?)\\b(?:${verb}|${noun})\\s+\\[?${ref}`, "i").test(`${title}\n\n${body}`.replace(/\r?\n\s*\n/g, " ¶ "));
 }
 
+// The claim on issue n, and whether what it waits for still keeps it, by the rules of claim_waits in tools/ouro-pr/ouro-pr.sh.
+// A wait for the dropped PR itself doesn't count here: that one moves only once somebody settles it.
+function issueClaim(repo, n, pr, now, said, look) {
+  const own = ["", repo.toLowerCase()].flatMap((r) => [n, pr].map((number) => thingKey({ kind: "issue", repo: r, number })));
+  const ended = new Map();
+  for (const { thing, until } of claimOn(said, undefined, own)?.waits ?? []) {
+    if (!thing || now > until) continue;
+    try {
+      const found = look(`/repos/${thing.repo || repo}/${thing.kind === "run" ? "actions/runs" : "issues"}/${thing.number}`);
+      const end = thing.kind === "run" ? found.status === "completed" && found.updated_at : found.state === "closed" && found.closed_at;
+      if (end) ended.set(thingKey(thing), Date.parse(end));
+    } catch (err) {
+      // No answer never frees an issue: the claim stands until its time. Only a rate limit ends the pass.
+      if (QUOTA_OUT.test(errorText(err)) || /secondary rate limit|abuse detection/i.test(errorText(err))) throw err;
+    }
+  }
+  const claim = claimOn(said, ended, own);
+  // A worker still to start gets no two hours more, as in unstarted_since there.
+  return claim && { ...claim, waiting: Boolean(claim.wait) && now <= claim.wait.until + (claim.unstarted ? 0 : claim.wait.grace) };
+}
+
 // Whether its issue has a live claim, or another PR replaces it: neither shows on the PR.
-export function takenElsewhere(pr, now, read = gql, claims = commitClaims, replacements = true) {
+export function takenElsewhere(pr, now, read = gql, claims = commitClaims, replacements = true, look = rest) {
   const repo = pr.repository.nameWithOwner;
   for (const n of issuesOf(pr)) {
-    const claim = claimOn(issueComments(repo, n, read, claims).filter(mayDecide));
-    if (!claim || now - claim.at >= SIGN_MS) continue;
+    const claim = issueClaim(repo, n, pr.number, now, issueComments(repo, n, read, claims).filter(mayDecide), look);
+    if (!claim || !claim.waiting && now - claim.at >= SIGN_MS) continue;
     // One whose worker still waits in line is nobody at work, and `gh ouro-pr claim` gives the issue to whoever can start (arimendelow/desk#891).
-    if (!claim.unstarted || claim.wait || now - claim.unstarted < UNSTARTED_MS) return `#${n} has a live claim`;
+    if (!claim.unstarted || claim.waiting || now - claim.unstarted < UNSTARTED_MS) return `#${n} has a live claim`;
     // A worker that never claims shows only in a pull request of its own.
     const [owner, name] = repo.split("/");
     const own = (read(ISSUE_PRS, { owner, name, n }).repository?.issue?.timelineItems?.nodes ?? []).map((e) => e?.source)
@@ -1764,6 +1785,7 @@ export function offerDropped(prs, { now = Date.now(), dryRun = false, log = cons
   };
   const read = cached(gql);
   const claims = cached(commitClaims);
+  const look = cached(rest);
   let failed = 0;
   let spent = false;
   let stumbled = false;
@@ -1806,7 +1828,7 @@ export function offerDropped(prs, { now = Date.now(), dryRun = false, log = cons
   const blockedBy = (pr) => {
     if (!blockers.has(pr)) {
       blockers.set(pr, "blocker status could not be confirmed");
-      tryOn(pr, () => blockers.set(pr, takenElsewhere(pr, now, read, claims, false) ?? waitsForOpenPullRequest(pr, read) ?? null), { reads: true });
+      tryOn(pr, () => blockers.set(pr, takenElsewhere(pr, now, read, claims, false, look) ?? waitsForOpenPullRequest(pr, read) ?? null), { reads: true });
     }
     return blockers.get(pr);
   };
@@ -1859,7 +1881,7 @@ export function offerDropped(prs, { now = Date.now(), dryRun = false, log = cons
       log(`${OFFER_AT_ONCE} PRs were offered; the next run goes on from there`);
       break;
     }
-    const why = tryOn(pr, () => takenHere(pr, now, claims(pr.repository.nameWithOwner, pr.number)) ?? takenElsewhere(pr, now, read, claims) ?? waitsForOpenPullRequest(pr, read) ?? "", { reads: true });
+    const why = tryOn(pr, () => takenHere(pr, now, claims(pr.repository.nameWithOwner, pr.number)) ?? takenElsewhere(pr, now, read, claims, true, look) ?? waitsForOpenPullRequest(pr, read) ?? "", { reads: true });
     if (why) log(`didn't offer ${label(pr)}: ${why}`);
     if (why !== "") continue;
     tryOn(pr, () => {
