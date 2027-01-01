@@ -1,9 +1,10 @@
+import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { aboutRedMain, claimOn, findOwners, inOrder, keptClaims, waitOn, whoHas } from "./red-owner.mjs";
 
 const NOW = "2026-12-27T04:00:00Z";
-const said = (body, createdAt = "2026-12-26T03:18:04Z", edits = []) => ({ body, createdAt, authorAssociation: "MEMBER", userContentEdits: { nodes: edits.map((diff) => ({ diff })) } });
+const said = (body, createdAt = "2026-12-26T03:18:04Z", edits = []) => ({ body, createdAt, authorAssociation: "MEMBER", author: { login: "alice" }, userContentEdits: { nodes: edits.map((diff) => ({ diff })) } });
 const issue = (comments = [], over = {}) => ({ number: 26, title: "main is red: the deploy needs a secret", url: "https://github.com/ourostack/x/issues/26", labels: { nodes: [] }, ...said("What fails"), comments: { nodes: comments }, ...over });
 const claim = (session, at) => said(`Claimed by ${session}: building this now.\n\n<!-- ouro-claim: ${session} -->`, at);
 const wait = (until) => `**This one is mine.** From Slugger, an agent.\n\nUntil then, no merge goes live.\n\nLook again by: ${until}\nWhat it waits for: a token for this Worker only. Making one needs a dashboard.\nWho looks: Slugger. It ends when a deploy on main is green.\n\nMore words.`;
@@ -76,8 +77,10 @@ const commits = (...list) => list.map(([sha, message, date]) => ({ sha: sha.repe
 const noRef = async (path) => { throw new Error(`GET ${path}: 404 "Not Found"`); };
 // Answers the pages of a ref that holds these commits, and anything else with `other`.
 const inRef = (list, other = noRef) => async (path) => {
-  const page = /^\/repos\/ourostack\/x\/commits\?sha=refs\/ouro-claims\/26&per_page=100&page=(\d+)$/.exec(path)?.[1];
-  return page ? list.slice((page - 1) * 100, page * 100) : other(path);
+  const page = /^\/repos\/ourostack\/(?:x|example)\/commits\?sha=refs\/ouro-claims\/26&per_page=100&page=(\d+)$/.exec(path)?.[1];
+  if (page) return list.slice((page - 1) * 100, page * 100);
+  if (/\/collaborators\/(?:alice|mallory|arimendelow)\/permission$/.test(path)) return { permission: path.includes("/mallory/") ? "read" : "write" };
+  return other(path);
 };
 
 test("claims kept as commits count beside the comments, in the order they were made (#963)", () => {
@@ -116,7 +119,7 @@ test("it reads the issue and the pushes to its pull requests", async () => {
   const m = main();
   const asked = [];
   const rest = inRef([], async (path) => { asked.push(path); return [{ timestamp: "2026-12-27T03:30:00Z" }]; });
-  await findOwners([m], [{ repository: { nameWithOwner: "ourostack/x" }, headRefName: "fix/a", body: "Fixes #26" }, { repository: { nameWithOwner: "ourostack/x" }, headRefName: "b", body: "Fixes #267" }], NOW, answers, rest);
+  await findOwners([m], [{ repository: { nameWithOwner: "ourostack/x" }, headRepository: { nameWithOwner: "ourostack/x" }, headRefName: "fix/a", body: "Fixes #26" }, { repository: { nameWithOwner: "ourostack/x" }, headRepository: { nameWithOwner: "ourostack/x" }, headRefName: "b", body: "Fixes #267" }], NOW, answers, rest);
   assert.equal(m.who, `\`drain-1\` has it: ${LINK}`);
   assert.deepEqual(asked, ["/repos/ourostack/x/activity?ref=refs%2Fheads%2Ffix%2Fa&per_page=1"]);
 });
@@ -150,11 +153,84 @@ test("a push to a pull request that is part of the issue, or relates to it, in a
   const rest = inRef([], async () => [{ timestamp: "2026-12-27T03:30:00Z" }]);
   const who = async (body) => {
     const m = main();
-    await findOwners([m], [{ repository: { nameWithOwner: "ourostack/x" }, headRefName: "b", body }], NOW, answers, rest);
+    await findOwners([m], [{ repository: { nameWithOwner: "ourostack/x" }, headRepository: { nameWithOwner: "ourostack/x" }, headRefName: "b", body }], NOW, answers, rest);
     return m.who;
   };
   for (const body of ["Part of #26.", "Part of:#26", "Part\tof #26", "part of: ourostack/x#26", "Part of https://github.com/ourostack/x/issues/26", "Relates to ourostack/x#26"]) assert.equal(await who(body), `\`drain-1\` has it: ${LINK}`, body);
   for (const body of ["Part of #260", "Apart of #26", "Part of ourostack/y#26"]) assert.match(await who(body), /stopped/, body);
+});
+
+test("a passer-by's fork push does not keep a claim", async () => {
+  const m = main(), asked = [];
+  await findOwners([m], [{ repository: { nameWithOwner: "ourostack/x" }, headRepository: { nameWithOwner: "visitor/x" }, headRefName: "b", body: "Fixes #26" }],
+    NOW, answers, inRef([], async (path) => { asked.push(path); return [{ timestamp: "2026-12-27T03:30:00Z" }]; }));
+  assert.match(m.who, /stopped/);
+  assert.deepEqual(asked, []);
+});
+
+test("a push to a branch linked since the claim keeps it, as gh ouro-pr reads it", async () => {
+  const tree = "https://github.com/ourostack/x/tree";
+  const old = claim("drain-1", "2026-12-27T01:00:00Z");
+  const note = (body, over = {}) => ({ ...said(body, "2026-12-27T01:30:00Z"), ...over });
+  const has = `\`drain-1\` has it: ${LINK}`;
+  const who = async (comments, kept = []) => {
+    const m = main(), asked = [];
+    const read = async (query) => (query.includes("issue(number:26)") ? { repository: { issue: issue(comments) } } : answers(query));
+    await findOwners([m], [], NOW, read, inRef(kept, async (path) => { asked.push(path); return [{ activity_type: "push", timestamp: "2026-12-27T03:30:00Z" }]; }));
+    return { who: m.who, asked: asked.length };
+  };
+  const stopped = async (comments) => assert.match((await who(comments)).who, /stopped/);
+  await stopped([old, note(`${tree}/lane/a`, { authorAssociation: "NONE", author: { login: "mallory" } })]);
+  await stopped([old, note(`${tree}/lane/a`, { authorAssociation: "COLLABORATOR", author: { login: "mallory" } })]);
+  assert.equal((await who([old, note(`${tree}/lane/a`, { authorAssociation: "CONTRIBUTOR", author: { login: "arimendelow" } })])).who, has, "the shared account counts when association hides its access");
+  await stopped([note(`${tree}/lane/a`, { createdAt: "2026-12-27T00:30:00Z" }), old]);
+  const renewed = [claim("drain-1", "2026-12-27T00:00:00Z"), note(`${tree}/lane/a`, { createdAt: "2026-12-27T00:30:00Z" }), claim("drain-1", "2026-12-27T01:45:00Z")];
+  assert.equal((await who(renewed)).who, has, "a renewal keeps the link");
+  assert.deepEqual(await who([claim("drain-1", "2026-12-27T03:00:00Z"), note(`${tree}/lane/a`, { createdAt: "2026-12-27T03:10:00Z" })]), { who: has, asked: 0 }, "a fresh claim costs no request");
+  const kept = (text) => commits(["a", text, "2026-12-27T01:00:00Z"]);
+  assert.equal((await who([note(`${tree}/lane/a`)], kept(old.body))).who, has, "a claim kept as a commit");
+  const waits = await who([note(`${tree}/lane/a`)], kept(`Waiting for: a token.\nLook again by: 2026-12-27T05:00Z\n\n${old.body}`));
+  assert.match(waits.who, /has it, waiting until 2026-12-27 05:00 UTC/);
+  assert.equal(waits.asked, 0, "a claim that waits costs no request");
+});
+
+// tools/ouro-pr/test/run.sh makes the same hand-ons with gh ouro-pr.
+test("a branch named in a hand-on's reason is the new holder's, whether it edits the claim or posts one", async () => {
+  const tree = "https://github.com/ourostack/x/tree", at = "2026-12-27T01:00:00Z", again = "2026-12-27T01:05:00Z";
+  const who = async (comments, pushed) => {
+    const m = main(), read = async (query) => (query.includes("issue(number:26)") ? { repository: { issue: issue(comments) } } : answers(query));
+    await findOwners([m], [], NOW, read, inRef([], async (path) => (path.includes(encodeURIComponent(`refs/heads/${pushed}`)) ? [{ activity_type: "push", timestamp: "2026-12-27T03:30:00Z" }] : [])));
+    return /`(\S+)` (has it|stopped)/.exec(m.who).slice(1).join(" ");
+  };
+  const edited = (to, lines, last, first = "building this now.") => ({ ...said(`Claimed by ${to}: ${first}\n\n${lines.join("\n\n")}\n\n<!-- ouro-claim: ${to} -->`, "2026-12-27T00:30:00Z"), updatedAt: last });
+  const toB = `Handed on by a at ${at}: the work is on ${tree}/lane/a`, toC = `Handed on by b at ${again}: now on ${tree}/lane/c`;
+  const taken = said(`Taken over by b from a: the work is on ${tree}/lane/a\n\n<!-- ouro-claim: b -->`, at);
+  for (const handed of [[edited("b", [toB], at)], [claim("a", "2026-12-26T23:50:00Z"), taken]]) {
+    assert.equal(await who(handed, "lane/a"), "b has it");
+    assert.equal(await who(handed, "lane/x"), "b stopped");
+    assert.equal(await who([...handed, claim("b", "2026-12-27T01:50:00Z")], "lane/a"), "b has it", "after b renews");
+  }
+  assert.equal(await who([edited("c", [toB, toC], again)], "lane/c"), "c has it");
+  assert.equal(await who([edited("c", [toB, toC], again)], "lane/a"), "c stopped", "an earlier hand-on's branch");
+  assert.equal(await who([edited("b", [`Handed on by a at ${at}: yours`], at, `on ${tree}/lane/a`)], "lane/a"), "b stopped", "a link in the earlier holder's words");
+});
+
+// gh ouro-pr's tests run the same cases (tools/ouro-pr/test/run.sh).
+const { cases } = JSON.parse(readFileSync(new URL("../ouro-pr/test/linked-branches.json", import.meta.url), "utf8"));
+for (const { says, comments, pushed, fails = [], asks, is, main: name = "main" } of cases) test(`a linked branch, ${says}`, async () => {
+  const old = "2026-12-27T01:00:00Z", recent = "2026-12-27T03:30:00Z";
+  const pushes = { recent: [{ activity_type: "push", timestamp: recent }], old: [{ activity_type: "push", timestamp: old }], deleted: [{ activity_type: "branch_deletion", timestamp: recent }, { activity_type: "push", timestamp: old }] };
+  const m = { repository: { nameWithOwner: "ourostack/example" }, name }, asked = [];
+  const thread = [claim("drain-1", old), ...comments.map((body) => said(body, "2026-12-27T01:30:00Z"))];
+  const read = async (query) => (query.includes("issue(number:26)") ? { repository: { issue: issue(thread) } } : answers(query));
+  await findOwners([m], [], NOW, read, inRef([], async (path) => {
+    const ref = new URL(path, "https://api.github.com").searchParams.get("ref").replace("refs/heads/", "");
+    asked.push(ref);
+    if (fails.includes(ref)) throw new Error("502");
+    return pushes[pushed[ref]] ?? [];
+  }), () => {});
+  assert.match(m.who, { live: /has it/, lapsed: /stopped/, unknown: /^could not read its issues$/ }[is]);
+  if (asks) assert.deepEqual(asked.sort(), [...asks].sort());
 });
 
 test("a \"Main red: ...\" issue counts without the label, and its claim is read", async () => {
@@ -201,4 +277,16 @@ test("a wait counts on any claim its holder made since it took the issue, and br
   assert.doesNotMatch(at(post("Claimed by b: building this now.", "2026-12-25T09:00:00Z")), /has it/u);
   assert.match(at(post("Claimed by b: building this now.", "2026-12-29T02:00:00Z")), /^`b` has it/u, "a claim written by hand takes it");
   assert.doesNotMatch(at(post("Released by a.", "2026-12-25T04:00:00Z"), post("Claimed by a: building this now.", "2026-12-25T05:00:00Z")), /`a` has it/u);
+});
+
+test("A fault whose claim can't be checked hides no other fault, and isn't hidden by one", () => {
+  const at = (minutes) => new Date(Date.parse("2026-12-31T12:00:00Z") + minutes * 60_000).toISOString();
+  const issue = (number, session, minutes) => ({ number, url: `https://github.com/o/r/issues/${number}`, body: "", createdAt: at(0), authorAssociation: "OWNER",
+    comments: { nodes: session ? [{ body: `<!-- ouro-claim: ${session} -->`, createdAt: at(minutes), authorAssociation: "OWNER" }] : [] } });
+  const board = (...issues) => whoHas(issues, at(300), () => null, (i) => i.number === 1);
+  const unsure = issue(1, "a", 1);
+  assert.equal(board(unsure), "could not read its issues");
+  assert.match(board(unsure, issue(2)), /^\*\*Nobody has it\*\*: \[#2\].*Another fault: could not read its issues$/);
+  assert.match(board(unsure, issue(3, "b", 290)), /^`b` has it: \[#3\].*Another fault: could not read its issues$/);
+  assert.match(board(unsure, issue(3, "a", 290)), /^`a` has it: \[#3\]\([^)]*\)$/);
 });

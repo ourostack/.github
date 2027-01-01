@@ -58,10 +58,12 @@
 #                                                         # a branch or commit, and unassigns you
 #   gh ouro-pr release <issue> --to <name> "<why>"       # hands the claim to that session without releasing it
 # Your session's name is $OURO_SESSION, or --as. A claim stands until its session releases it, or until it lapses: no sign
-# of life for claim_lapse_seconds (two hours). A sign of life is a push since then to an open PR that references the issue,
-# or a renewal; editing a claim or posting other comments doesn't count. A claim never stops a pull request: opening one for an open issue with a live claim by another
+# of life for claim_lapse_seconds (two hours). A sign of life is a push to a same-repository branch of an open PR that references the issue, a push to a
+# branch of the same repository (never its default one) that somebody who can write to it linked on the issue since the
+# session took it, or an explicit renewal. Other comments and edits do not renew it.
+# A claim never stops a pull request: opening one for an open issue with a live claim by another
 # session says who has it and tells them on the issue, with the link. --take-over "<reason>" takes the claim over instead.
-# On an open pull request, a push to it counts too. A lapsed claim is said, and nobody is told. OURO_PR_NOW (epoch seconds) replaces the clock; the tests use it.
+# On an open pull request, a push to its same-repository branch counts too. A lapsed claim is said, and nobody is told. OURO_PR_NOW (epoch seconds) replaces the clock; the tests use it.
 # A probe, opened only to read a CI result, is a branch named probe/... or --probe: it gets the probe label and no
 # auto-merge, and is never merged.
 #
@@ -610,7 +612,7 @@ utc_when() {
 }
 
 # A claim with no sign of life for this long lapses. A sign of life is a push since the claim
-# to an open PR that references the issue (its head commit's date). A claim that says it waits until a time counts
+# to an open PR that references the issue, or to a branch linked on it (issue_events). A claim that says it waits until a time counts
 # that time as one too (waits_until), so whoever looks again then has these two hours to move it or finish.
 claim_lapse_seconds=7200
 # What a claim says from --handing-out or release --to until its holder claims it itself (#1179). comment_events finds it by these words.
@@ -628,7 +630,9 @@ take_it="Once nobody has started for half an hour, whoever can start now can tak
 # member CONTRIBUTOR or NONE for some tokens, so the account every agent writes from also counts by name, as in
 # tools/pr-clock/red-owner.mjs. A line "Ready for review: <commit link>" also makes a "ready|owner/name|held|epoch|commit|url" line,
 # dated by the comment's last edit, because drains edit theirs. "held" is empty unless the comment also has a line that opens
-# "Blocked" or "Waiting for", as Desk's drains write when the work isn't to be published yet. A release that says more than
+# "Blocked" or "Waiting for", as Desk's drains write when the work isn't to be published yet. A link to a branch makes a
+# "branch|names|owner/name|epoch|date|url" line, dated by its comment, or by the hand-on whose words it's in, with every name the link may mean, longest first and a space between: only
+# GitHub knows whether lane/a_ is a branch or the end of _italics_, and where a branch's name ends and a folder's begins. A release that says more than
 # "Released by <session>." also makes a "release-info" line, dated by its last edit, because the claim sends the next
 # worker to it. A claim an older version handed on by editing it has a line "Handed on by <session> at <time>:" for each time. It
 # makes the first holder's claim, dated by the comment, and a "handed" line each time, with who handed it on in place of the login, dated by that
@@ -641,26 +645,36 @@ take_it="Once nobody has started for half an hour, whoever can start now can tak
 # shellcheck disable=SC2016 # jq variables, not shell ones
 comment_jq='
     def unfenced: reduce (split("\n")[] | rtrimstr("\r")) as $l ({open: null, out: []};
-      ([$l | capture("^\\s{0,3}(?<m>`{3,}|~{3,})").m] | first) as $m
+      ([$l | capture("^[ \\t]{0,3}(?<m>`{3,}|~{3,})").m] | first) as $m
       | if .open == null then (if $m then .open = $m else .out += [$l] end)
-        elif $m and $m[0:1] == .open[0:1] and ($m | length) >= (.open | length) and ($l | test("^\\s*[`~]+\\s*$")) then .open = null
+        elif $m and $m[0:1] == .open[0:1] and ($m | length) >= (.open | length) and ($l | test("^[ \\t]*[`~]+[ \\t]*$")) then .open = null
         else . end) | .out;
+    # Every name a link to a branch may mean, longest first: whole, without the punctuation or words after it, and without each folder.
+    def names: . as $r | [range(length; 0; -1) as $i | select($r[$i:] | test("^[._]*($|[/,;!(\u0027‘’“”…–—]|%2[Ff])")) | $r[:$i]];
+    def handed: capture("^Handed on by (?<s>[A-Za-z0-9._-]+) at (?<t>[0-9T:-]+Z): ") | select(.t | try fromdateiso8601 catch null);
     def waits: any(.[]; test("^\\s*(blocked( by)?|blocker|waiting (on|for))([:.\\s]|$)"; "i"));
     def keeps: any(.[]; test("^(blocked( by)?|blocker|waiting (on|for))([:. ]|$)"; "i"));
-    .[] | . as $c | ($c.user.login // "") as $who | (($c.body // "") | unfenced) as $lines
-    | [$lines[] | capture("^Handed on by (?<s>[A-Za-z0-9._-]+) at (?<t>[0-9T:-]+Z): ") | select(.t | try fromdateiso8601 catch null)] as $handed
+    # What ends a link: white space, visible or not, and what Markdown puts round one. No branch name has to hold any of it unescaped.
+    "\\s\\p{Z}\\p{Cc}\\p{Cf}<>\\[\\]\"?#`*~^:|\\\\" as $ends
+    | .[] | . as $c | ($c.user.login // "") as $who | (($c.body // "") | unfenced) as $lines
     | $c.created_at as $iso | ($iso | fromdateiso8601) as $t
     | [$lines[] | capture("^\\s*<!-- ouro-claim(?<r>-release)?: (?<s>[A-Za-z0-9._-]+) -->\\s*$")?] as $ms
+    # Each hand-on written into the claim, with when it was, and each line with when it was said: the words of a hand-on are as late as it is.
+    | [if ($ms | length) == 1 and ($ms[0].r | not) then $lines[] | handed | .at = ([$iso, ([.t, ($c.updated_at // $iso)] | min)] | max) else empty end] as $handed
+    | (reduce $lines[] as $l ({i: 0, at: $iso, out: []};
+        if .i < ($handed | length) and ([$l | handed] | length) > 0 then .at = $handed[.i].at | .i += 1 else . end | .out += [{l: $l, at}]) | .out) as $dated
     | ([($c.body // "") | capture("^Taken over by \\S+ from (?<f>[A-Za-z0-9._-]+): ").f] | first) as $from
     | (["OWNER", "MEMBER", "COLLABORATOR"] | index($c.author_association // "") != null or $who == "arimendelow") as $writer
-    | (if $writer then
+    | (if $writer then $dated[] | .at as $said | .l | split("https://github.com/")[1:][] | capture("^(?<repo>[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/tree/(?<ref>(?:[^()\($ends)]|\\([^()\($ends)]*\\))+)")
+          | ["branch", (.ref | names | join(" ")), .repo, ($said | fromdateiso8601), $said, $c.html_url, (if $c.sha then "@git" else $who end)] | join("|") else empty end),
+      (if $writer then
         ([$lines[] | capture("^\\s*Ready for review: https://github\\.com/(?<r>[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/commit/(?<sha>[0-9a-f]{40})\\s*$")?] | last // empty
           | ["ready", .r, (if $lines | waits then "held" else "" end), (($c.updated_at // $c.created_at) | fromdateiso8601), .sha, $c.html_url] | join("|"))
       else empty end),
       if ($ms | length) == 0 or ($writer | not) then ["note", "", $who, $t, $iso, $c.html_url] | join("|")
-      elif ($handed | length) > 0 and ($ms | length) == 1 and ($ms[0].r | not) then
+      elif ($handed | length) > 0 then
         ($handed[0].s | (if $from then ["by", ., $who, $t, $iso, $c.html_url], ["takeover", ., $from, $t, $iso, $c.html_url] else ["claim", ., $who, $t, $iso, $c.html_url] end) | join("|")),
-        (range($handed | length) as $i | ($handed[$i + 1].s // $ms[0].s) as $to | ([$iso, ([$handed[$i].t, ($c.updated_at // $iso)] | min)] | max) as $at
+        (range($handed | length) as $i | ($handed[$i + 1].s // $ms[0].s) as $to | $handed[$i].at as $at
           | ["by", $to, $who], ["handed", $to, $handed[$i].s] | . + [($at | fromdateiso8601), $at, $c.html_url] | join("|"))
       else $ms[] | (if $from and (.r | not) then ["by", .s, $who, $t, $iso, $c.html_url] | join("|") else empty end),
         (if .r and any($lines[]; test("\\S") and (test("^\\s*<!-- ouro-claim(-release)?: [A-Za-z0-9._-]+ -->\\s*$") | not) and (test("^\\s*Released by [A-Za-z0-9._-]+\\.\\s*$") | not)) then
@@ -756,14 +770,14 @@ claim_events() {
   comment_events "$1" "$2" | awk -F'|' '$1 == "handed" { later = later $0 "\n"; next } { print } END { printf "%s", later }' | sort -s -t'|' -k4,4n
 }
 
-# The open PRs that reference issue $2 (they close, fix or resolve it, or refs, relate to or say they are part of it), and $2 itself when it's an open PR, as
+# The open PRs with heads in this repository that reference issue $2 (they close, fix or resolve it, or refs, relate to or say they are part of it), and $2 itself when it's such an open PR, as
 # "push|how||epoch|date|url" lines, where how is "fixes" for one that closes, fixes or resolves it, "own" for $2 itself, and empty for the
 # others. Publishing doesn't count "part of" (closing_issues): a larger issue's holder keeps it, and hears nothing of each piece.
 # A body can name the issue by number, as owner/repo#number or by its link, as GitHub allows. They're dated by GitHub's
 # own record of the last push to each PR's branch. A push since a claim is a sign of life. A commit's date isn't used: it can
 # be any time its writer's clock said (#532). Everything claiming reads or writes goes over REST, because GraphQL's allowance
 # runs out on its own (#744). A PR whose pushes can't be read gives an "unread" line of the same form, because a claim that looks old
-# may still be live, and one with no push on record a "quiet" line. A PR from a deleted fork gives nothing.
+# may still be live, and one with no push on record a "quiet" line. A fork's pushes cannot keep another repository's claim live.
 open_pr_pushes() {
   local name=$1 n=$2 refs url head_repo ref how dated issue
   issue="(:[ \\t]*|[ \\t]+)((${name//./[.]})?#|https://github[.]com/${name//./[.]}/issues/)$n([^0-9]|\$)"
@@ -771,10 +785,12 @@ open_pr_pushes() {
   # Picked out here, because a gh that keeps answers keeps one for each filter: a run that claims ten issues would ask ten times.
   # shellcheck disable=SC2016 # jq variables, not shell ones
   refs=$(jq -r '
+    select((.head.repo.full_name // "" | ascii_downcase) == ("'"$name"'" | ascii_downcase)) |
     (.html_url | endswith("/pull/'"$n"'")) as $own | select($own or ((.body // "") | test("(?i)\\b(close[sd]?|fix(e[sd])?|resolve[sd]?|refs|relates[ \\t]+to|part[ \\t]+of)'"$issue"'"))) | [.html_url, (.head.repo.full_name // empty), .head.ref,
       (if $own then "own" elif (.body | test("(?i)\\b(close[sd]?|fix(e[sd])?|resolve[sd]?)'"$issue"'")) then "fixes" else "" end)] | select(length == 4) | @tsv' <<<"$refs") || return 1
   while IFS=$'\t' read -r url head_repo ref how; do
     [ -n "$url" ] || continue
+    [ "${3:-}" != checked ] || printf 'checked|%s|%s|0||\n' "$ref" "$head_repo"
     # shellcheck disable=SC2016 # jq variables, not shell ones
     dated=$(gh api --method GET "repos/$head_repo/activity" -f ref="refs/heads/$ref" -F per_page=1 --jq '.[0].timestamp // empty | [(fromdateiso8601), .] | join("|")') || { printf 'unread|%s||0||%s\n' "$how" "$url"; continue; }
     [ -n "$dated" ] || { printf 'quiet|%s||0||%s\n' "$how" "$url"; continue; }
@@ -782,15 +798,98 @@ open_pr_pushes() {
   done <<<"$refs"
 }
 
+# The branch a link calls $1, with its escapes read. Fails when Git allows no such name.
+branch_called() {
+  local ref
+  [[ ! "$1" =~ %([^[:xdigit:]]|$|[[:xdigit:]]([^[:xdigit:]]|$)) && ! "$1" =~ %([01][[:xdigit:]]|7[fF]) ]] || return 1
+  ref=$(printf '%b' "${1//%/\\x}")
+  git check-ref-format "refs/heads/$ref" >/dev/null 2>&1 && printf '%s' "$ref" | iconv -f UTF-8 -t UTF-8 2>/dev/null
+}
+
 # What bears on an issue's claim, oldest first: its comments, then the pushes to open PRs that reference it. A failed
-# read of the comments fails the call; a failed read of the PRs or their pushes is said, and is an "unread" line.
+# read of the comments fails the call; a failed read of the PRs or their pushes is said, and is an "unread" line. When the
+# claim would otherwise look lapsed, or its worker has yet to start, the pushes to this repository's branches linked since its holder took the issue come last, renewals
+# included: a worker links its branch once. The default branch doesn't count, because everybody's merges move it, and deleting a
+# branch is no push, though GitHub lists it as the branch's newest activity. Their lines have "branch" for how, because no pull
+# request is open. Anybody who can write here may link one: every agent has the same login, so nothing shows whose branch it is.
+# When they aren't read, a "linked" line says so, because the claim's last sign of life may then be later than the one given.
 issue_events() {
-  local name=$1 n=$2 pushes
-  claim_events "$name" "$n" || return 1
-  pushes=$(open_pr_pushes "$name" "$n" 2>/dev/null) || pushes="unread|||0||"
-  [ -n "$pushes" ] || return 0
+  local name=$1 n=$2 pushes events status now links names raw ref dated held main known seen author permission permissions="" eligible=""
+  events=$(claim_events "$name" "$n") || return 1
+  printf '%s\n' "$events"
+  pushes=$(open_pr_pushes "$name" "$n" checked 2>/dev/null) || pushes="unread|||0||"
   case "$pushes" in *"unread|"*) say "could not read every push to the open PRs that reference #$n." ;; esac
-  printf '%s\n' "$pushes"
+  [ -z "$pushes" ] || printf '%s\n' "$pushes"
+  case $'\n'"$events" in *$'\nbranch|'*) ;; *) return 0 ;; esac
+  now=$(now_epoch)
+  held=$(printf '%s\n' "$events" | claim_status "$now" "$claim_lapse_seconds" "" held)
+  links=$(awk -F'|' -v repo="$name" -v held="$held" '$1 == "branch" && tolower($3) == tolower(repo) && $4 >= held && !had[$2 FS $7]++ { print $2 "|" $7 }' <<<"$events")
+  [ -n "$held" ] && [ -n "$links" ] || return 0
+  status=$(printf '%s\n%s\n' "$events" "$pushes" | claim_status "$now" "$claim_lapse_seconds")
+  # The branches of open pull requests here, whose pushes were just read.
+  known=$(awk -F'|' -v repo="$name" '$1 == "checked" && tolower($3) == tolower(repo) { print $2 }' <<<"$pushes")
+  # One made for a worker still to start is anybody's once nobody has begun (unstarted_since), so its links are looked up while it's live.
+  case "$(printf '%s\n' "$events" | claim_status "$now" "$claim_lapse_seconds" "" worker)/$status" in "1||"*) ;; *"/live|"*)
+    while IFS='|' read -r names author; do
+      for raw in $names; do
+        ref=$(branch_called "$raw") && grep -qxF -- "$ref" <<<"$known" && continue 2
+      done
+      printf 'linked|||0||\n'; return 0
+    done <<<"$links"
+    return 0 ;;
+  esac
+  while IFS='|' read -r names author; do
+    [ -n "$names" ] || continue
+    if [ "$author" = @git ]; then permission=write
+    elif [[ ! "$author" =~ ^[A-Za-z0-9][A-Za-z0-9-]*(\[bot\])?$ ]]; then
+      printf 'unread|||0||\n'; continue
+    else
+      permission=$(awk -F'|' -v author="$author" '$1 == author { print $2; exit }' <<<"$permissions")
+      if [ -z "$permission" ]; then
+        permission=$(gh api "repos/$name/collaborators/$author/permission" --jq .permission 2>/dev/null) || permission=unread
+        case "$permission" in admin|maintain|write|read|triage|none) ;; *) permission=unread ;; esac
+        permissions+="$author|$permission"$'\n'
+      fi
+    fi
+    case "$permission" in admin|maintain|write) eligible+="$names"$'\n' ;; unread) printf 'unread|||0||\n' ;; esac
+  done <<<"$links"
+  [ -n "$eligible" ] || return 0
+  links=$eligible
+  main=$(gh api "repos/$name" --jq .default_branch 2>/dev/null) && [ -n "$main" ] || { printf 'unread|||0||\n'; return 0; }
+  # The names already looked up: "live" for one with a push recent enough, and "old" for any other. An open pull request's
+  # branch exists, so no folder of its name is a branch.
+  seen=$'\n'$(awk '{ do print "old " $0; while (sub(/\/[^\/]*$/, "")) }' <<<"$known")$'\n'
+  while IFS= read -r names; do
+    # The first name with a push recent enough is the link's branch. An older push doesn't settle which name was meant: that branch
+    # may be gone, and a shorter name may be the branch now. A name Git refuses, or with no activity, is no branch.
+    # Git allows no branch under another's name, so a folder of the default branch is none, nor is a part of its name.
+    for raw in $names; do
+      ref=$(branch_called "$raw") || continue
+      case "$ref/" in "$main/"*) continue ;; esac
+      case "$main/" in "$ref/"*) continue ;; esac
+      case "$seen" in
+        *$'\n'"live $ref"$'\n'*) break ;;
+        *$'\n'"old $ref"$'\n'*) continue ;;
+      esac
+      dated=$(gh api --method GET "repos/$name/activity" -f ref="refs/heads/$ref" -F per_page=10 --jq '[.[] | select(.activity_type != "branch_deletion")][0].timestamp // empty | [(fromdateiso8601), .] | join("|")' 2>/dev/null </dev/null) || {
+        printf 'unread|||0||\n'; seen+="old $ref"$'\n'; continue
+      }
+      [ -n "$dated" ] || { seen+="old $ref"$'\n'; continue; }
+      printf 'push|branch||%s|https://github.com/%s/tree/%s\n' "$dated" "$name" "$ref"
+      if [ $((now - ${dated%%|*})) -le "$claim_lapse_seconds" ]; then seen+="live $ref"$'\n'; break; fi
+      seen+="old $ref"$'\n'
+    done
+  done <<<"$links"
+}
+
+# Why the last sign of life claim_status gives for these issue_events lines may be too early. Fails when it's exact.
+may_be_later() {
+  case $'\n'"$1" in
+    *$'\nlinked|'*$'\nunread|'* | *$'\nunread|'*$'\nlinked|'*) printf "not every linked branch was looked up, and a read failed" ;;
+    *$'\nlinked|'*) printf "not every linked branch was looked up" ;;
+    *$'\nunread|'*) printf "a read failed" ;;
+    *) return 1 ;;
+  esac
 }
 
 # Until when session $1 says it waits, in any of its claims $2 (links with a space after each), as "epoch|date", from events on stdin.
@@ -808,13 +907,14 @@ waits_until() {
 # else "live|session|claimed_at|claim_url|last_activity", or the same with "lapsed" when the last sign is over the lapse,
 # or "unknown" when it looks lapsed but the pushes could not be read. Given a session too, it prints instead the links of that
 # session's claims that came second and that it hasn't released, one a line. With a fourth argument, a free issue gives
-# "free|session|released_at|release_url|" for the last release that actually freed it, or "free||||" if never released. When that is
-# "links", it prints instead the links of the claims its holder made since it took the issue, oldest first.
+# "free|session|released_at|release_url|" for the last release that actually freed it, or "free||||" if never released.
+# When that argument is "held", it prints only when the holder took the issue, in epoch seconds: its first claim, not its renewals. A free issue gives nothing then.
+# When it is "links", it prints instead the links of the claims its holder made since it took the issue, oldest first.
 # With "worker" there, it prints instead "<1 when that claim says its worker has yet to start>|<1 when that worker has claimed it all the same>".
 # The worker has when, since the holder got the issue, one of its claims says something else, however the two landed. A claim that says so over
 # the lapse after the one before it is for another worker, because --handing-out posts none while the claim before it stands.
 claim_status() {
-  local now=$1 lapse=$2 second=${3:-} include_release=${4:-} kind sess from epoch iso url events waiting begun="" says=""
+  local now=$1 lapse=$2 second=${3:-} include_release=${4:-} kind sess from epoch iso url events waiting begun="" says="" held=""
   local first="" hs="" hep="" hiso="" hurl="" hurls="" wait_ep wait_iso last_ep last_iso claim_state lost="" released=""
   events=$(cat)
   waiting=$'\n'$(awk -F'|' '$1 == "handing" { print $2 "|" $6 }' <<<"$events")$'\n'
@@ -822,13 +922,13 @@ claim_status() {
     case $kind in
       claim|takeover)
         if [ -z "$hs" ] || [ "$sess" = "$hs" ] || [ $((epoch - hep)) -gt "$lapse" ] || [ "$kind|$from" = "takeover|$hs" ]; then
-          [ "$sess" = "$hs" ] || hurls="" begun="" first=$epoch
+          [ "$sess" = "$hs" ] || hurls="" begun="" first=$epoch held=$epoch
           if [[ $waiting != *$'\n'"$sess|$url"$'\n'* ]]; then begun=1; elif [ -n "$hs" ] && [ $((epoch - hep)) -gt "$lapse" ]; then begun="" first=$epoch; fi
           hs=$sess; hep=$epoch; hiso=$iso; hurl=$url; hurls+="$url "; released=""
         elif [ "$sess" = "$second" ]; then lost+="$url"$'\n'
         fi ;;
       handed) if [ "$from" = "$hs" ]; then
-          hs=$sess; hep=$epoch; hiso=$iso; hurl=$url; hurls="$url "; begun=1 first=$epoch
+          hs=$sess; hep=$epoch; hiso=$iso; hurl=$url; hurls="$url "; begun=1 first=$epoch held=$epoch
           [[ $waiting != *$'\n'"$sess|$url"$'\n'* ]] || begun=""
         fi ;;
       release)
@@ -837,6 +937,7 @@ claim_status() {
     esac
   done <<<"$events"
   if [ -n "$second" ]; then printf '%s' "$lost"; return 0; fi
+  if [ "$include_release" = held ]; then printf '%s' "${hs:+$held}"; return 0; fi
   if [ "$include_release" = links ]; then printf '%s' "$hurls"; return 0; fi
   if [ -z "$hs" ]; then
     [ -z "$include_release" ] || printf 'free|%s|\n' "${released:-||}"
@@ -862,7 +963,7 @@ claim_status() {
 # A single machine-readable line on stdout. A failed read that could change the answer is an error, never a free issue. Pushes
 # that can't be read matter only to a claim that looks lapsed: they never free an issue, and a fresh claim stands without them.
 issue_status() {
-  local name=$1 n=$2 state=$3 events status kind who since url last
+  local name=$1 n=$2 state=$3 events status kind who since url last later
   if [ "$state" = closed ]; then printf 'closed %s#%s\n' "$name" "$n"; return 0; fi
   if ! events=$(issue_events "$name" "$n"); then
     say "could not read #$n's comments."; return 1
@@ -872,7 +973,8 @@ issue_status() {
   case $kind in
     live|lapsed)
       [ "$kind" != live ] || kind=claimed
-      printf '%s %s since %s comment %s last-activity %s\n' "$kind" "$who" "$since" "$url" "$last" ;;
+      printf '%s %s since %s comment %s last-activity %s\n' "$kind" "$who" "$since" "$url" "$last"
+      if [ -z "$(still_waits "$last" "$events")" ] && later=$(may_be_later "$events"); then say "$who may have been active on #$n after $last: $later."; fi ;;
     free)
       if [ -n "$who" ]; then printf 'free released-by %s at %s comment %s\n' "$who" "$since" "$url"; say_release "$name" "$url"
       else printf 'free no-release\n'; fi ;;
@@ -1154,7 +1256,7 @@ find_saved_work() {
   IFS='|' read -r pr_state pr into <<<"$found"
   [ -z "$into" ] || into=", but only into the branch $into"
   # An open pull request for the issue that doesn't contain the commit: one that says it fixes the issue, or else one that mentions it.
-  IFS='|' read -r _ how _ _ _ other <<<"$(awk -F'|' '$1 ~ /^(push|unread|quiet)$/ && $2 != "own" && $6 != "" { if ($2 == "fixes") { best = $0; exit } if (best == "") best = $0 } END { print best }' <<<"$events")"
+  IFS='|' read -r _ how _ _ _ other <<<"$(awk -F'|' '$1 ~ /^(push|unread|quiet)$/ && $2 != "branch" && $2 != "own" && $6 != "" { if ($2 == "fixes") { best = $0; exit } if (best == "") best = $0 } END { print best }' <<<"$events")"
   if [ "$how" = fixes ]; then how="says it fixes"; else how=mentions; fi
   if [ -n "$release_at" ] && [ "$release_at" -gt "$dated" ] && [ "$left_at" != "$at" ]; then
     saved_note="Read $left_at first: it's newer than the saved commit. Saved work: $at ($link)."
@@ -1535,7 +1637,7 @@ post_claim() {
 }
 
 # When the claim that stands in the events on standard input was made for a worker who still hasn't started, or nothing when one has or may have,
-# or when it waits for something. A push since then to a pull request that names the issue may be that worker's, whatever was renewed after it.
+# or when it waits for something. A push since then to a pull request that names the issue, or to a branch linked on it, may be that worker's, whatever was renewed after it.
 # A pull request's claim never counts, because it's often for a cloud agent, which works without ever claiming.
 unstarted_since() {
   local events says begun first since last
@@ -2320,11 +2422,13 @@ check_claims() {
       IFS='|' read -r claim_state who since url last <<<"$status"
       if [ "$who" = "$session" ]; then say "your claim on #$n isn't settled. Publishing anyway; run gh ouro-pr claim https://github.com/$name/issues/$n --as $session to see whether it stands."; continue; fi
     fi
+    later=""
+    if later=$(may_be_later "$events"); then later=" or later ($later)"; fi
     if [ "$claim_state" = unknown ]; then
       say "$who claimed #$n at $since and may still be on it ($url). Publishing anyway; they hear of it on the issue."
     else
       waits=$(still_waits "$last" "$events")
-      say "#$n is claimed by $who since $since ($url)$([ -n "$waits" ] || printf ', last active %s' "$last").$waits Publishing anyway; they hear of it on the issue."
+      say "#$n is claimed by $who since $since ($url)$([ -n "$waits" ] || printf ', last active %s' "$last$later").$waits Publishing anyway; they hear of it on the issue."
     fi
     [ -n "$session" ] || say "You gave no session name, so this can't tell whether that claim is yours. If it is, start each later command with it, as in: OURO_SESSION=$who gh ouro-pr. And ignore the comment on #$n."
     claimed_by_others+="$n|$who"$'\n'
@@ -2356,13 +2460,14 @@ tell_claimants() {
 # Said to whoever has an issue when they claim it, before they build: a fix for one place often leaves the same
 # cause standing in another. It only asks; nothing checks for an answer.
 where_else() {
+  say "When you push your branch, link it in a comment on the issue: https://github.com/$1/tree/<branch>. Until a pull request for the issue is open, its pushes keep your claim live only if it's linked."
   say "Once you know the cause, write it in one sentence with no tool, language or file in it (\"a saved copy goes stale\", not \"the price page is old\"). Then look for every other place that sentence is true, and keep looking after you find one. Put the sentence and what you found in the pull request, and file each place as its own issue, so this fix stays small. If you later take on more under this claim, hand part of it on or file a follow-up, comment on the issue who has that part, or that it is free."
 }
 
 # After a claim: what its builder looks for, or, when it's still to be handed out, what its worker runs first.
 what_next() {
   if [ "$handing_out" = 1 ]; then say "have its worker run this before anything else, so the claim says it has started: gh ouro-pr claim https://github.com/$1/issues/$2 --as $3"
-  else where_else; fi
+  else where_else "$1"; fi
 }
 
 # gh ouro-pr claim <issue>: assigns this session's gh user and says so on the issue. A live claim by another session
@@ -2371,7 +2476,7 @@ what_next() {
 # This session's own live claim is left alone unless --renew is requested in its last hour, or it says its worker has yet to start: then
 # this is the worker, so it posts one that says it's building. --handing-out claims an issue for a worker still to be found, and leaves those words.
 do_claim() {
-  local name=$1 n=$2 session=$3 now issue_state assigned events status claim_state who since url="" last ends plain_ends plain waits holder unstarted="" handing="" begun="" offer="" opening="Claimed by $session: building this now."
+  local name=$1 n=$2 session=$3 now issue_state assigned events status claim_state who since url="" last ends plain_ends plain waits holder unstarted="" handing="" begun="" offer="" plus="" opening="Claimed by $session: building this now."
   if [ "$handing_out" = 1 ]; then
     opening="Claimed by $session: b$not_begun"
     again="gh ouro-pr claim https://github.com/$name/issues/$n --as $session --handing-out"
@@ -2439,21 +2544,22 @@ do_claim() {
         say_saved "$name"
         if [ "$dry" = 1 ]; then say "dry run: nothing was posted on #$n."; return 0; fi
         say_assigned "$n"
-        [ "$renew_claim" = 1 ] || where_else
+        [ "$renew_claim" = 1 ] || where_else "$name"
         return 0
       else
         if [ -z "$handing" ] && [ "$handing_out" = 1 ] && [ "$renew_claim" != 1 ]; then
-          say "#$n is already claimed by $session, until $(utc_when "$ends" "$now") UTC, and its claim says it's being built, so nothing was changed. If nobody is building it any more, release it and claim it again."
+          plus="at least "; [ -z "$waits" ] || plus="" # a push can only make it later than a claim's own two hours
+          say "#$n is already claimed by $session, until ${plus}$(utc_when "$ends" "$now") UTC, and its claim says it's being built, so nothing was changed. If nobody is building it any more, release it and claim it again."
         elif [ "$renew_claim" = 1 ]; then
-          say "#$n is yours until $(utc_when "$ends" "$now") UTC, so nothing was posted. If your worker is still going, renew it from $(utc_when $((plain_ends - claim_lapse_seconds / 2)) "$now") UTC."
+          say "#$n is yours until at least $(utc_when "$ends" "$now") UTC, so nothing was posted. If your worker is still going, renew it from $(utc_when $((plain_ends - claim_lapse_seconds / 2)) "$now") UTC."
         elif [ -n "$waits" ]; then
           say "#$n is already claimed by $session, until $(utc_when "$ends" "$now") UTC: two hours after the time it says it waits until. Move that time if it still waits then. If the work goes on, run this with --renew first, then take the wait out."
         else
-          say "#$n is already claimed by $session, until $(utc_when "$ends" "$now") UTC. A push to its pull request makes that later."
+          say "#$n is already claimed by $session, until at least $(utc_when "$ends" "$now") UTC. A push to its pull request or linked branch makes that later."
         fi
         say_saved "$name"
         # A hand-out often claims in the worker's own name, so this may be the first the worker sees.
-        [ "$dry" = 1 ] || [ "$renew_claim" = 1 ] || [ "$handing_out" = 1 ] || where_else
+        [ "$dry" = 1 ] || [ "$renew_claim" = 1 ] || [ "$handing_out" = 1 ] || where_else "$name"
         # An earlier run may have been cut off before it assigned.
         read_user "$name"
         case ",$assigned," in *",${user_login:-,},"*) return 0 ;; esac
@@ -2465,13 +2571,13 @@ do_claim() {
     fi
     if [ "$who" = "$session" ] && [ "$claim_state" != live ]; then
       if [ "$claim_state" = unknown ] && [ "$handing_out" = 1 ] && [ "$renew_claim" != 1 ] && [ -n "$begun" ]; then
-        say "#$n has been $session's since $since ($url), and its worker may still be on it: its pull requests couldn't be read. So nothing was changed. Try again in a few minutes."
+        say "#$n has been $session's since $since ($url), and its worker may still be on it: its activity couldn't be read. So nothing was changed. Try again in a few minutes."
         exit 1
       fi
       # Once it has lapsed, only a renewal is about the worker that had it: --handing-out is for the next one.
       if [ -n "$begun" ] && { [ "$handing_out" != 1 ] || [ "$renew_claim" = 1 ]; }; then opening="Claim renewed by $session: still working on this."; fi
       if [ "$claim_state" = lapsed ]; then say "your claim on #$n lapsed (no activity since $last), so claiming it again renews it."
-      else say "your claim on #$n may have lapsed: its pull requests couldn't be read. Claiming it again renews it."; fi
+      else say "your claim on #$n may have lapsed: its activity couldn't be read. Claiming it again renews it."; fi
     elif [ "$who" = "$session" ]; then :
     elif [ "$claim_state" = unknown ] && [ "$take_over_set" != 1 ]; then
       say "$who claimed #$n at $since ($url) and may still be on it, so nothing was claimed. Try again in a few minutes, or ask them."
@@ -2786,7 +2892,11 @@ gh ouro-pr claim <issue> [-R owner/repo] [--as <name>] [--handing-out] [--renew 
   it, a claim somebody made after you looked is taken from them, though they may have started.
   When two sessions claim together, the first has it: the second is told so, and has nothing to take back.
   When the issue says "Ready for review: <commit>", it says what to do with that commit, so nobody builds it again.
-  Claiming again renews your own claim once it has lapsed: two hours after you claimed it or last pushed to its pull request.
+  Claiming again renews your own claim once it has lapsed: two hours after the claim or the last push to a referencing open
+  pull request's same-repository branch or to a branch of the same repository, other than its default one, linked in a comment on the issue since you
+  first claimed it. Only links from people who can write to the repository count. Linked branches are read only once the claim
+  would otherwise have lapsed, or while nobody has started on it. Where they aren't read, the time this gives, and the last activity
+  from status, can be too early. A push to either since the issue was handed out counts as a start, so nobody takes it for that reason.
   After checking your worker is still working, use claim <issue> --renew to renew your own claim in its last hour, or after it
   lapses. Earlier runs and immediate repeats post nothing, unless the claim says you have yet to start. Editing the claim comment does not renew it; no timer renews it.
 HELP

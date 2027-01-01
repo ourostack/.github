@@ -3,6 +3,7 @@
 // wait is the "Look again by:" line of agents/keep-the-work-moving.md, rule 5.
 
 export const NOBODY = "**Nobody has it**";
+const UNREAD = "could not read its issues";
 const LAPSE = 2 * 60 * 60 * 1000; // a claim with no push for this long has lapsed, as `gh ouro-pr claim` reads it
 export const UNSTARTED_MS = 30 * 60 * 1000; // how long a claim whose worker has yet to start keeps an issue from others, as unstarted_seconds in tools/ouro-pr/ouro-pr.sh
 const UNSTARTED = /^(?:Claimed by [\w.-]+: b|B)eing handed to a worker, which has yet to say it has started\./; // $not_begun there
@@ -19,13 +20,13 @@ const NO_USE = /taking the change out (wouldn't|won't|would not|will not) turn m
 
 export const aboutRedMain = (issue) => /\bmain is red\b|^main red:/i.test(issue.title) || (issue.labels?.nodes ?? []).some((l) => l.name === "fixes-main");
 
-// The lines outside code blocks.
+// A comment's lines outside its code fences: what's in one is an example.
 function unfenced(body) {
-  let open = null;
-  return body.split(/\r?\n/).filter((line) => {
-    const fence = /^\s{0,3}(`{3,}|~{3,})/.exec(line)?.[1];
-    if (!open) { open = fence ?? null; return !fence; }
-    if (fence && fence[0] === open[0] && fence.length >= open.length && line.trim() === fence) open = null;
+  let open = "";
+  return (body ?? "").split(/\r?\n/).filter((line) => {
+    const mark = /^[ \t]{0,3}(`{3,}|~{3,})/.exec(line)?.[1] ?? "";
+    if (!open) return !(open = mark);
+    if (mark[0] === open[0] && mark.length >= open.length && /^[ \t]*[`~]+[ \t]*$/.test(line)) open = "";
     return false;
   });
 }
@@ -38,19 +39,35 @@ function claimWait(lines) {
   return why && times.length ? { why, until: Math.max(...times) } : null;
 }
 
+const HANDED = /^Handed on by ([\w.-]+) at ([\dT:-]+Z): /;
+const handOn = (line) => { const found = HANDED.exec(line); return found && Date.parse(found[2]) ? found : null; };
+const claimMarks = (lines) => lines.map((line) => /^\s*<!-- ouro-claim(-release)?: ([\w.-]+) -->\s*$/.exec(line)).filter(Boolean);
+
+// A comment's lines with when each was said. A hand-on written into the claim was said when it was made, and so were the words after it.
+function datedLines({ body, createdAt, updatedAt }) {
+  const lines = unfenced(body), marks = claimMarks(lines);
+  const created = Date.parse(createdAt), edited = Date.parse(updatedAt ?? createdAt);
+  let at = created;
+  return lines.map((line) => {
+    const by = marks.length === 1 && !marks[0][1] ? handOn(line) : null;
+    if (by) at = Math.max(created, Math.min(Date.parse(by[2]), edited));
+    return { line, at, by: by?.[1] };
+  });
+}
+
 // What a comment does to the claim. One its holder handed on by editing it (`gh ouro-pr release --to`) is the first holder's
 // claim, and then a hand-on at each time it names, but never after its last edit.
-function claimsIn({ body, createdAt, updatedAt }) {
-  const at = Date.parse(createdAt), edited = Date.parse(updatedAt ?? createdAt);
+function claimsIn(comment) {
+  const { body, createdAt } = comment;
+  const at = Date.parse(createdAt);
   const from = /^Taken over by \S+ from ([\w.-]+): /.exec(body)?.[1];
   const lines = unfenced(body);
-  const marks = lines.map((line) => /^\s*<!-- ouro-claim(-release)?: ([\w.-]+) -->\s*$/.exec(line)).filter(Boolean)
-    .map(([, release, session], _, all) => ({ release, session, from, at, wait: all.length === 1 && !release ? claimWait(lines) : null,
-      unstarted: all.length === 1 && !release && lines.some((line) => UNSTARTED.test(line)) }));
-  const handed = lines.map((line) => /^Handed on by ([\w.-]+) at ([\dT:-]+Z): /.exec(line)).filter((found) => found && Date.parse(found[2]));
-  if (!handed.length || marks.length !== 1 || marks[0].release) return marks;
-  return [{ ...marks[0], session: handed[0][1], wait: null, unstarted: false }, ...handed.map(([, by, when], i) => ({ ...marks[0], session: handed[i + 1]?.[1] ?? marks[0].session, by,
-    at: Math.max(at, Math.min(Date.parse(when), edited)), wait: i === handed.length - 1 ? marks[0].wait : null, unstarted: i === handed.length - 1 && marks[0].unstarted }))];
+  const marks = claimMarks(lines).map(([, release, session], _, all) => ({ release, session, from, at, wait: all.length === 1 && !release ? claimWait(lines) : null,
+    unstarted: all.length === 1 && !release && lines.some((line) => UNSTARTED.test(line)) }));
+  const handed = datedLines(comment).filter((line) => line.by);
+  if (!handed.length) return marks;
+  return [{ ...marks[0], session: handed[0].by, wait: null, unstarted: false }, ...handed.map(({ by, at: when }, i) => ({ ...marks[0], session: handed[i + 1]?.by ?? marks[0].session, by,
+    at: when, wait: i === handed.length - 1 ? marks[0].wait : null, unstarted: i === handed.length - 1 && marks[0].unstarted }))];
 }
 
 // The claims `gh ouro-pr` keeps as commits in refs/ouro-claims/<issue> (commit_claims in tools/ouro-pr/ouro-pr.sh), over REST: GraphQL gives no more
@@ -99,14 +116,39 @@ export function claimOn(comments) {
     const { release, session, from, by, at } = event;
     if (release) { if (held?.session === session) held = null; }
     else if (by ? by === held?.session : !held || held.session === session || at - held.at > LAPSE || from === held.session) {
-      const same = !by && held?.session === session && at - held.at <= LAPSE;
+      const mine = !by && held?.session === session, same = mine && at - held.at <= LAPSE;
       const unstarted = event.unstarted && (!same || held.unstarted) ? (same ? held.unstarted : at) : null;
-      held = { session, at, unstarted, claims: [...(!by && held?.session === session ? held.claims : []), event] };
+      held = { session, at, since: mine ? held.since : at, unstarted, claims: [...(mine ? held.claims : []), event] };
     }
   }
   if (!held) return null;
   const wait = held.claims.map((claim) => claim.wait).filter(Boolean).sort((a, b) => b.until - a.until)[0] ?? null;
-  return { session: held.session, at: held.at, wait, unstarted: held.unstarted };
+  return { session: held.session, at: held.at, since: held.since, wait, unstarted: held.unstarted };
+}
+
+const ENDS = "\\s\\p{Z}\\p{Cc}\\p{Cf}<>\\[\\]\"?#`*~^:|\\\\";
+const TREE = new RegExp(`^([\\w.\\-]+/[\\w.\\-]+)/tree/((?:[^()${ENDS}]|\\([^()${ENDS}]*\\))+)`, "u");
+// What Git allows after refs/heads/, as `git check-ref-format` does.
+const isBranch = (name) => !/^$|^\/|\/$|\/\/|(^|\/)\.|\.(lock)?$|\.lock\/|\.\.|@\{|[\0- \x7f~^:?*[\\]/.test(name);
+
+// The links to branches of `repository` said since the claim's holder took the issue, each as every name it may mean,
+// longest first. The rules are those of comment_events and issue_events in tools/ouro-pr/ouro-pr.sh, and both run
+// tools/ouro-pr/test/linked-branches.json.
+export function linkedBranches(comments, since, repository) {
+  const links = new Map();
+  for (const comment of comments.filter(mayDecide)) {
+    for (const rest of datedLines(comment).filter(({ at }) => at >= since).flatMap(({ line }) => line.split("https://github.com/").slice(1))) {
+      const [, repo, linked] = TREE.exec(rest) ?? [];
+      if (repo?.toLowerCase() !== repository.toLowerCase() || links.has(linked)) continue;
+      const names = [];
+      for (let i = linked.length; i > 0; i--) {
+        if (!/^[._]*($|[/,;!('‘’“”…–—]|%2f)/i.test(linked.slice(i))) continue;
+        try { names.push(decodeURIComponent(linked.slice(0, i))); } catch { /* not a branch's name */ }
+      }
+      links.set(linked, names.filter(isBranch));
+    }
+  }
+  return [...links.values()];
 }
 
 const plain = (text) => text.replace(/\|/g, "\\|").replace(/<!--.*?-->/g, "").replace(/\s+/g, " ").trim();
@@ -129,11 +171,12 @@ export function waitOn(comments) {
   return { until: until[1], why: short(why), moves: times.size - 1 };
 }
 
-// One line for the board. `pushedAt(issue)` gives the newest push to an open pull request for the issue, or null.
+// One line for the board. `pushedAt(issue)` gives the newest push to an open pull request for the issue, or to a branch
+// linked on it, or null. `unread(issue)` says whether some of those couldn't be read: then a claim that looks lapsed may be live.
 // A main can be red for several faults, each with its own issue, and whoever has one of them doesn't have the others (on
 // 31 December that hid one for over an hour). So an issue nobody has is named first, unless its last holder is on another.
-export function whoHas(issues, now, pushedAt = () => null) {
-  const free = [], has = [], waits = [];
+export function whoHas(issues, now, pushedAt = () => null, unread = () => false) {
+  const free = [], has = [], maybe = [], waits = [];
   for (const issue of issues) {
     const link = `[#${issue.number}](${issue.url})`;
     const comments = [{ body: issue.body, createdAt: issue.createdAt, authorAssociation: issue.authorAssociation, author: issue.author, userContentEdits: issue.userContentEdits }, ...(issue.comments?.nodes ?? [])]
@@ -146,14 +189,18 @@ export function whoHas(issues, now, pushedAt = () => null) {
       continue;
     }
     if (claim && Date.parse(now) - Math.max(claim.at, Date.parse(pushedAt(issue) ?? 0)) <= LAPSE) { held(`: ${link}`); continue; }
+    if (claim && unread(issue)) { maybe.push(claim.session); continue; }
     const wait = waitOn(comments);
     const why = !wait ? null : Date.parse(wait.until) <= Date.parse(now) ? ". Its wait ran out" : wait.moves > 1 && !comments.some((c) => NO_USE.test(c.body)) ? `. Its wait was moved ${wait.moves} times` : "";
     if (why === "") waits.push(`Waiting until ${wait.until.slice(0, 16).replace("T", " ")} UTC: ${link}${wait.why ? `. ${wait.why}` : ""}`);
     else free.push({ session: claim?.session, line: `${NOBODY}${claim ? `. \`${claim.session}\` stopped` : why ?? ""}: ${link}` });
   }
-  const nobody = free.find((f) => !f.session || !has.some((h) => h.session === f.session));
-  const others = [...has.map((h) => h.line), ...waits];
+  const isOn = (session) => has.some((h) => h.session === session);
+  const nobody = free.find((f) => !f.session || !isOn(f.session));
+  const unknown = maybe.some((session) => !isOn(session)) ? [UNREAD] : [];
+  const others = [...has.map((h) => h.line), ...unknown, ...waits];
   if (nobody && others.length) return `${nobody.line}. Another fault: ${others[0]}`;
+  if (has.length && unknown.length) return `${others[0]}. Another fault: ${UNREAD}`;
   return nobody?.line ?? others[0] ?? NOBODY;
 }
 
@@ -171,22 +218,66 @@ export async function findOwners(mains, prs, now, run, rest, log = console.error
       const numbers = [...new Set([...list.labelled.nodes, ...list.recent.nodes].filter(aboutRedMain).map((i) => i.number))].slice(0, 5);
       const issues = [];
       const pushes = new Map();
+      const unread = new Set();
+      // A branch's newest activity that `counts`, or undefined. One that can't be read is said, and leaves the rest to be read.
+      const active = async (number, repo, ref, per, counts) => {
+        try {
+          const at = (await rest(`/repos/${repo}/activity?ref=${encodeURIComponent(`refs/heads/${ref}`)}&per_page=${per}`)).find(counts)?.timestamp;
+          if (at && !(pushes.get(number) > at)) pushes.set(number, at);
+          return at;
+        } catch (err) {
+          log(`could not read the pushes to ${ref} for ${full}#${number}: ${err.message}`);
+          unread.add(number);
+        }
+      };
+      const recent = (at) => Date.parse(now) - Date.parse(at) <= LAPSE;
       for (const number of numbers) {
         const issue = (await run(`query{repository(owner:${owner},name:${name}){issue(number:${number}){number url ${TEXT} comments(last:100){nodes{${TEXT}}}}}}`))?.repository?.issue;
         if (!issue) throw new Error(`#${number} has no answer`);
-        issues.push({ ...issue, comments: { nodes: inOrder([...(issue.comments?.nodes ?? []), ...keptClaims(await claimCommits(full, number, rest))]) } });
+        const comments = inOrder([...(issue.comments?.nodes ?? []), ...keptClaims(await claimCommits(full, number, rest))]);
+        issues.push({ ...issue, comments: { nodes: comments } });
         const repo = full.replaceAll(".", "\\.");
         // The words and forms gh ouro-pr counts (open_pr_pushes in tools/ouro-pr/ouro-pr.sh).
         const names = new RegExp(`\\b(close[sd]?|fix(e[sd])?|resolve[sd]?|refs|relates[ \\t]+to|part[ \\t]+of)(:[ \\t]*|[ \\t]+)((${repo})?#|https://github\\.com/${repo}/issues/)${number}(?!\\d)`, "i");
-        for (const pr of prs.filter((p) => p.repository?.nameWithOwner === full && names.test(p.body ?? ""))) {
-          const pushed = (await rest(`/repos/${pr.headRepository?.nameWithOwner ?? full}/activity?ref=${encodeURIComponent(`refs/heads/${pr.headRefName}`)}&per_page=1`))[0]?.timestamp;
-          if (pushed && !(pushes.get(number) > pushed)) pushes.set(number, pushed);
+        for (const pr of prs.filter((p) => p.repository?.nameWithOwner === full && p.headRepository?.nameWithOwner?.toLowerCase() === full.toLowerCase() && names.test(p.body ?? ""))) {
+          await active(number, pr.headRepository.nameWithOwner, pr.headRefName, 1, () => true);
+        }
+        // Linked branches are read only for a claim that would otherwise have lapsed.
+        const claim = claimOn([issue, ...comments].filter(mayDecide).map((c) => ({ ...c, body: c.body ?? "" })));
+        if (!claim || Date.parse(now) - Math.max(claim.at, claim.wait?.until ?? 0, Date.parse(pushes.get(number) ?? 0)) <= LAPSE) continue;
+        const seen = new Map(), permissions = new Map(), links = [];
+        for (const comment of comments) {
+          const found = linkedBranches([comment], claim.since, full);
+          if (!found.length) continue;
+          if (comment.sha) { links.push(...found); continue; }
+          const login = comment.author?.login;
+          if (!login) { unread.add(number); continue; }
+          if (!permissions.has(login)) {
+            try {
+              permissions.set(login, (await rest(`/repos/${full}/collaborators/${encodeURIComponent(login)}/permission`)).permission);
+            } catch (err) {
+              log(`could not read ${login}'s permission for ${full}: ${err.message}`);
+              permissions.set(login, null);
+            }
+          }
+          const permission = permissions.get(login);
+          if (["admin", "maintain", "write"].includes(permission)) links.push(...found);
+          else if (!["read", "triage", "none"].includes(permission)) unread.add(number);
+        }
+        for (const names of links) {
+          // The first name with a push recent enough is the link's branch. An older push doesn't settle which name was meant:
+          // that branch may be gone, and a shorter name may be the branch now.
+          // Git allows no branch under another's name, so a folder of the default branch is none, nor is a part of its name.
+          for (const ref of names.filter((name) => !`${name}/`.startsWith(`${main.name}/`) && !`${main.name}/`.startsWith(`${name}/`))) {
+            if (!seen.has(ref)) seen.set(ref, await active(number, full, ref, 10, (a) => a.activity_type !== "branch_deletion"));
+            if (seen.get(ref) && recent(seen.get(ref))) break;
+          }
         }
       }
-      main.who = whoHas(issues, now, (issue) => pushes.get(issue.number));
+      main.who = whoHas(issues, now, (issue) => pushes.get(issue.number), (issue) => unread.has(issue.number));
     } catch (err) {
       log(`could not read who has ${full}'s red main: ${err.message}`);
-      main.who = "could not read its issues";
+      main.who = UNREAD;
     }
   }
 }

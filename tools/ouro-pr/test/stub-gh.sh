@@ -123,6 +123,8 @@ case "$*" in
       esac
     else echo "ourostack/example main"; fi ;;
   "repo view "*"nameWithOwner"*) echo "ourostack/example" ;;
+  "api repos/ourostack/example --jq .default_branch") cat "$STUB_DIR/default-branch" 2>/dev/null || echo main ;; # main, unless the file names another
+  "api repos/ourostack/example/collaborators/"*"/permission --jq .permission") if [[ "$*" == *"/mallory/"* ]]; then echo read; else echo write; fi ;;
   "api repos/ourostack/example --jq .full_name") echo "ourostack/example" ;;
   "api repos/ourostack/example --jq "*.default_branch*) echo "ourostack/example main false" ;;
   # The branch's own pull request over REST, from $STUB_DIR/rest-own.
@@ -134,7 +136,9 @@ case "$*" in
   "api user "*) # by-folder: a gh that picks the account by the folder's repository
     if [ -f "$STUB_DIR/by-folder" ] && [[ $(git remote get-url origin 2>/dev/null) != https://github.com/ourostack/example.git ]]; then echo somebody-else; else echo alice; fi ;;
   "api -i rate_limit") printf 'HTTP/2.0 200 OK\r\nDate: %s\r\n\r\n{}\n' "$(jq -nr '(env.OURO_PR_NOW // "1800000000") | tonumber | strftime("%a, %d %b %Y %H:%M:%S GMT")')" ;;
-  "api --method GET repos/ourostack/example/activity "*) cat "$STUB_DIR/pushed-at" ;;
+  # An "activity" file has the pushes as GitHub returns them, and the script's own jq reads it.
+  # An "activity-by-ref" file has them for each branch, and none for any other.
+  "api --method GET repos/ourostack/example/activity "*) if [ -f "$STUB_DIR/activity-by-ref" ]; then all=$*; ref=${all#*ref=refs/heads/}; jq --arg ref "${ref%% -F *}" '.[$ref] // []' "$STUB_DIR/activity-by-ref" | gh_jq "${@: -1}"; elif [ -f "$STUB_DIR/activity" ]; then gh_jq "${@: -1}" <"$STUB_DIR/activity"; else cat "$STUB_DIR/pushed-at"; fi ;;
   "api --method GET repos/ourostack/example/issues/"*"/comments "*) ;;
   "api --method POST repos/ourostack/example/issues/"*"/comments "*"<!-- ouro-claim: "*)
     printf '%s' "${@: -1}" >"$STUB_DIR/posted"
