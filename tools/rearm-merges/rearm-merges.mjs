@@ -1447,11 +1447,15 @@ function takenHere(pr, now) {
   return isPutOff(kept, now) || isTalkedOf(kept, signsFrom(pr, now), now) ? "somebody was on it since" : null;
 }
 
-// "Replaces #8", "Supersedes PR https://...": the reference has to follow, or "replaces the lock that #8 adds" counts too.
-function saysItReplaces({ title, body }, repo, number) {
-  const words = "(?:the|an?|both|and|of|for|old|older|earlier|previous|closed|conflicting|draft|pull|requests?|prs?|#\\d+,?)";
-  const ref = `(?:https://github\\.com/${repo.replace(/[.]/g, "\\.")}/pull/|(?:${repo.replace(/[.]/g, "\\.")})?#)${number}\\b`;
-  return new RegExp(`(?<!\\b(?:not|never|n['’]t)\\s+(?:an?\\s+)?)\\b(?:replac|supersed)(?:es?|ing|ements?)\\b:?(?:\\s+${words}){0,6}\\s+\\[?${ref}`, "i").test(`${title}\n${body}`);
+// "Replaces #8", "which replaced #8": the reference has to follow, or "replaces the lock that #8 adds" and "replaced by #8" count too, as would "Superseded: #8".
+// "A replacement for #8" replaces it, while "the replacement #8" is the one that replaces something else (ourostack/ouroboros#3990).
+export function saysItReplaces({ title, body }, repo, number) {
+  const words = "(?:the|an?|both|and|of|for|old|older|earlier|previous|closed|conflicting|conflicted|unmerged|draft|pull|requests?|prs?|#\\d+,?)";
+  const ref = `(?:https://github\\.com/${repo.replace(/[.]/g, "\\.")}/pull/|(?:${repo.replace(/[.]/g, "\\.")})?#)${number}\\b(?!['’]s\\b)`;
+  const verb = `(?:replac|supersed)(?:(?:es?|ing)\\b:?|ed\\b)(?:\\s+${words}){0,6}`;
+  const noun = `(?:replac|supersed)ements?\\b(?:\\s+${words}){0,3}\\s+(?:for|of)\\b:?(?:\\s+${words}){0,6}`;
+  // A blank line ends it: "Superseded", then a paragraph that starts with "#8", says nothing about #8.
+  return new RegExp(`(?<!(?:\\b(?:not|never)|n['’]t)\\s+(?:an?\\s+|yet\\s+)?)\\b(?:${verb}|${noun})\\s+\\[?${ref}`, "i").test(`${title}\n\n${body}`.replace(/\r?\n\s*\n/g, " ¶ "));
 }
 
 // Whether its issue has a live claim, or another PR replaces it: neither shows on the PR.
@@ -1470,7 +1474,7 @@ function takenElsewhere(pr, now) {
   }
   const by = (gql(MENTIONS, { id: pr.id }).node?.timelineItems?.nodes ?? []).map((n) => n?.source)
     .find((s) => s?.number && s.state !== "CLOSED" && s.repository?.nameWithOwner === repo && saysItReplaces(s, repo, pr.number));
-  return by ? `#${by.number} replaces it` : null;
+  return by ? `#${by.number} says it was replaced` : null;
 }
 
 // A worker who takes this nearly always inherits the branch, and no rule of ours lets it rewrite one it didn't push last: the first two boxes

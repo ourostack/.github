@@ -1795,6 +1795,11 @@ test("a dropped PR isn't offered while somebody is on it, it's on hold, or a box
     ["an open PR replaces it", {}, { mentions: [{ body: "Replaces #8, on current main." }] }],
     ["one that replaces two", {}, { mentions: [{ body: "This is a replacement for pull requests #7 and #8." }] }],
     ["one that names the repository", {}, { mentions: [{ body: "Superseding o/r#8" }] }],
+    ["an open one says another had replaced it", {}, { mentions: [{ body: "#7 before it (which replaced #6, #8 and #3) left the queue. This one has the same change." }] }],
+    ["one that conflicted", {}, { mentions: [{ body: "Replaces conflicted #8." }] }],
+    ["one that says so on the next line", {}, { mentions: [{ body: "This change replaces\n#8." }] }],
+    ["one in the past tense", {}, { mentions: [{ body: "It superseded #8." }] }],
+    ["one that names itself first", {}, { mentions: [{ body: "The replacement #9 for #8 is ready." }] }],
     ["a merged PR replaced it", {}, { mentions: [{ state: "MERGED", body: "It supersedes https://github.com/o/r/pull/8." }] }],
   ]) assert.deepEqual(offers(t, dropped(over), opts), [], why);
   for (const [why, over, opts] of [
@@ -1820,7 +1825,7 @@ test("a dropped PR isn't offered while somebody is on it, it's on hold, or a box
     ["a time that has passed", and(writer("Look again by: 2026-12-29T01:00Z", "2026-12-28T13:00:00Z"))],
     ["a closed replacement", {}, { mentions: [{ state: "CLOSED", body: "Replaces #8" }] }],
     ["one in another repository", {}, { mentions: [{ body: "Replaces #8", repository: { nameWithOwner: "o/other" } }] }],
-    ...["Replaces #80. Goes after #8. Replaced by #8 once.", "This replaces the lock that #8 adds", "Not a replacement for #8", "Replaces o/other#8"].map((body) => [body, {}, { mentions: [{ body }] }]),
+    ...["Replaces #80. Goes after #8. Replaced by #8 once.", "This replaces the lock that #8 adds", "Not a replacement for #8", "The current history replacement #8 is next.", "Waits for the replacement pull request #8.", "Was replaced by #8.", "#7 (superseded by #8) is closed.", "Superseded: #8 replaces this.", "It never replaced #8.", "It hasn't replaced #8.", "Replaced #8's lock with a queue.", "It hasn't yet replaced #8.", "Superseded\n\n#8 has the fix.", "Replaces o/other#8"].map((body) => [body, {}, { mentions: [{ body }] }]),
   ]) assert.equal(offers(t, dropped(over), opts).length, 2, why);
 });
 
