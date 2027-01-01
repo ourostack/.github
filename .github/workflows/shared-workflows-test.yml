@@ -35,4 +35,4 @@ jobs:
           sparse-checkout: |
             .github
             tools
-      - run: node --test tools/shared-workflows/checkouts.test.mjs
+      - run: node --test tools/shared-workflows/checkouts.test.mjs tools/mac-line/mac-line.test.mjs
