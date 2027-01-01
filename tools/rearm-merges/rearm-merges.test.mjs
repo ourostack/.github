@@ -1932,17 +1932,33 @@ test("a claim on its issue keeps it for as long as what it waits for, and no lon
     ["the run is over", false, waits(working, "Waiting for https://github.com/o/r/actions/runs/7", later, old), { "o/r/actions/runs/7": { status: "completed", updated_at: "2027-01-04T08:00:00Z" } }],
     ["its time has passed", false, waits(working, "Waiting for #7", past, old)],
     ["the same for a worker who never started", false, waits(inLine, "Waiting for #7", "2027-01-02T11:00", "2027-01-02T08:00:00Z"), {}, "2027-01-02T12:30:00Z"],
+    ["an old wait that is over hides no newer one, for a worker still to start", true,
+      [waits(inLine, "Waiting for #7", "2027-01-02T12:00", "2027-01-02T11:00:00Z"), waits(inLine, "Waiting for #7\nChecked: still open", "2027-01-02T13:00", "2027-01-02T12:10:00Z")], { "o/r/issues/7": open }, "2027-01-02T12:30:00Z"],
     ["it waits for the dropped pull request itself", false, waits(working, "Waiting for #8", later, old)],
     ["it waits for its own issue", false, waits(working, "Waiting for #5", later, old)],
     ["handed out an hour ago, nobody started, and its wait ended", false, waits(inLine, "Waiting for #7", past, recent)],
     ["the same, as what it names is closed", false, waits(inLine, "Waiting for #7", later, recent), { "o/r/issues/7": { state: "closed", closed_at: "2027-01-04T11:10:00Z" } }],
   ]) {
     const logs = [], results = [];
-    assert.equal(offers(t, dropped(), { now: at, issue: [claim], things, results, log: (m) => logs.push(m) }).length, held ? 0 : 2, why);
+    assert.equal(offers(t, dropped(), { now: at, issue: [].concat(claim), things, results, log: (m) => logs.push(m) }).length, held ? 0 : 2, why);
     assert.equal(logs.some((m) => /didn't offer .*#5 has a live claim/.test(m)), held, `${why}: ${logs}`);
     assert.ok(!logs.some((m) => /failed on|::warning/.test(m)), `${why}: ${logs}`);
   }
+  // A claim's text and its edits, oldest first: a wait for the dropped pull request still counts for what a later time needs.
+  const edits = (...list) => inGit(...list.map(([on, until, at, checked], i) => [`${i ? "ouro-claim says it\n" : ""}Claimed by a: ${working}.\n\nWaiting for ${on}\nLook again by: ${until}Z\n${checked ? `Checked: ${checked}\n` : ""}\n<!-- ouro-claim: a -->`, at]));
+  for (const [why, held, commits] of [
+    ["a time the dropped pull request's wait had already earned", true, edits(["#7", "2027-01-04T10:00", "2027-01-04T05:00:00Z"], ["#8", later, "2027-01-04T05:30:00Z", "CI is green"], ["#7", later, old, "CI is green"])],
+    ["a later time with nothing checked, after a wait for the dropped pull request", false, edits(["#8", "2027-01-04T10:00", "2027-01-04T05:00:00Z"], ["#7", later, old])],
+  ]) assert.equal(offers(t, dropped(), { now, refs: { 5: commits }, things: { "o/r/issues/7": open } }).length, held ? 0 : 2, why);
+  // Two dropped pull requests whose issue waits for the same thing ask about it once.
+  const reads = [];
+  offers(t, [dropped(), dropped({ id: "two", number: 18 })], { now, issue: [waits(working, "Waiting for #7", later, old)], things: { "o/r/issues/7": open }, reads });
+  assert.equal(reads.filter(([query]) => query === "GET /repos/o/r/issues/7").length, 1);
   // A rate limit says nothing about the claim, so nothing is offered and the next pass tries again.
+  const slowed = [];
+  const secondary = { "o/r/issues/7": Object.assign(new Error("x"), { stderr: "gh: You have exceeded a secondary rate limit (HTTP 403)" }) };
+  assert.deepEqual(offers(t, dropped(), { now, issue: [waits(working, "Waiting for #7", later, old)], things: secondary, log: (m) => slowed.push(m) }), []);
+  assert.match(slowed.join("\n"), /secondary rate limit.*the next tick tries again/);
   const logs = [];
   const limited = { "o/r/issues/7": Object.assign(new Error("x"), { stderr: "gh: API rate limit exceeded (HTTP 403)" }) };
   assert.deepEqual(offers(t, dropped(), { now, issue: [waits(working, "Waiting for #7", later, old)], things: limited, log: (m) => logs.push(m) }), []);

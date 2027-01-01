@@ -1653,12 +1653,14 @@ export function saysItReplaces({ title, body }, repo, number) {
 }
 
 // The claim on issue n, and whether what it waits for still keeps it, by the rules of claim_waits in tools/ouro-pr/ouro-pr.sh.
-// A wait for the dropped PR itself doesn't count here: that one moves only once somebody settles it.
+// A wait for the dropped PR itself doesn't keep it here: that one moves only once somebody settles it.
 function issueClaim(repo, n, pr, now, said, look) {
-  const own = ["", repo.toLowerCase()].flatMap((r) => [n, pr].map((number) => thingKey({ kind: "issue", repo: r, number })));
-  const ended = new Map();
-  for (const { thing, until } of claimOn(said, undefined, own)?.waits ?? []) {
-    if (!thing || now > until) continue;
+  const named = (number) => ["", repo.toLowerCase()].map((r) => thingKey({ kind: "issue", repo: r, number }));
+  const claim = claimOn(said, undefined, named(n));
+  if (!claim) return null;
+  const ended = new Map(named(pr).map((key) => [key, 0]));
+  for (const { thing, until } of claim.waits) {
+    if (!thing || now > until || ended.has(thingKey(thing))) continue;
     try {
       const found = look(`/repos/${thing.repo || repo}/${thing.kind === "run" ? "actions/runs" : "issues"}/${thing.number}`);
       const end = thing.kind === "run" ? found.status === "completed" && found.updated_at : found.state === "closed" && found.closed_at;
@@ -1668,9 +1670,9 @@ function issueClaim(repo, n, pr, now, said, look) {
       if (QUOTA_OUT.test(errorText(err)) || /secondary rate limit|abuse detection/i.test(errorText(err))) throw err;
     }
   }
-  const claim = claimOn(said, ended, own);
-  // A worker still to start gets no two hours more, as in unstarted_since there.
-  return claim && { ...claim, waiting: Boolean(claim.wait) && now <= claim.wait.until + (claim.unstarted ? 0 : claim.wait.grace) };
+  // A worker still to start gets no two hours more, as in unstarted_since there. So each wait is looked at, not only the one that lasts longest with them.
+  const lasts = ({ thing, until, grace }) => Math.min(until, (thing && ended.get(thingKey(thing))) ?? Infinity) + (claim.unstarted ? 0 : grace);
+  return { ...claim, waiting: claim.waits.some((wait) => now <= lasts(wait)) };
 }
 
 // Whether its issue has a live claim, or another PR replaces it: neither shows on the PR.
