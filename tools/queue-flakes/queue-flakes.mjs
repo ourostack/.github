@@ -1,15 +1,17 @@
 #!/usr/bin/env node
 // A required check that fails in a merge queue build and later passes with nothing repaired leaves its failed test and a
-// run link on that test's open issue, or on a new one (#1140, ourostack/ouroboros#5386). It runs on a schedule, after the
-// fact, so it holds up no merge.
+// run link on that test's open issue, or on a new one (#1140, ourostack/ouroboros#5386). So does any job of a pull request's run
+// that failed and passed when it was run again on the same commit. It runs on a schedule, after the fact, so it holds up no merge.
 //
 //   node tools/queue-flakes/queue-flakes.mjs --dry-run                          # say what it would record
 //   node tools/queue-flakes/queue-flakes.mjs --since 2026-12-30T07:10:00Z       # read back from then
 //
-// Two verdicts:
+// Two verdicts on a queue build:
 //   chance     the same code passed the job: a rerun of the run, or another queue build of an identical tree.
 //   not known  a later queue build passed the job with the failed change in it, and with other changes too, which could
 //              have repaired it. Containing the failed commit proves nothing on its own, so they are listed.
+// A pull request's run gets neither, since its own change may be what makes the test fail sometimes. So it never counts as known to
+// fail by chance in tools/rearm-merges.
 // Nothing is recorded when no later build passed, or when the pull request's own change differs in the build that passed.
 //
 // Needs GH_TOKEN. READ_TOKEN, when set, does the reading, since the app that writes issues may not read job logs.
@@ -39,26 +41,26 @@ const iso = (ms) => new Date(ms).toISOString().replace(/\.\d+Z$/, "Z");
 export const testsIn = (log) => [...whatFailed(log)].filter(isTest);
 const marker = (job, test, of) => `<!-- ourostack:queue-flakes job=${job} test=${testId(test)} of=${of} -->`;
 
-// Repositories of ours that anyone can read and that have a merge queue. The issues are public, so private ones are left out.
-export function queueRepos(api) {
-  const query = `query($owner:String!,$after:String){organization(login:$owner){repositories(first:100,after:$after,privacy:PUBLIC,isArchived:false){
+// Repositories of ours that anyone can read, and whether each has a merge queue. The issues are public, so private ones are left out.
+export function publicRepos(api) {
+  const query = `query($owner:String!,$after:String){organization(login:$owner){repositories(first:100,after:$after,privacy:PUBLIC,isArchived:false,isFork:false){
     pageInfo{hasNextPage endCursor} nodes{nameWithOwner isPrivate mergeQueue{id}}}}}`;
   const repos = [];
   for (let after = {}; ;) {
     const { nodes, pageInfo } = api.graphql(query, { owner: OWNER, ...after }).organization.repositories;
-    repos.push(...nodes.filter((r) => !r.isPrivate && r.mergeQueue).map((r) => r.nameWithOwner));
+    repos.push(...nodes.filter((r) => !r.isPrivate).map((r) => ({ repo: r.nameWithOwner, queue: Boolean(r.mergeQueue) })));
     if (!pageInfo.hasNextPage) return repos;
     after = { after: pageInfo.endCursor };
   }
 }
 
-// Every finished queue run created in the range, oldest first.
-export function queueRuns(api, repo, from, to) {
-  const path = `repos/${repo}/actions/runs?event=merge_group&status=completed&created=${iso(from)}..${iso(to)}&per_page=100`;
+// Every finished run for an event created in the range, oldest first.
+export function runsFor(api, repo, event, from, to) {
+  const path = `repos/${repo}/actions/runs?event=${event}&status=completed&created=${iso(from)}..${iso(to)}&per_page=100`;
   const first = api.get(`${path}&page=1`);
   if (first.total_count > LIST_CAP && to - from > 60000) {
     const middle = from + Math.floor((to - from) / 2);
-    return [...new Map([...queueRuns(api, repo, from, middle), ...queueRuns(api, repo, middle, to)].map((r) => [r.id, r])).values()];
+    return [...new Map([...runsFor(api, repo, event, from, middle), ...runsFor(api, repo, event, middle, to)].map((r) => [r.id, r])).values()];
   }
   const runs = [...first.workflow_runs];
   for (let page = 2; runs.length < Math.min(first.total_count, LIST_CAP); page++) {
@@ -158,7 +160,7 @@ export function verdict(read, later, run, job) {
     const same = passed(read.jobs(build));
     if (same) return { kind: "chance", url: same.html_url };
   }
-  const base = QUEUE_BRANCH.exec(run.head_branch)[3];
+  const base = QUEUE_BRANCH.exec(run.head_branch)?.[3];
   for (const { build, base: laterBase, pullRequest, holds } of later) {
     const same = passed(read.jobs(build));
     if (!same) continue;
@@ -230,24 +232,26 @@ export function issueFor(issues, test, failedAt) {
 }
 
 export function recordText(repo, run, job, test, of, found) {
-  const [, , pr] = QUEUE_BRANCH.exec(run.head_branch);
-  const why = found.kind === "chance"
+  const pr = QUEUE_BRANCH.exec(run.head_branch)?.[2];
+  const why = !pr
+    ? `it fails only sometimes: run again on the same commit, it [passed](${found.url}). That commit is a pull request's, so look first at whether its change is why.`
+    : found.kind === "chance"
     ? `${CHANCE}: the same code [passed this job](${found.url}).`
     : `**not known**: it passed in [a later build](${found.url}) (#${found.pullRequest}), which has other changes too, and one of them could have repaired it: ${
       found.changed.slice(0, FILES_SHOWN).map((f) => `\`${plain(f)}\``).join(", ")}${found.changed.length > FILES_SHOWN ? `, and ${found.changed.length - FILES_SHOWN} more` : ""}.${
       OWN_TESTS_QUEUES[repo] ? " Until somebody shows it fails by chance, a pull request can still lose its place in the queue over this test. If you know it does, say \"fails by chance\" in a comment here, with the test's whole name and a link to a failed run." : ""}`;
-  return `**A required check failed in the merge queue and passed later**
+  return `**${pr ? "A required check failed in the merge queue and passed later" : "A test failed on a pull request and passed when it was run again"}**
 
 - Test: \`${plain(test)}\`
-- Job: \`${plain(job.name)}\`, [failed](${job.html_url}) at ${job.completed_at} in [this run](https://github.com/${repo}/actions/runs/${run.id}), building #${pr}
+- Job: \`${plain(job.name)}\`, [failed](${job.html_url}) at ${job.completed_at} in [this run](https://github.com/${repo}/actions/runs/${run.id}), ${pr ? `building #${pr}` : `on ${run.head_sha}`}
 - Verdict: ${why}
 
 ${marker(job.id, test, of)}`;
 }
 
 // Reads one repository and records what it finds. Returns what it did, one entry a test.
-export function lookAt(api, repo, { since, now, dryRun = false, log = console.log, warn = log }) {
-  const runs = queueRuns(api, repo, since - RUN_LOOKBACK_MS, now).filter((r) => QUEUE_BRANCH.test(r.head_branch ?? ""));
+export function lookAt(api, repo, { since, now, queue = true, dryRun = false, log = console.log, warn = log }) {
+  const runs = (queue ? runsFor(api, repo, "merge_group", since - RUN_LOOKBACK_MS, now) : []).filter((r) => QUEUE_BRANCH.test(r.head_branch ?? ""));
   const passedLater = laterBuilds(runs);
   const read = reader(api, repo);
   const done = [];
@@ -256,12 +260,15 @@ export function lookAt(api, repo, { since, now, dryRun = false, log = console.lo
   // whether it failed or recovered. A run with no rerun or related later build is left unread to save the hourly allowance.
   const worth = runs.filter((r) => FAILED.has(r.conclusion) || r.conclusion === "cancelled" || r.run_attempt > 1)
     .map((run) => ({ run, later: passedLater(run) })).filter((w) => w.run.run_attempt > 1 || w.later.length);
-  log(`${repo}: ${runs.length} queue runs, ${worth.length} that may have failed and later passed`);
+  // Not one from a fork: a stranger would choose what the issue says.
+  const again = runsFor(api, repo, "pull_request", since - RUN_LOOKBACK_MS, now).filter((r) => r.run_attempt > 1 && r.head_repository?.full_name === repo);
+  if (worth.length || again.length || runs.length) log(`${repo}: ${runs.length} queue runs, ${worth.length} that may have failed and later passed; ${again.length} pull request runs that were run again`);
   const needed = new Set(worth.flatMap(({ run, later }) => [run.id, ...later.map(({ build }) => build.id)]));
   read.prefetchJobs(runs.filter((run) => needed.has(run.id)));
-  for (const { run, later } of worth) {
+  for (const { run, later } of [...worth, ...again.map((run) => ({ run, later: [] }))]) {
     try {
-      for (const job of failedJobs(read.jobs(run), read.required(QUEUE_BRANCH.exec(run.head_branch)[1]))) {
+      const branch = QUEUE_BRANCH.exec(run.head_branch)?.[1];
+      for (const job of branch ? failedJobs(read.jobs(run), read.required(branch)) : read.jobs(run).filter((j) => FAILED.has(j.conclusion))) {
         if (Date.parse(job.completed_at) < since) continue;
         if (!issues) written = recorded(issues = issuesOf(api, repo, since));
         const before = written.get(String(job.id));
@@ -287,7 +294,7 @@ export function lookAt(api, repo, { since, now, dryRun = false, log = console.lo
             if (!dryRun) api.post(`repos/${repo}/issues/${issue.number}/comments`, { body });
             issue.comments.nodes.push({ body, author: { __typename: "Bot" } });
           } else {
-            const title = `Failed in the merge queue and passed later: ${plain(test)}`.slice(0, 250);
+            const title = `${branch ? "Failed in the merge queue and passed later" : "Failed on a pull request and passed when run again"}: ${plain(test)}`.slice(0, 250);
             const made = dryRun ? { number: `new-${done.length}` } : api.post(`repos/${repo}/issues`, { title, body });
             issue = { number: made.number, title, body, state: "OPEN", author: { __typename: "Bot" }, comments: { nodes: [] } };
             issues.push(issue);
@@ -327,7 +334,7 @@ export function main(argv, api = gh(), { now = Date.now(), log = console.log, wa
   const given = argv.includes("--since") ? argv[argv.indexOf("--since") + 1] : "";
   const since = given ? Date.parse(given) : now - DEFAULT_HOURS * HOUR;
   if (Number.isNaN(since)) throw new Error(`not a time: ${given}`);
-  log(`Queue failures since ${iso(since)}${dryRun ? " (dry run: nothing is written)" : ""}`);
+  log(`Failures that later passed, since ${iso(since)}${dryRun ? " (dry run: nothing is written)" : ""}`);
   let failed = false, count = 0;
   const attempt = (what, work) => {
     try {
@@ -340,9 +347,9 @@ export function main(argv, api = gh(), { now = Date.now(), log = console.log, wa
       }
     }
   };
-  for (const repo of attempt("listing repositories", () => queueRepos(api)) ?? []) {
+  for (const { repo, queue } of attempt("listing repositories", () => publicRepos(api)) ?? []) {
     attempt(repo, () => {
-      const done = lookAt(api, repo, { since, now, dryRun, log, warn });
+      const done = lookAt(api, repo, { since, now, queue, dryRun, log, warn });
       count += done.length;
       failed ||= Boolean(done.failed);
     });
