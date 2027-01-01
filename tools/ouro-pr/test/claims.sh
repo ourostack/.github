@@ -983,6 +983,8 @@ same "and only by them" "lapsed a" "$(standing)"
 new_issue; in_ref "$(claimed a)" 10
 expect 0 "a wait with no one thing in it is written" ouro a claim "$ISSUE" --says "$(waiting "Waiting for the author." 2027-01-15T12:00Z)"
 has "and says how to write one that counts" "its first line doesn't name one thing that can happen"
+expect 0 "a wait with a time nobody can read is written" ouro a claim "$ISSUE" --says $'Waiting for a date: x\nLook again by: 2027-01-15 12:00Z'
+has "and says that the time can't be read" "it gives no time that can be read"
 things issue 12 open
 expect 0 "one that names a pull request is written" ouro a claim "$ISSUE" --says "$(waiting "Waiting for #12" 2027-01-15T12:00Z)"
 same "and hears nothing of that" 0 "$(grep -c "doesn't keep\|doesn't count" "$work/out")"
@@ -996,7 +998,7 @@ has "is told so" "what it names has ended"
 rm "$work/stub/thing-issue-12"
 expect 0 "one for something that can't be read" ouro a claim "$ISSUE" --says "$(waiting "Waiting for #12" 2027-01-15T18:00Z "Checked: once more.")"
 has "is told that too" "what that wait names can't be read"
-things issue 12 open; began; says 590 "$(waiting "Waiting for #12" 2027-01-15T06:30Z)"
+began; things issue 12 open; says 590 "$(waiting "Waiting for #12" 2027-01-15T06:30Z)"
 expect 0 "a time that has passed is moved" ouro a claim "$ISSUE" --says "$(waiting "Waiting for #12" 2027-01-15T18:00Z)"
 has "and hears that it takes a new line, not that #12 has ended" "the later time doesn't count yet"
 # Only what the holder said since it took the issue counts, as in the PR clock.
@@ -1005,7 +1007,7 @@ in_ref "$(claimed a)" 280; first=$(tip); says 270 "$(waiting "Waiting for a date
 same "a wait from before the issue was lost holds nothing against the next one" "claimed a" "$(standing)"
 began; says 590 "$(waiting "Waiting for #99" 2027-01-15T12:00Z)"; in_ref "$(claimed b)" 300
 same "nor does one that can't be read, when another has the issue" "lapsed b" "$(standing)"
-things run 77 open; began; says 590 "$(waiting "Waiting for https://github.com/ourostack/example/Actions/Runs/77" 2027-01-15T12:00Z)"
+began; things run 77 open; says 590 "$(waiting "Waiting for https://github.com/ourostack/example/Actions/Runs/77" 2027-01-15T12:00Z)"
 same "capitals in a run's link make no issue of it" "claimed a" "$(standing)"
 # One written before the rule keeps the time it had, and only that.
 NOW=1798905600 # 2027-01-02T16:00:00Z, four hours after it

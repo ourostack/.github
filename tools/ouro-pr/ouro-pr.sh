@@ -1604,7 +1604,13 @@ say_wait_kept() {
   kind=$(awk -F'|' -v sha="$sha" '$1 == "said" && $7 == "now" && substr($6, length($6) - 39) == sha { print $3 }' <<<"$events")
   IFS='|' read -r until allowed kept unread <<<"$(claim_waits "$name" "$n" <<<"$events" | awk -F'|' -v sha="$sha" '$1 == "unread" { unread = 1 } substr($6, length($6) - 39) != sha { next }
     $1 == "timed" { until = $4; allowed = $5 } $1 == "waits" { kept = $4 } END { print until + 0 "|" allowed + 0 "|" kept + 0 "|" unread }')"
-  if [ "$until" = 0 ] || [ "$kept" = "$until" ]; then return 0; fi
+  if [ "$until" = 0 ]; then
+    text=$(jq -r --arg sha "$sha" '.[] | select(.sha == $sha) | .body' <<<"$was")
+    ! grep -qiE '^(blocked( by)?|blocker|waiting (on|for))([:. ]|$)' <<<"$text" ||
+      say "that wait doesn't keep your claim, because it gives no time that can be read. Add a line of its own, like this, and run this again: Look again by: 2027-01-03T10:00Z"
+    return 0
+  fi
+  [ "$kept" != "$until" ] || return 0
   if [ -z "$kind" ]; then
     say "that wait doesn't keep your claim, because its first line doesn't name one thing that can happen. Start it with one of these, and run this again: Waiting for #12 (or an issue's, pull request's or run's link) / Waiting for a release: <which, and what must be in it> / Waiting for a person: <who, and the link of the question> / Waiting for a date: <why that date> / Waiting for something outside GitHub: <what>. What your own worker or author owes you never counts."
   elif [ "$allowed" != "$until" ]; then say "the later time doesn't count yet, so your claim is kept only as long as before. Add a new line that says what you looked at, and run this again: Checked: <what you looked at, and why it still isn't there>"
@@ -2715,7 +2721,7 @@ do_claim() {
         elif [ "$renew_claim" = 1 ]; then
           say "#$n is yours until at least $(utc_when "$ends" "$now") UTC, so nothing was posted. If your worker is still going, renew it from $(utc_when $((plain_ends - claim_lapse_seconds / 2)) "$now") UTC."
         elif [ -n "$waits" ]; then
-          say "#$n is already claimed by $session, until $(utc_when "$ends" "$now") UTC: two hours after the time it says it waits until. Move that time if it still waits then. If the work goes on, run this with --renew first, then take the wait out."
+          say "#$n is already claimed by $session, until $(utc_when "$ends" "$now") UTC: two hours after the time it says it waits until. If it still waits then, move that time and add a new line to the claim, Checked: <what you looked at, and why it still isn't there>. If the work goes on, run this with --renew first, then take the wait out."
         else
           say "#$n is already claimed by $session, until at least $(utc_when "$ends" "$now") UTC. A push to its pull request or linked branch makes that later."
         fi
