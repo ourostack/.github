@@ -4,20 +4,20 @@ name: Waiting too long
 # It only shows, and no check depends on it. tools/waiting/waiting.mjs says how it decides.
 # A second job brings somebody to issues whose `waiting` label would keep them from everybody: tools/waiting-label/waiting-label.mjs (#1350).
 # The tests of both run in brand-audit.yml's red-main-tests, before a merge. Here a failing one would stop the jobs (#1263).
+# Pull requests get no dry run: each read every repository, about 1,500 calls, on this repository's shared hourly allowance,
+# and on 1 January five in an hour helped use it up (#1364). For one, run node tools/waiting/waiting.mjs, which only prints.
 on:
   schedule:
     - cron: "23 * * * *"
   workflow_dispatch:
-  pull_request:
-    paths: ["tools/waiting/**", "tools/waiting-label/**", "tools/pr-clock/**", "tools/infra/**", "tools/red-main/**", ".github/workflows/waiting.yml"]
 
 permissions:
   contents: read
   issues: write
 
 concurrency:
-  group: waiting-${{ github.event_name == 'pull_request' && github.ref || 'main' }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: waiting
+  cancel-in-progress: false
 
 jobs:
   look:
@@ -38,14 +38,14 @@ jobs:
         timeout-minutes: 1
         with:
           sparse-checkout: tools
-      - name: Look, and update the issue (a pull request only prints it)
+      - name: Look, and update the issue
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
-        run: node tools/waiting/waiting.mjs ${{ github.event_name != 'pull_request' && '--update-issue' || '' }} | tee -a "$GITHUB_STEP_SUMMARY"
+        run: node tools/waiting/waiting.mjs --update-issue | tee -a "$GITHUB_STEP_SUMMARY"
 
   labels:
-    if: github.event_name != 'pull_request' # Reading them all takes hundreds of calls. --dry-run on a branch lists them.
+    # Reading them all takes hundreds of calls. --dry-run on a branch lists them.
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
