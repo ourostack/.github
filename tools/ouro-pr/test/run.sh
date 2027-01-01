@@ -114,6 +114,8 @@ same "a dot in the repository name is a dot, not any character" "3 " "$(printf '
 
 # A commit that's ready for review counts only from somebody with write access: anybody can comment, and link a fork's commit.
 sha=0123456789abcdef0123456789abcdef01234567
+# gh runs this filter in an engine that refuses a look ahead or behind, and the real jq used here takes both.
+same "the comments' filter uses only what gh's own jq can read" 0 "$(grep -cE '\(\?(=|!|<=|<!)' <<<"$(lib eval 'printf "%s" "$comment_jq"')")"
 events_of() { jq -r "$(lib eval 'printf "%s" "$comment_jq"')"; }
 ready_comment() { # ready_comment <author association> <body> [login]
   printf '[{"body":"%s","created_at":"2027-01-15T05:00:00Z","updated_at":"2027-01-15T07:50:00Z","html_url":"u","author_association":"%s","user":{"login":"%s"}}]' "$2" "$1" "${3:-alice}"

@@ -83,7 +83,7 @@ The second line gives your own UTC time. The claim then stands until that time a
 
 When the time comes, look again within those two hours:
 
-- **It still waits:** move the time, and add a line `Checked: <what you looked at, and why it still isn't there>` that the claim hasn't had before. Without a new one, the earlier time stands.
+- **It still waits:** move the time, and add a line `Checked: <what you looked at, and why it still isn't there>` that the claim hasn't had before. Without a new one, the earlier time stands. Only a claim [kept in git](#where-a-claim-is-kept) shows its earlier times, so in a claim comment this rests on you.
 - **The work goes on, or part of it does:** as its worker starts, run `gh ouro-pr claim <issue> --renew`, which leaves the wait out of the count. Then take both lines out, or give a new time for what still waits. Taking them out first makes the claim lapse at once. If `--renew` refuses, somebody else has the issue or it was released, so read it again.
 - **You won't go on with it:** push the work, then release it or hand it on.
 

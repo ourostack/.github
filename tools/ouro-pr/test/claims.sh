@@ -936,7 +936,7 @@ things() { # things <kind, number, state or when it ended in minutes ago> ...: w
     else jq -nc --argjson at $((NOW - $3 * 60)) '($at | todateiso8601) as $t | {state: "closed", closed_at: $t, status: "completed", updated_at: $t}'; fi >"$work/stub/thing-$1-$2"; shift 3
   done
 }
-for real in "a release: the first Desk release with #4776 in it" "a person: Ari, https://github.com/ourostack/example/issues/9#issuecomment-1" \
+for real in "a release: the first Desk release with #4776 in it" "a person: the owner, https://github.com/ourostack/example/issues/9#issuecomment-1" \
   "a date: a week of ordinary use ends then" "something outside GitHub: access to the host"; do
   began; says 590 "$(waiting "Waiting for $real" 2027-01-15T12:00Z)"
   same "waiting for ${real%%:*} keeps a claim until its time" "claimed a" "$(standing)"
@@ -993,6 +993,20 @@ same "it hears nothing" 0 "$(grep -c "doesn't keep\|doesn't count" "$work/out")"
 things issue 12 5
 expect 0 "a wait for something that has ended" ouro a claim "$ISSUE" --says "$(waiting "Waiting for #12" 2027-01-15T18:00Z "Checked: again.")"
 has "is told so" "what it names has ended"
+rm "$work/stub/thing-issue-12"
+expect 0 "one for something that can't be read" ouro a claim "$ISSUE" --says "$(waiting "Waiting for #12" 2027-01-15T18:00Z "Checked: once more.")"
+has "is told that too" "what that wait names can't be read"
+things issue 12 open; began; says 590 "$(waiting "Waiting for #12" 2027-01-15T06:30Z)"
+expect 0 "a time that has passed is moved" ouro a claim "$ISSUE" --says "$(waiting "Waiting for #12" 2027-01-15T18:00Z)"
+has "and hears that it takes a new line, not that #12 has ended" "the later time doesn't count yet"
+# Only what the holder said since it took the issue counts, as in the PR clock.
+began; says 590 "$(waiting "Waiting for a date: x" 2027-01-14T23:00Z)"; in_ref "$(claimed b)" 300; in_ref "Released by b."$'\n\n'"<!-- ouro-claim-release: b -->" 290
+in_ref "$(claimed a)" 280; first=$(tip); says 270 "$(waiting "Waiting for a date: x" 2027-01-15T12:00Z)"
+same "a wait from before the issue was lost holds nothing against the next one" "claimed a" "$(standing)"
+began; says 590 "$(waiting "Waiting for #99" 2027-01-15T12:00Z)"; in_ref "$(claimed b)" 300
+same "nor does one that can't be read, when another has the issue" "lapsed b" "$(standing)"
+things run 77 open; began; says 590 "$(waiting "Waiting for https://github.com/Ourostack/Example/Actions/Runs/77" 2027-01-15T12:00Z)"
+same "capitals in a run's link make no issue of it" "claimed a" "$(standing)"
 # One written before the rule keeps the time it had, and only that.
 NOW=1798905600 # 2027-01-02T16:00:00Z, four hours after it
 began; says 590 "$(waiting "Waiting for the author." 2027-01-02T18:00Z)"
