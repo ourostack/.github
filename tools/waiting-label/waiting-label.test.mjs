@@ -4,11 +4,11 @@ import { judge, look, LOOK, OFF, refsToRead, sweep, times, waitsIn } from "./wai
 
 const NOW = "2027-01-01T01:00:00Z";
 const REPO = "ourostack/app";
-const issue = (body, more = {}) => ({ repo: REPO, number: 7, state: "open", title: "A fix", body, labels: [{ name: "waiting" }], assignees: [], updated_at: "2026-12-31T12:00:00Z", ...more });
+const issue = (body, more = {}) => ({ repo: REPO, number: 7, state: "open", title: "A fix", body, labels: [{ name: "waiting" }], assignees: [], created_at: "2026-12-30T08:00:00Z", updated_at: "2026-12-31T12:00:00Z", ...more });
 const said = (body, at = "2026-12-31T09:00:00Z", more = {}) => ({ body, created_at: at, user: { login: "writer" }, author_association: "MEMBER", ...more });
 const released = (why, at = "2026-12-31T11:33:00Z") => said(`Released by mac-7: ${why}\n\n<!-- ouro-claim-release: mac-7 -->`, at);
 const free = { state: "free", at: "2026-12-31T11:33:00Z", says: "nothing was started: no Mac had memory for a new agent. It can wait in line again", url: "https://github.com/ourostack/app/issues/7#issuecomment-1" };
-const merged = { kind: "pr", done: true }, open = { kind: "pr", done: false }, shut = { kind: "pr", done: false, ended: true };
+const merged = { done: true, ended: true, at: "2026-12-31T20:00:00Z" }, open = { done: false }, shut = { done: false, ended: true, at: "2026-12-31T20:00:00Z" };
 const judged = (body, comments = [], { claim = { state: "free" }, refs = {}, labelled = "2026-12-31T08:12:00Z", ...more } = {}) =>
   judge({ issue: issue(body, more), comments, labelled, claim, refs: new Map(Object.entries(refs)), now: NOW });
 
@@ -99,7 +99,7 @@ test("somebody's claim, an assignee, another hold or a fact that couldn't be rea
   for (const state of ["claimed", "unknown", "lapsed"]) assert.notEqual(judged(text, [], { ...over, claim: { state } }).act, OFF, state);
   assert.equal(judged("A bug.", [], { claim: { state: "claimed" } }).act, "leave");
   assert.notEqual(judged(text, [], { ...over, assignees: [{ login: "writer" }] }).act, OFF);
-  for (const name of ["hold", "on-hold", "blocked", "drain: blocked", "drain: needs someone", "needs-human"])
+  for (const name of ["hold", "on-hold", "blocked", "drain: blocked", "drain: needs someone", "needs-human", "on hold", "paused", "do not start", "question", "waiting on a person"])
     assert.equal(judged(text, [], { ...over, labels: [{ name: "waiting" }, { name }] }).act, "leave", name);
   assert.equal(judged(text).act, "leave", "#12 couldn't be read");
 });
@@ -109,12 +109,51 @@ test("a stranger's comment can't free an issue, and can't hide what a writer sai
   assert.notEqual(judged("A bug.", [said("Ends when #12 merges.", undefined, stranger)], { refs: { "ourostack/app#12": merged } }).act, OFF);
 });
 
+test("any other way of saying not now keeps the label of an issue that was given back", () => {
+  for (const line of ["Look again by: Saturday", "Look again by: 2027-01-05 10:00 PT", "Build this after #12 lands.", "Needs #12 first.", "Requires the 2.0 release.", "Hold off until Monday.", "Please leave this one for me.",
+    "Leave it until the 4th.", "Park this.", "Not now.", "Let's not do this yet.", "Stop work on this.", "I want to see the design first.", "Nobody should start this yet.", "No building until the 4th.", "Sam's call.", "Needs sign-off.",
+    "Sam has to choose between A and B.", "Sam: not before the 4th", "Question for Sam: A or B?", "Waiting on Sam", "**Blocked:** the signing key", "Status: waiting for the key", "Awaiting the store's review.", "Don't touch this.",
+    "Won't start until the vendor answers.", "We're waiting for the vendor.", "Everything here waits for the vendor.", "The fix waits for the vendor.", "This issue has to wait for the vendor."]) {
+    assert.notEqual(judged(`A bug.\n\n${line}`, [], { claim: free }).act, OFF, `in the issue: ${line}`);
+    assert.notEqual(judged("A bug.", [said(line, "2026-12-20T09:00:00Z")], { claim: free }).act, OFF, `in an old comment: ${line}`);
+  }
+  assert.notEqual(judged("A bug.", [said("The sheet looks wrong on a small phone.", "2026-12-31T08:10:00Z")], { claim: free }).act, OFF, "said beside the label, whatever it says");
+  assert.equal(judged("A bug.", [said("The sheet looks wrong on a small phone.", "2026-12-20T08:10:00Z")], { claim: free }).act, OFF);
+  assert.notEqual(judged("A bug.", [], { claim: free, title: "Blocked: a new icon" }).act, OFF);
+});
+
+test("only a release that offers the issue frees it", () => {
+  for (const why of ["nothing was started", "blocked on #12", "needs a Mac, and none has it. Anyone can take it then", "parked until the 4th", "paused for Sam", "anyone can take it once the key is here", "stopped, because a person asked for that"])
+    assert.notEqual(judged("A bug.", [], { claim: { ...free, says: `Released by mac-7: ${why}` } }).act, OFF, why);
+  assert.equal(judged("A bug.", [], { claim: { ...free, says: "Released by mac-7: nothing was started. Anyone can take it" } }).act, OFF);
+});
+
+test("a wait with more beside it than who looks isn't over", () => {
+  const over = { refs: { "ourostack/app#12": merged } };
+  const time = "\nLook again by: 2027-01-05T10:00Z";
+  for (const line of ["Waits for #12\nand the 2.0 release.", "Waits for #12. Also needs the 2.0 release.", "Ends when #12 merges.\nThen the kit has to be released.", "Waits for #12. Then check it on a real phone before building.",
+    "Waits for #12. Sam wanted it on the 4th.", "Waits for #12. I'll say when.", "Depends on #12\nRequires #13", "The wait ends when #12 merges. Sam looks then.", "Waits for #12.\n\nThe private count is due on the 5th."])
+    assert.notEqual(judged("A bug.", [said(line + time)], over).act, OFF, line);
+  for (const line of ["The wait ends when #12 merges.\nWhoever finds this due builds it.", "The wait ends when #12 merges. `mac-7-app-12` checks."]) assert.equal(judged("A bug.", [said(line + time)], over).act, OFF, line);
+  const wait = said(`Waits for #12.${time}`);
+  for (const other of ["It also waits for the 2.0 release.", "Sam asked us to stop here.", "Look again by: 2026-12-31T20:00Z", "Look again by: 2027-01-05"]) {
+    assert.notEqual(judged("A bug.", [wait, said(other, "2026-12-31T10:00:00Z")], over).act, OFF, `after it: ${other}`);
+    assert.notEqual(judged("A bug.", [said(other, "2026-12-31T07:00:00Z"), wait], over).act, OFF, `before it: ${other}`);
+  }
+  assert.notEqual(judged("Don't start before the owner has said yes.", [wait], over).act, OFF);
+});
+
+test("what had finished before the label went on isn't why it went on", () => {
+  assert.notEqual(judged("Depends on #12.", [], { refs: { "ourostack/app#12": { ...merged, at: "2026-12-30T20:00:00Z" } } }).act, OFF);
+});
+
 test("put back with a new time it's left alone, and put back without one it's asked about once", () => {
   const ours = { user: { login: "ouro-merge-keeper[bot]" }, author_association: "NONE" };
   const off = said("Taken off.\n\n<!-- waiting-label: off -->", "2026-12-31T20:00:00Z", ours);
   const back = { refs: { "ourostack/app#12": merged }, labelled: "2026-12-31T20:30:00Z" };
   assert.equal(judged("Ends when #12 merges.", [off, said("Still waiting for the count.\nLook again by: 2027-01-03T10:00Z", "2026-12-31T20:31:00Z")], back).act, "leave");
-  assert.equal(judged("Ends when #12 merges.", [off], back).act, LOOK, "the same reason never takes it off twice");
+  assert.equal(judged("Ends when #12 merges.", [off], back).act, LOOK, "it never comes off twice");
+  assert.equal(judged("A bug.", [off], { claim: { ...free, at: "2026-12-31T22:30:00Z" }, labelled: back.labelled }).act, LOOK, "nor for the other reason");
   const asked = said("Time to look.\n\n<!-- waiting-label: look -->", "2026-12-31T22:45:00Z", ours);
   assert.equal(judged("Ends when #12 merges.", [off, asked], back).act, "leave");
   assert.equal(judged("A bug.", [said("<!-- waiting-label: look -->", "2026-12-31T22:45:00Z")]).act, LOOK, "only our own comment counts as asked");
@@ -160,7 +199,7 @@ const world = ({ item = issue("A bug."), comments = [released(free.says)], claim
     if (/\/issues\/7$/.test(path)) return later;
     throw new Error(`404 ${path}`);
   };
-  return { writes, go: (more) => sweep({ now, read, claimOf: async () => claim, log: () => {}, ...more }) };
+  return { writes, comments, go: (more) => sweep({ now, read, claimOf: async () => claim, log: () => {}, ...more }) };
 };
 
 test("the pass says why, then takes the label off, and with writes off only says what it would do", async () => {
@@ -185,4 +224,30 @@ test("a run cut off between the comment and the label doesn't say it twice", asy
   const it = world({ comments: [released(free.says), { body: "x\n\n<!-- waiting-label: off -->", created_at: "2026-12-31T23:50:00Z", user: { login: "ouro-merge-keeper[bot]" } }] });
   await it.go();
   assert.deepEqual(it.writes.map(([method]) => method), ["DELETE"]);
+});
+
+test("an objection between the comment and the label keeps the label", async () => {
+  const it = world({ comments: [released(free.says), { body: "x\n\n<!-- waiting-label: off -->", created_at: "2026-12-31T23:50:00Z", user: { login: "ouro-merge-keeper[bot]" } }, said("No, this is still waiting.", "2026-12-31T23:55:00Z")] });
+  await it.go();
+  assert.deepEqual(it.writes.map(([method]) => method), ["POST"], "it asks for a look instead");
+});
+
+test("somebody's claim, read right before, keeps the label", async () => {
+  const it = world({ claim: { state: "claimed" } });
+  await it.go();
+  assert.deepEqual(it.writes, []);
+});
+
+test("a pull request with the label is none of its business, and one run writes only so often", async () => {
+  const read = (items) => { const writes = []; return [writes, async (path, { method = "GET" } = {}) => {
+    if (method !== "GET") return void writes.push(method);
+    if (path.startsWith("/orgs/")) return [{ full_name: REPO }];
+    if (/\/issues\?/.test(path)) return items;
+    if (/\/comments\?/.test(path)) return [];
+    if (/\/events\?/.test(path)) return [{ event: "labeled", label: { name: "waiting" }, created_at: "2026-12-31T08:12:00Z" }];
+    return items.find(({ number }) => path.endsWith(`/${number}`));
+  }]; };
+  const run = async (items) => { const [writes, reads] = read(items); await sweep({ now: NOW, read: reads, claimOf: async () => free, log: () => {} }); return writes.length; };
+  assert.equal(await run([issue("A bug.", { created_at: "2026-12-30T08:00:00Z", pull_request: {} })]), 0);
+  assert.equal(await run(Array.from({ length: 30 }, (_, n) => issue("A bug.", { created_at: "2026-12-30T08:00:00Z", number: n + 1 }))), 40, "20 issues, two writes each");
 });
