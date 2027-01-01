@@ -195,14 +195,7 @@ fetch_jq() (
     jq_is_ours "$new" && chmod +x "$new" && { mv -f "$new" "$jq_program" 2>/dev/null || jq_is_ours "$jq_program"; }
 )
 say_watch() {
-  local park
   say "to hear when it merges or needs you, without asking again and again, and what anyone writes on it: gh ouro-pr watch $1 --since $(date -u +%Y-%m-%dT%H:%M:%SZ). If an earlier wait on it gave you a --since, use that one. With several, it ends when the first one merges. If you have nothing to do until the last, add --all."
-  # A Copilot that only waits holds about 350 MB. Said here, because a watch in the background shows its agent nothing until it ends.
-  [ -n "${COPILOT_CLI:-}" ] && [ -n "${HOME:-}" ] || return 0
-  park="$HOME/desk/agent-capacity/_team/scripts/park"
-  # shellcheck disable=SC2012 # the newest copy, and their folders are named by commit
-  [ -x "$park" ] || park=$(ls -td "$HOME"/.local/state/ouro-team/whole-copy/*/park 2>/dev/null | head -1) || true
-  [ -z "$park" ] || say "if waiting is all that's left, you can ask for your session to be closed until this needs you, which frees its memory: $park --help. If anything else is left, or you aren't sure, stay open."
 }
 # The title and first line of prose as GitHub now has them, once: two sessions that share a body file can publish each
 # other's text (ourostack/desk#3927). This only shows, and never refuses.
