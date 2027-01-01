@@ -1608,7 +1608,8 @@ say_wait_kept() {
   if [ "$until" = 0 ]; then
     # A time that was read, on a claim these don't show as the one that stands, is no fault of its words.
     [ -z "$(awk -F'|' -v sha="$sha" '$1 == "said" && $7 == "now" && $5 > 0 && substr($6, length($6) - 39) == sha' <<<"$events")" ] || return 0
-    text=$(jq -r --arg sha "$sha" '.[] | select(.sha == $sha) | .body' <<<"$was")
+    text=$(jq -r --arg sha "$sha" '.[] | select(.sha == $sha) | .body' <<<"$was" | awk '{ sub(/\r$/, "") } match($0, /^ ? ? ?(```+|~~~+)/) { m = substr($0, RSTART, RLENGTH); sub(/^ +/, "", m)
+      if (open == "") { open = m; next } if (substr(m, 1, 1) == substr(open, 1, 1) && length(m) >= length(open)) { open = ""; next } } open == ""') # not what a code fence shows
     if grep -qiE '^(blocked( by)?|blocker|waiting (on|for))([:. ]|$)' <<<"$text"; then
       say "that wait doesn't keep your claim, because it gives no time that can be read. Add a line of its own, like this, and run this again: Look again by: 2027-01-03T10:00Z"
       return 0
@@ -2728,7 +2729,7 @@ do_claim() {
         elif [ "$renew_claim" = 1 ]; then
           say "#$n is yours until at least $(utc_when "$ends" "$now") UTC, so nothing was posted. If your worker is still going, renew it from $(utc_when $((plain_ends - claim_lapse_seconds / 2)) "$now") UTC."
         elif [ -n "$waits" ]; then
-          say "#$n is already claimed by $session, until $(utc_when "$ends" "$now") UTC: two hours after the time it says it waits until. If it still waits then, move that time and add a new line to the claim, Checked: <what you looked at, and why it still isn't there>. If the work goes on, run this with --renew first, then take the wait out."
+          say "#$n is already claimed by $session, until $(utc_when "$ends" "$now") UTC: two hours after its wait ends. If it still waits then, move that time and add a new line to the claim, Checked: <what you looked at, and why it still isn't there>. If the work goes on, run this with --renew first, then take the wait out."
         else
           say "#$n is already claimed by $session, until at least $(utc_when "$ends" "$now") UTC. A push to its pull request or linked branch makes that later."
         fi

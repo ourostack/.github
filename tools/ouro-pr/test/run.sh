@@ -740,7 +740,7 @@ kept_day=$(at7 "$(hour 50)"); kept_day=${kept_day%T*}
 stub ""; posted 0 0 "$(until_hour 48)" | said
 NOW=$(hour 24) expect 0 "a claim that waits is claimed again" ouro "$work/c1/clone" session-a claim 7
 check "it hears the day it's kept until" outputs "until $kept_day "
-check "and that a wait keeps it" outputs "two hours after the time it says it waits until."
+check "and that a wait keeps it" outputs "two hours after its wait ends."
 check "and nothing is posted then" lacks "--method POST repos/ourostack/example/issues/7/comments"
 NOW=$(hour 48) expect 0 "its holder renews it as the work goes on" ouro "$work/c1/clone" session-a claim 7 --renew
 check "which posts a renewal though the wait still runs" logged "Claim renewed by session-a: still working on this."

@@ -983,6 +983,8 @@ same "and only by them" "lapsed a" "$(standing)"
 new_issue; in_ref "$(claimed a)" 10
 expect 0 "a wait with no one thing in it is written" ouro a claim "$ISSUE" --says "$(waiting "Waiting for the author." 2027-01-15T12:00Z)"
 has "and says how to write one that counts" "its first line doesn't name one thing that can happen"
+expect 0 "an example of a wait in a code fence is written" ouro a claim "$ISSUE" --says $'Write it like this:\n```\nWaiting for #12\n```'
+same "and hears nothing of a wait" 0 "$(grep -c "doesn't keep\|doesn't count" "$work/out")"
 expect 0 "a wait with a time nobody can read is written" ouro a claim "$ISSUE" --says $'Waiting for a date: x\nLook again by: 2027-01-15 12:00Z'
 has "and says that the time can't be read" "it gives no time that can be read"
 things issue 12 open
