@@ -147,10 +147,12 @@ test("a time is read in each form agents write, and nowhere else", () => {
 });
 
 test("a time in the same line as its wait holds until it comes or what it names finishes (ourostack/ouro-md#428)", () => {
-  const wait = [said("The fix is in #12.\n\nWaits for ourostack/app#12 to merge. Look again by: 2027-01-02T12:00Z")];
-  assert.equal(judged("A bug.", wait).act, LEAVE);
-  const got = judged("A bug.", wait, TWELVE);
-  assert.deepEqual([got.act, got.names], [LOOK, ["ourostack/app#12"]]);
+  for (const line of ["Waits for ourostack/app#12 to merge. Look again by: 2027-01-02T12:00Z", "**Waits for #12 to merge.** Look again by: 2027-01-02T12:00Z", "Waits for #12 to merge, look again by: `2027-01-02T12:00Z`"]) {
+    const wait = [said(`The fix is in #12.\n\n${line}`)];
+    assert.equal(judged("A bug.", wait).act, LEAVE, line);
+    const got = judged("A bug.", wait, TWELVE);
+    assert.deepEqual([got.act, got.names], [LOOK, ["ourostack/app#12"]], line);
+  }
 });
 
 test("a passed time in the same line as its wait, which no drain reads, hides neither news nor an old release", () => {

@@ -54,7 +54,7 @@ export function times(body) {
   });
 }
 
-const sentences = (body) => prose(body).filter((line) => !TIME_LINE.test(line)).flatMap((line) => line.split(/(?<=[.!?;])\s+/)).map((s) => s.trim()).filter(Boolean);
+const sentences = (body) => prose(body).filter((line) => !TIME_LINE.test(line)).flatMap((line) => line.replace(TIME, ".\n").split(/(?<=[.!?;])\s+/)).map((s) => s.trim()).filter(Boolean);
 const bare = (sentence) => sentence.replace(/^(?:[-*+]|\d+[.)]|#+)\s+/, "").replace(/\*\*|__|`/g, "").trim();
 // Words that say this issue waits. "Every turn waits for the next reconnect" describes a bug, so the subject has to be the work.
 const WAITS = new RegExp([
