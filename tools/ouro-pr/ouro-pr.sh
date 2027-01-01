@@ -791,7 +791,7 @@ waits_strict_from=1798891200 # 2027-01-02T12:00:00Z
 # What can't be read makes an "unread" line, so the claim is unknown and never free. Only what the holder said since taking the issue counts. Each of its claims
 # that gives a time also makes a "timed|session|edited|until|allowed|url" line, where allowed is the time these rules give it before anybody looks at the thing, or 0.
 claim_waits() {
-  local events links who edited until allowed url kind repo num ended now
+  local events links who edited until allowed url kind repo num ended now grace
   events=$(cat); now=$(now_epoch)
   printf '%s\n' "$events" | grep -v '^said|' | sed '/^$/d' || true
   links=$(claim_status "$now" "$claim_lapse_seconds" "" links <<<"$events")
@@ -809,16 +809,19 @@ claim_waits() {
     printf 'timed|%s|%s|%s|%s|%s\n' "$who" "$edited" "$until" "$allowed" "$url"
     [ "$allowed" -gt 0 ] || continue
     until=$allowed
+    # A wait ends at its time: only work gives a claim two more hours. One from before these rules keeps those it had.
+    grace=0; [ -n "$kind" ] || grace=$claim_lapse_seconds
     read -r kind repo num <<<"$kind"
     case $kind in issue|run)
       [ -n "$num" ] || { num=$repo repo=$1; }
-      if [ $((now - until)) -le "$claim_lapse_seconds" ]; then
+      if [ "$now" -le "$until" ]; then
         if [ "$kind" = run ]; then ended=$(gh api "repos/$repo/actions/runs/$num" --jq 'if .status == "completed" then .updated_at | fromdateiso8601 else "open" end' 2>/dev/null </dev/null)
         else ended=$(gh api "repos/$repo/issues/$num" --jq 'if .state == "closed" then .closed_at | fromdateiso8601 else "open" end' 2>/dev/null </dev/null); fi || ended=""
         case $ended in open) ;; ""|*[!0-9]*) printf 'unread|||0||\n'; continue ;; *) [ "$ended" -ge "$until" ] || until=$ended ;; esac
       fi ;;
     esac
-    printf 'waits|%s|%s|%s|%s|%s\n' "$who" "$edited" "$until" "$(utc_time "$until" %Y-%m-%dT%H:%M:%SZ)" "$url"
+    # claim_status adds the lapse to every time it is given, so what has no such grace is given that much less.
+    printf 'waits|%s|%s|%s|%s|%s|%s\n' "$who" "$edited" "$((until + grace - claim_lapse_seconds))" "$(utc_time "$until" %Y-%m-%dT%H:%M:%SZ)" "$url" "$until"
   done
 }
 
@@ -1039,7 +1042,7 @@ issue_status() {
 # When the claim whose last sign of life is $1 waits until that time and it's still to come, says so, for the end of a sentence about it.
 still_waits() {
   local now; now=$(now_epoch)
-  awk -F'|' -v at="$1" -v now="$now" '$1 == "waits" && $5 == at && $4 + 0 > now + 0 { found = 1 } END { exit !found }' <<<"$2" && printf ' It waits until %s, and is kept until then.' "$1"
+  awk -F'|' -v at="$1" -v now="$now" '$1 == "waits" && $5 == at && $7 + 0 > now + 0 { found = 1 } END { exit !found }' <<<"$2" && printf ' It waits until %s, and is kept until then.' "$1"
   return 0
 }
 
@@ -1604,7 +1607,7 @@ say_wait_kept() {
   events=$(jq -r "$comment_jq" <<<"$was") || return 0
   kind=$(awk -F'|' -v sha="$sha" '$1 == "said" && $7 == "now" && substr($6, length($6) - 39) == sha { print $3 }' <<<"$events")
   IFS='|' read -r until allowed kept unread <<<"$(claim_waits "$name" "$n" <<<"$events" | awk -F'|' -v sha="$sha" '$1 == "unread" { unread = 1 } substr($6, length($6) - 39) != sha { next }
-    $1 == "timed" { until = $4; allowed = $5 } $1 == "waits" { kept = $4 } END { print until + 0 "|" allowed + 0 "|" kept + 0 "|" unread }')"
+    $1 == "timed" { until = $4; allowed = $5 } $1 == "waits" { kept = $7 } END { print until + 0 "|" allowed + 0 "|" kept + 0 "|" unread }')"
   if [ "$until" = 0 ]; then
     # A time that was read, on a claim these don't show as the one that stands, is no fault of its words.
     [ -z "$(awk -F'|' -v sha="$sha" '$1 == "said" && $7 == "now" && $5 > 0 && substr($6, length($6) - 39) == sha' <<<"$events")" ] || return 0
@@ -1616,7 +1619,7 @@ say_wait_kept() {
     fi
     grep -qE '^ {0,3}Look again by:' <<<"$text" || return 0
   elif [ "$kept" = "$until" ]; then
-    [ "$until" -gt "$(now_epoch)" ] || say "the time that wait gives has passed already, so it keeps your claim no longer than two hours after it. Check the date."
+    [ "$until" -gt "$(now_epoch)" ] || say "the time that wait gives has passed already, so it keeps nothing. Check the date."
     return 0
   fi
   if [ -z "$kind" ]; then
@@ -2729,7 +2732,7 @@ do_claim() {
         elif [ "$renew_claim" = 1 ]; then
           say "#$n is yours until at least $(utc_when "$ends" "$now") UTC, so nothing was posted. If your worker is still going, renew it from $(utc_when $((plain_ends - claim_lapse_seconds / 2)) "$now") UTC."
         elif [ -n "$waits" ]; then
-          say "#$n is already claimed by $session, until $(utc_when "$ends" "$now") UTC: two hours after its wait ends. If it still waits then, move that time and add a new line to the claim, Checked: <what you looked at, and why it still isn't there>. If the work goes on, run this with --renew first, then take the wait out."
+          say "#$n is already claimed by $session, until $(utc_when "$ends" "$now") UTC, because its claim waits. If it still waits then, move that time and add a new line to the claim, Checked: <what you looked at, and why it still isn't there>. If the work goes on, run this with --renew first, then take the wait out."
         else
           say "#$n is already claimed by $session, until at least $(utc_when "$ends" "$now") UTC. A push to its pull request or linked branch makes that later."
         fi

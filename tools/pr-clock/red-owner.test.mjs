@@ -144,7 +144,8 @@ test("a wait keeps a claim only while it names one thing that can happen, and mo
   for (const real of ["a release: the first one with #12 in it", "a person: the owner, see the question", "a date: the week ends then", "something outside GitHub: access to the host"]) {
     const line = `Waiting for ${real}`;
     assert.match(await who([[1, waits(line, 24)]]), /has it, waiting until/, real);
-    assert.match(await who([[1, waits(line, 24)]], {}, at(27)), /stopped/, `${real}, over`);
+    assert.match(await who([[1, waits(line, 24)]], {}, at(24)), /has it/, `${real}, to the minute`);
+    assert.match(await who([[1, waits(line, 24)]], {}, at(24 + 1 / 60)), /stopped/, `${real}, over`);
     assert.match(await who([[1, waits(line, 10)], [9, waits(line, 24)]]), /stopped/, `${real}, moved with nothing new`);
     assert.match(await who([[1, waits(line, 10)], [9, waits(line, 24, "\nChecked: it still isn't there.")]]), /has it, waiting until/, `${real}, moved with what was checked`);
     assert.match(await who([[1, waits(line, 5, "\nChecked: no.")], [4, waits(line, 24, "\nChecked: no.")]]), /stopped/, `${real}, the same words again`);

@@ -940,10 +940,10 @@ for real in "a release: the first Desk release with #4776 in it" "a person: the 
   "a date: a week of ordinary use ends then" "something outside GitHub: access to the host"; do
   began; says 590 "$(waiting "Waiting for $real" 2027-01-15T12:00Z)"
   same "waiting for ${real%%:*} keeps a claim until its time" "claimed a" "$(standing)"
-  same "and for two hours after it" "claimed a" "$(NOW=$((NOW + 5 * 3600)) standing)"
-  same "but no longer" "lapsed a" "$(NOW=$((NOW + 7 * 3600)) standing)"
+  same "to the second" "claimed a" "$(NOW=$((NOW + 4 * 3600)) standing)"
+  same "but no longer" "lapsed a" "$(NOW=$((NOW + 4 * 3600 + 60)) standing)"
   began; says 590 "$(waiting "Waiting for $real" 2027-01-15T00:00Z)"; says 300 "$(waiting "Waiting for $real" 2027-01-15T12:00Z)"
-  same "moved with nothing new, it doesn't" "lapsed a since 2027-01-14T22:00:00Z last-activity 2027-01-15T00:00:00Z" "$(ouro "" status "$ISSUE" 2>/dev/null | cut -d' ' -f1-4,7-)"
+  same "moved with nothing new, it doesn't" "lapsed a since 2027-01-14T22:00:00Z last-activity 2027-01-14T22:00:00Z" "$(ouro "" status "$ISSUE" 2>/dev/null | cut -d' ' -f1-4,7-)"
   says 290 "$(waiting "Waiting for $real" 2027-01-15T12:00Z "Checked: looked at 03:00, and it still isn't there.")"
   same "moved with what was checked, it does again" "claimed a" "$(standing)"
   says 280 "$(waiting "Waiting for $real" 2027-01-15T18:00Z "Checked: looked at 03:00, and it still isn't there.")"
@@ -955,11 +955,9 @@ for thing in "issue 12 #12" "issue 12 https://github.com/ourostack/example/pull/
   began; things "$kind" "$number" open; says 590 "$(waiting "Waiting for $line" 2027-01-15T12:00Z)"
   same "waiting for $line keeps a claim while that is open" "claimed a" "$(standing)"
   things "$kind" "$number" 60
-  same "and for two hours after it ends" "claimed a since 2027-01-14T22:00:00Z last-activity 2027-01-15T07:00:00Z" "$(ouro "" status "$ISSUE" 2>/dev/null | cut -d' ' -f1-4,7-)"
-  things "$kind" "$number" 130
   same "but no longer, however late its time" "lapsed a" "$(standing)"
   things "$kind" "$number" 595
-  same "one that had ended before never counts" "lapsed a since 2027-01-14T22:00:00Z last-activity 2027-01-14T22:05:00Z" "$(ouro "" status "$ISSUE" 2>/dev/null | cut -d' ' -f1-4,7-)"
+  same "one that had ended before never counts" "lapsed a since 2027-01-14T22:00:00Z last-activity 2027-01-14T22:00:00Z" "$(ouro "" status "$ISSUE" 2>/dev/null | cut -d' ' -f1-4,7-)"
   rm "$work/stub/thing-$kind-$number"
   expect 1 "when it can't be read, status doesn't say the claim lapsed" ouro "" status "$ISSUE"
   same "but that it's unknown" 1 "$(grep -c 'has lapsed is unknown' "$work/out")"
@@ -1019,6 +1017,10 @@ for line in "Waiting on a release: the next one" "Waiting on #12" "Waiting for #
 done
 began; says 590 "$(waiting "Waiting on the author." 2027-01-15T12:00Z)"
 same "but not for one's own worker" "lapsed a" "$(standing)"
+began; says 590 "$(waiting "Waiting for a date: x" 2027-01-15T07:59Z)"; says 300 "$(waiting "Waiting for a date: x" 2027-01-15T07:59Z "Checked: nothing yet.")"
+same "what was checked doesn't help without a later time" "lapsed a" "$(standing)"
+began; in_ref "$(claimed a)" 60; first=$(tip); says 50 "$(waiting "Waiting for a date: x" 2027-01-15T07:59Z)"
+same "work keeps its own two hours when a wait ends before them" "claimed a since 2027-01-15T07:00:00Z last-activity 2027-01-15T07:00:00Z" "$(ouro "" status "$ISSUE" 2>/dev/null | cut -d' ' -f1-4,7-)"
 # Only what the holder said since it took the issue counts, as in the PR clock.
 began; says 590 "$(waiting "Waiting for a date: x" 2027-01-14T23:00Z)"; in_ref "$(claimed b)" 300; in_ref "Released by b."$'\n\n'"<!-- ouro-claim-release: b -->" 290
 in_ref "$(claimed a)" 280; first=$(tip); says 270 "$(waiting "Waiting for a date: x" 2027-01-15T12:00Z)"

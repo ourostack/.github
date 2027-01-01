@@ -81,7 +81,7 @@ The first line, with no space before it, names the one thing the work waits for,
 
 `Waiting on` counts the same as `Waiting for`.
 
-The second line gives your own UTC time. The claim then stands until that time and two hours past it, unless it's released or taken over first, so others see it's taken. Any other first line keeps nothing, and the claim lapses after two hours like any other: what your own worker or author owes you is no wait, because they may have gone. `gh ouro-pr claim --says` tells you when a wait doesn't count. A wait written before 12:00 UTC on 2 January 2027 keeps the time it had. If the reason is private, say only what a public reader needs. Do this only when nothing that's left can start; otherwise release what can. Someone who knows better can still take the issue over.
+The second line gives your own UTC time. The claim then stands until that time, or until two hours after your last renewal or push if that is later, unless it's released or taken over first, so others see it's taken. Any other first line keeps nothing, and the claim lapses after two hours like any other: what your own worker or author owes you is no wait, because they may have gone. `gh ouro-pr claim --says` tells you when a wait doesn't count. A wait written before 12:00 UTC on 2 January 2027 keeps the time it had. If the reason is private, say only what a public reader needs. Do this only when nothing that's left can start; otherwise release what can. Someone who knows better can still take the issue over.
 
 When the time comes, look again within those two hours:
 

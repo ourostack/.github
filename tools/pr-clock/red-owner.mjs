@@ -58,9 +58,9 @@ function keptWaits(claims, own) {
     if (old) most = Math.max(most, text.until);
     else if (text.until && counts && (!most || text.until <= most || fresh)) most = text.until;
     for (const line of text.checks) checked.add(line);
-    if (text.newest && text.until && (old || counts)) kept.push({ ...text, thing: old ? undefined : text.thing });
+    if (text.newest && text.until && (old || counts)) kept.push({ ...text, thing: old ? undefined : text.thing, grace: old ? LAPSE : 0 });
   }
-  return most ? kept.map(({ why, until, thing }) => ({ why, until: Math.min(until, most), thing })) : [];
+  return most ? kept.map(({ why, until, thing, grace }) => ({ why, until: Math.min(until, most), thing, grace })) : [];
 }
 const thingKey = ({ kind, repo, number }) => `${kind} ${repo}#${number}`;
 
@@ -210,7 +210,7 @@ export function whoHas(issues, now, pushedAt = () => null, unread = () => false)
       .filter(mayDecide).map((c) => ({ ...c, body: c.body ?? "" }));
     const claim = claimOn(comments, issue.ended, issue.own);
     const held = (how) => has.push({ session: claim.session, line: `\`${claim.session}\` has it${how}` });
-    if (claim?.wait && Date.parse(now) - claim.wait.until <= LAPSE) {
+    if (claim?.wait && Date.parse(now) <= claim.wait.until + claim.wait.grace) {
       const when = new Date(claim.wait.until).toISOString().slice(0, 16).replace("T", " ");
       held(`, ${claim.wait.until > Date.parse(now) ? "waiting until" : "and was to look again by"} ${when} UTC: ${link}. ${short(plain(claim.wait.why))}`);
       continue;
@@ -271,7 +271,7 @@ export async function findOwners(mains, prs, now, run, rest, log = console.error
         // When each thing the claim waits for ended. One that can't be read leaves the claim unknown, and the issue itself is nothing to wait for.
         const ended = new Map(), own = ["", full.toLowerCase()].map((repo) => thingKey({ kind: "issue", repo, number }));
         for (const { thing, until } of claimOn(said, undefined, own)?.waits ?? []) {
-          if (!thing || Date.parse(now) - until > LAPSE) continue;
+          if (!thing || Date.parse(now) > until) continue;
           const repo = thing.repo || full.toLowerCase();
           try {
             const found = await rest(`/repos/${repo}/${thing.kind === "run" ? "actions/runs" : "issues"}/${thing.number}`);
@@ -293,7 +293,7 @@ export async function findOwners(mains, prs, now, run, rest, log = console.error
         }
         // Linked branches are read only for a claim that would otherwise have lapsed.
         const claim = claimOn(said, ended, own);
-        if (!claim || Date.parse(now) - Math.max(claim.at, claim.wait?.until ?? 0, Date.parse(pushes.get(number) ?? 0)) <= LAPSE) continue;
+        if (!claim || Date.parse(now) - Math.max(claim.at, claim.wait ? claim.wait.until + claim.wait.grace - LAPSE : 0, Date.parse(pushes.get(number) ?? 0)) <= LAPSE) continue;
         const seen = new Map(), permissions = new Map(), links = [];
         for (const comment of comments) {
           const found = linkedBranches([comment], claim.since, full);
