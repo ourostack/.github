@@ -271,6 +271,9 @@ test("one the script settled is offered when a check fails after that, and not b
   const merged = { oid: other, author: { name: "ouro-merge-keeper[bot]" }, parents: { totalCount: 2, nodes: [{ oid: made }] } };
   assert.equal(offer(retry, checks("FAILURE"), merged).length, 2, "the keeper merged main into it, and it failed again");
 
+  const refused = said(...retry.comments.nodes, keeperSays(`Not again.\n<!-- ourostack:fixed-on-main ${JSON.stringify({ outcome: "refused", from: other, commit: made })} -->`, 1.2));
+  assert.equal(offer(refused, checks("FAILURE"), merged).length, 2, "and the keeper couldn't try once more");
+
   for (const [why, ...args] of [
     ["its checks passed", {}, checks("SUCCESS")],
     ["one still runs", {}, checks("FAILURE", null)],

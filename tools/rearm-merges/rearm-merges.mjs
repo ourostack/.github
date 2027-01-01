@@ -29,7 +29,7 @@ import { BUILDING, baseConflictChecker, isKnownClean } from "./base-conflicts.mj
 import { queueClashes } from "./queue-clashes.mjs";
 import { MARKER as OWN_TESTS_MARKER, UNSAY, onlyRanOutOfTime, removeOwnFailures } from "./own-tests.mjs";
 import { comparePath, hasNewVersion, isWorkflow, versionsQuery } from "./new-workflow.mjs";
-import { isExtraRun, retryNote } from "./retry-note.mjs";
+import { isExtraRun, isOurMerge, retryNote } from "./retry-note.mjs";
 
 export const ORG = process.env.REARM_ORG ?? "ourostack";
 export const KEEPER = "ouro-merge-keeper";
@@ -1503,7 +1503,7 @@ function lies(pr, now) {
 export function sinceSettled(pr, now) {
   const note = keeperSaid(pr, SETTLED_MARK).at(-1);
   const made = SETTLED_MARK.exec(note?.body)?.[1];
-  const ours = made && (headCommit(pr)?.oid === made || (isExtraRun(pr) && retryNote(pr).commit === made));
+  const ours = made && (headCommit(pr)?.oid === made || (isOurMerge(headCommit(pr)) && retryNote(pr)?.commit === made));
   if (!ours || pr.isDraft || pr.isInMergeQueue || pr.mergeable !== "MERGEABLE" || standingWaits(pr).length) return null;
   // Somebody took it out themselves, or turned its auto-merge off.
   const last = pr.lastMove?.nodes?.[0];
@@ -1780,11 +1780,12 @@ export function offerDropped(prs, { now = Date.now(), dryRun = false, log = cons
   };
   // Whether somebody claimed it since it was offered, or undefined when its claims can't be read: then the offer stays.
   const isClaimed = (pr) => {
-    const since = (said) => said.some((c) => Date.parse(c.createdAt) > offeredAt(pr) && /<!-- ouro-claim: /.test(c.body));
+    const since = (said) => said.some((c) => Date.parse(c.createdAt) > offeredAt(pr) && /<!-- ouro-claim: /.test(c.body) && !(SCRIPT_NOTE.test(c.body) && keeperSaid(pr, SETTLED_MARK).length));
     return since(comments(pr)) || tryOn(pr, () => since(claims(pr.repository.nameWithOwner, pr.number)));
   };
   // The offer has done its work once the PR is queued again, or somebody settled the conflict before any box claimed it. A worker who
-  // claimed it may stop before the checks pass, and then the next one needs the label. So it does after settle.mjs, which always stops there.
+  // claimed it may stop before the checks pass, and then the next one needs the label. The script's own claim is no
+  // worker's: afterScript says how that one is doing.
   // While a queued PR waits behind one it conflicts with, the offer stands until GitHub builds it after all, or it conflicts with nothing ahead any more.
   // One the script settled keeps its offer until its checks have passed, and while they can't be read.
   const sinceScript = new Map();
