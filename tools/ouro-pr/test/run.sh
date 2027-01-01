@@ -276,16 +276,17 @@ link_note() { # link_note <comment> [author's association] [posted at]
 }
 activity() { printf '%s %s\n' "$@" | jq -Rn '[inputs | split(" ") | {activity_type: .[0], timestamp: .[1]}]' >"$work/stub/activity"; }
 tree=https://github.com/ourostack/example/tree
-stub ""; link_note "$tree/lane/a" NONE; pushed_at "$RECENT|$RECENT_ISO"
+stub ""; link_note "$tree/lane/a" NONE; pushed_at "$RECENT|$RECENT_ISO"; refuse '/permission'
 expect 0 "status with a branch linked by somebody who can't write here" ouro "$work/c1/clone" "" status 7
 check "their link keeps nobody's claim live" outputs "lapsed session-a"
 check "and costs no request" lacks "/activity"
+check "nor a permission lookup" lacks "/permission"
 stub ""; link_note "$tree/lane/a" COLLABORATOR; pushed_at "$RECENT|$RECENT_ISO"
 expect 0 "status checks a read-only collaborator's link" ouro "$work/c1/clone" "" status 7
 check "a collaborator without write access cannot renew the claim" outputs "lapsed session-a"
 check "their branch activity is not requested" lacks "/activity"
 stub ""; link_note "$tree/lane/a" MEMBER; pushed_at "$RECENT|$RECENT_ISO"
-jq '.[1].author_association = "CONTRIBUTOR"' "$work/stub/comments" >"$work/stub/comment-new" && mv "$work/stub/comment-new" "$work/stub/comments"
+jq '.[1].author_association = "CONTRIBUTOR" | .[1].user.login = "arimendelow"' "$work/stub/comments" >"$work/stub/comment-new" && mv "$work/stub/comment-new" "$work/stub/comments"
 expect 0 "status checks a writer whose association hides their access" ouro "$work/c1/clone" "" status 7
 check "their branch push keeps the claim live" outputs "claimed session-a"
 stub ""; link_note "$tree/lane/a" MEMBER; pushed_at "$RECENT|$RECENT_ISO"; refuse '/permission'

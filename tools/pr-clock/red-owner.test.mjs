@@ -79,7 +79,7 @@ const noRef = async (path) => { throw new Error(`GET ${path}: 404 "Not Found"`);
 const inRef = (list, other = noRef) => async (path) => {
   const page = /^\/repos\/ourostack\/(?:x|example)\/commits\?sha=refs\/ouro-claims\/26&per_page=100&page=(\d+)$/.exec(path)?.[1];
   if (page) return list.slice((page - 1) * 100, page * 100);
-  if (/\/collaborators\/(?:alice|mallory)\/permission$/.test(path)) return { permission: path.includes("/mallory/") ? "read" : "write" };
+  if (/\/collaborators\/(?:alice|mallory|arimendelow)\/permission$/.test(path)) return { permission: path.includes("/mallory/") ? "read" : "write" };
   return other(path);
 };
 
@@ -182,7 +182,7 @@ test("a push to a branch linked since the claim keeps it, as gh ouro-pr reads it
   const stopped = async (comments) => assert.match((await who(comments)).who, /stopped/);
   await stopped([old, note(`${tree}/lane/a`, { authorAssociation: "NONE", author: { login: "mallory" } })]);
   await stopped([old, note(`${tree}/lane/a`, { authorAssociation: "COLLABORATOR", author: { login: "mallory" } })]);
-  assert.equal((await who([old, note(`${tree}/lane/a`, { authorAssociation: "CONTRIBUTOR" })])).who, has, "actual write access counts even when association hides it");
+  assert.equal((await who([old, note(`${tree}/lane/a`, { authorAssociation: "CONTRIBUTOR", author: { login: "arimendelow" } })])).who, has, "the shared account counts when association hides its access");
   await stopped([note(`${tree}/lane/a`, { createdAt: "2026-12-27T00:30:00Z" }), old]);
   const renewed = [claim("drain-1", "2026-12-27T00:00:00Z"), note(`${tree}/lane/a`, { createdAt: "2026-12-27T00:30:00Z" }), claim("drain-1", "2026-12-27T01:45:00Z")];
   assert.equal((await who(renewed)).who, has, "a renewal keeps the link");

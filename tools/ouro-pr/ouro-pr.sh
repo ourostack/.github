@@ -629,8 +629,8 @@ comment_jq='
         if .i < ($handed | length) and ([$l | handed] | length) > 0 then .at = $handed[.i].at | .i += 1 else . end | .out += [{l: $l, at}]) | .out) as $dated
     | ([($c.body // "") | capture("^Taken over by \\S+ from (?<f>[A-Za-z0-9._-]+): ").f] | first) as $from
     | (["OWNER", "MEMBER", "COLLABORATOR"] | index($c.author_association // "") != null or $who == "arimendelow") as $writer
-    | ($dated[] | .at as $said | .l | split("https://github.com/")[1:][] | capture("^(?<repo>[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/tree/(?<ref>(?:[^()\($ends)]|\\([^()\($ends)]*\\))+)")
-          | ["branch", (.ref | names | join(" ")), .repo, ($said | fromdateiso8601), $said, $c.html_url, (if $c.sha then "@git" else $who end)] | join("|")),
+    | (if $writer then $dated[] | .at as $said | .l | split("https://github.com/")[1:][] | capture("^(?<repo>[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/tree/(?<ref>(?:[^()\($ends)]|\\([^()\($ends)]*\\))+)")
+          | ["branch", (.ref | names | join(" ")), .repo, ($said | fromdateiso8601), $said, $c.html_url, (if $c.sha then "@git" else $who end)] | join("|") else empty end),
       (if $writer then
         ([$lines[] | capture("^\\s*Ready for review: https://github\\.com/(?<r>[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/commit/(?<sha>[0-9a-f]{40})\\s*$")?] | last // empty
           | ["ready", .r, (if $lines | waits then "held" else "" end), (($c.updated_at // $c.created_at) | fromdateiso8601), .sha, $c.html_url] | join("|"))

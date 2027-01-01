@@ -136,7 +136,7 @@ const isBranch = (name) => !/^$|^\/|\/$|\/\/|(^|\/)\.|\.(lock)?$|\.lock\/|\.\.|@
 // tools/ouro-pr/test/linked-branches.json.
 export function linkedBranches(comments, since, repository) {
   const links = new Map();
-  for (const comment of comments) {
+  for (const comment of comments.filter(mayDecide)) {
     for (const rest of datedLines(comment).filter(({ at }) => at >= since).flatMap(({ line }) => line.split("https://github.com/").slice(1))) {
       const [, repo, linked] = TREE.exec(rest) ?? [];
       if (repo?.toLowerCase() !== repository.toLowerCase() || links.has(linked)) continue;
