@@ -1005,7 +1005,7 @@ in_ref "$(claimed a)" 280; first=$(tip); says 270 "$(waiting "Waiting for a date
 same "a wait from before the issue was lost holds nothing against the next one" "claimed a" "$(standing)"
 began; says 590 "$(waiting "Waiting for #99" 2027-01-15T12:00Z)"; in_ref "$(claimed b)" 300
 same "nor does one that can't be read, when another has the issue" "lapsed b" "$(standing)"
-things run 77 open; began; says 590 "$(waiting "Waiting for https://github.com/Ourostack/Example/Actions/Runs/77" 2027-01-15T12:00Z)"
+things run 77 open; began; says 590 "$(waiting "Waiting for https://github.com/ourostack/example/Actions/Runs/77" 2027-01-15T12:00Z)"
 same "capitals in a run's link make no issue of it" "claimed a" "$(standing)"
 # One written before the rule keeps the time it had, and only that.
 NOW=1798905600 # 2027-01-02T16:00:00Z, four hours after it
