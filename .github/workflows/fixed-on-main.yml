@@ -87,6 +87,8 @@ jobs:
       - name: Merge main into what main has fixed
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
+          # Reads job logs in public repositories, which the app may not.
+          READ_TOKEN: ${{ github.token }}
           REARM_ORG: ${{ inputs.org || 'ourostack' }}
           DRY_RUN: ${{ inputs.dry-run && '--dry-run' || '' }}
         shell: bash
