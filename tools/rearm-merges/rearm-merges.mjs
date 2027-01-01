@@ -1447,11 +1447,14 @@ function takenHere(pr, now) {
   return isPutOff(kept, now) || isTalkedOf(kept, signsFrom(pr, now), now) ? "somebody was on it since" : null;
 }
 
-// "Replaces #8", "Supersedes PR https://...": the reference has to follow, or "replaces the lock that #8 adds" counts too.
-function saysItReplaces({ title, body }, repo, number) {
+// "Replaces #8", "which replaced #8": the reference has to follow, or "replaces the lock that #8 adds" and "replaced by #8" count too, as would "Superseded: #8".
+// "A replacement for #8" replaces it, while "the replacement #8" is the one that replaces something else (ourostack/ouroboros#3990).
+export function saysItReplaces({ title, body }, repo, number) {
   const words = "(?:the|an?|both|and|of|for|old|older|earlier|previous|closed|conflicting|draft|pull|requests?|prs?|#\\d+,?)";
-  const ref = `(?:https://github\\.com/${repo.replace(/[.]/g, "\\.")}/pull/|(?:${repo.replace(/[.]/g, "\\.")})?#)${number}\\b`;
-  return new RegExp(`(?<!\\b(?:not|never|n['’]t)\\s+(?:an?\\s+)?)\\b(?:replac|supersed)(?:es?|ing|ements?)\\b:?(?:\\s+${words}){0,6}\\s+\\[?${ref}`, "i").test(`${title}\n${body}`);
+  const ref = `(?:https://github\\.com/${repo.replace(/[.]/g, "\\.")}/pull/|(?:${repo.replace(/[.]/g, "\\.")})?#)${number}\\b(?!['’]s\\b)`;
+  const verb = `(?:replac|supersed)(?:(?:es?|ing)\\b:?|ed\\b)(?:\\s+${words}){0,6}`;
+  const noun = `(?:replac|supersed)ements?\\b(?:\\s+${words}){0,3}\\s+(?:for|of)\\b:?(?:\\s+${words}){0,6}`;
+  return new RegExp(`(?<!(?:\\b(?:not|never)|n['’]t)\\s+(?:an?\\s+)?)\\b(?:${verb}|${noun})\\s+\\[?${ref}`, "i").test(`${title}\n${body}`);
 }
 
 // Whether its issue has a live claim, or another PR replaces it: neither shows on the PR.
