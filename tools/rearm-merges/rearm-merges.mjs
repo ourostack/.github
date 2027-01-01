@@ -1670,8 +1670,9 @@ function issueClaim(repo, n, pr, now, said, look) {
       if (QUOTA_OUT.test(errorText(err)) || /secondary rate limit|abuse detection/i.test(errorText(err))) throw err;
     }
   }
-  // A worker still to start gets no two hours more, as in unstarted_since there. So each wait is looked at, not only the one that lasts longest with them.
-  const lasts = ({ thing, until, grace }) => Math.min(until, (thing && ended.get(thingKey(thing))) ?? Infinity) + (claim.unstarted ? 0 : grace);
+  // For a worker still to start, two hours more count only when the wait went on after the claim, as in unstarted_since there.
+  // So each wait is looked at, not only the one that lasts longest with them.
+  const lasts = ({ thing, until, grace }) => Math.min(until, (thing && ended.get(thingKey(thing))) ?? Infinity) + (claim.unstarted && until <= claim.at ? 0 : grace);
   return { ...claim, waiting: claim.waits.some((wait) => now <= lasts(wait)) };
 }
 
