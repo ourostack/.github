@@ -2673,11 +2673,12 @@ origin_repo() {
 }
 
 # Runs a discovery read ($@: which repository this is, its default branch, whether it is a fork or public) and keeps its
-# answer for OURO_PR_DISCOVERY_SECONDS (300; 0 keeps nothing), for this folder and account. A run that failed is usually run
+# answer for OURO_PR_DISCOVERY_SECONDS (290; 0 keeps nothing), for this folder and account. A run that failed is usually run
 # again at once, and asking the same again then looks like polling: MS Desk's gh refuses a third identical read within ten
-# minutes (.github#1399). Kept no longer than half that, a read is sent at most twice in any ten minutes. A failure is never kept.
+# minutes (.github#1399). Kept for a little under half that (the guard dates a read a moment after this does), a read is sent
+# at most twice in any ten minutes. A failure is never kept.
 remembered() {
-  local ttl=${OURO_PR_DISCOVERY_SECONDS:-300} dir="${HOME:-/nowhere}/.cache/ouro-pr-discovery" key file at now out
+  local ttl=${OURO_PR_DISCOVERY_SECONDS:-290} dir="${HOME:-/nowhere}/.cache/ouro-pr-discovery" key file at now out
   if ! [[ $ttl =~ ^[0-9]+$ ]] || [ "$ttl" = 0 ] || ! mkdir -p "$dir" 2>/dev/null ||
     ! key=$(printf '%s\n' "$PWD" "${GH_HOST:-}" "${GH_REPO:-}" "${GH_CONFIG_DIR:-}" "${GH_TOKEN:-}${GITHUB_TOKEN:-}" "$@" | git hash-object --stdin 2>/dev/null); then
     "$@"; return
@@ -3840,12 +3841,16 @@ unknown_pr() {
   exit 1
 }
 if ! pr=$(gh pr view "$pr_head" --json url,state,baseRefName --jq 'select(.state == "OPEN") | [.url, .baseRefName] | join(" ")' 2>&1); then
-  if grep -qiE "$CALLS_SPENT" <<<"$pr"; then
+  if grep -q '^no pull requests found for branch ' <<<"$pr"; then pr=""
+  else
+    # Asked again over REST, whatever the refusal: GraphQL's allowance spent, MS Desk's gh refusing a third identical read, or a
+    # branch named with only digits, which gh pr view takes for a pull request's number.
+    lookup_said=$pr
     # The filter names only an owner, who can have a branch by this name in another repository too.
-    pr=$(gh api -X GET "repos/$name/pulls" -f state=open -f "head=${origin_name%%/*}:$branch" --jq '.[] | "\(.head.repo.full_name // "") \(.html_url) \(.base.ref)"') || unknown_pr
+    pr=$(gh api -X GET "repos/$name/pulls" -f state=open -f "head=${origin_name%%/*}:$branch" --jq '.[] | "\(.head.repo.full_name // "") \(.html_url) \(.base.ref)"') ||
+      { printf '%s\n' "$lookup_said" >&2; unknown_pr; }
     pr=$(awk -v from="$origin_name" 'tolower($1) == tolower(from) {print $2, $3; exit}' <<<"$pr")
-  elif grep -q '^no pull requests found for branch ' <<<"$pr"; then pr=""
-  else printf '%s\n' "$pr" >&2; unknown_pr; fi
+  fi
 fi
 read -r url pr_base <<<"$pr"
 # Updating a PR does not retarget it.

@@ -2139,7 +2139,7 @@ rm -f "$work/stub/rest-own"
 # third identical read within ten minutes (.github#1399). Which repository this is is kept for a while; whether it has a pull
 # request isn't.
 again() { # again <clone>: publishes from it, keeping what it found in $work/kept
-  HOME="$work/kept" OURO_PR_DISCOVERY_SECONDS=300 ouro "$1" s --title "Add one" --body-file "$work/read-body.md"
+  HOME="$work/kept" OURO_PR_DISCOVERY_SECONDS=290 ouro "$1" s --title "Add one" --body-file "$work/read-body.md"
 }
 printf 'What it does.\n' >"$work/read-body.md"; rm -rf "$work/kept"
 new_repo "$work/retry"; echo one >"$work/retry/clone/one"; git -C "$work/retry/clone" add one; git -C "$work/retry/clone" commit -q -m "Add one"
@@ -2157,9 +2157,17 @@ check "and opens it" logged "pr create --base main --head feature"
 NOW=$((NOW + 300)) again "$work/retry/clone" >"$work/out" 2>&1
 check "five minutes later it asks again" logged "repo view"
 rm -f "$work/stub/create-fails" "$work/stub/create-error"
-# Only gh's own "no pull requests found" says the branch has none. A lookup that fails any other way stops before the push.
+# Only gh's own "no pull requests found" says the branch has none. A lookup refused any other way, such as the third within ten
+# minutes by MS Desk's gh, is asked of REST, and if that fails too, it stops before the push.
 new_repo "$work/unknown"; echo one >"$work/unknown/clone/one"; git -C "$work/unknown/clone" add one; git -C "$work/unknown/clone" commit -q -m "Add one"
 stub ""; refuse '^pr view feature '; echo "MS Desk gh: the same read was sent 2 times in the last 10 min, so this one is refused (exit 3)" >"$work/stub/refuse-says"
+own '{"full_name": "ourostack/example"}'; new_repo "$work/guarded"
+expect 0 "a branch whose lookup MS Desk's gh refuses" ouro "$work/guarded/clone" s --title "Add one" --body-file "$work/read-body.md"
+check "is looked up over REST" logged "api -X GET repos/ourostack/example/pulls -f state=open -f head=ourostack:feature"
+check "and goes to the pull request it has" outputs "PR already open: https://github.com/ourostack/example/pull/5"
+check "with no second opened" lacks "pr create"
+rm -f "$work/stub/rest-own"
+stub ""; refuse '^pr view feature |pulls -f state=open'
 expect 1 "a branch whose pull request can't be looked up" ouro "$work/unknown/clone" s --title "Add one" --body-file "$work/read-body.md"
 check "gets none opened" lacks "pr create"
 check "and nothing pushed" not_pushed "$work/unknown" feature
