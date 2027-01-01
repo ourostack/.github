@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { decide, exclusionReason, loadExcluded, parseArgs, run, screen } from "../prune.mjs";
+import { isFault, MAX_TOTAL_WAIT_MS } from "../brief-retry.mjs";
 import { MAX_WAIT_MS, runWithQuotaRetry } from "../quota-retry.mjs";
 
 const DAY = 86_400_000;
@@ -450,4 +451,81 @@ test("an allowance that never returns fails within the time the job allows, and 
   assert.ok(waits.reduce((sum, ms) => sum + ms, 0) <= MAX_WAIT_MS);
   assert.deepEqual(deletes(calls), []);
   assert.throws(() => runWithQuotaRetry(run, { repo: REPO, now: NOW, log: () => {}, err: () => {}, gh: () => NOT_FOUND }, { sleep: () => assert.fail("must not wait") }), /Not Found/);
+});
+
+const HEAVY = "gh: Server Error: Sorry, this diff is temporarily unavailable due to heavy server load. (HTTP 500)";
+
+/** Runs a prune where each call `matches` picks fails with `stderr`, the first `times` times. */
+function pruneWithFault({ branches, matches, times = Infinity, stderr = HEAVY }) {
+  const { gh, calls } = fakeGithub({ branches });
+  const { lines, log } = logger();
+  const errors = [];
+  const waits = [];
+  let left = times;
+  const go = () => runWithQuotaRetry(run, {
+    repo: REPO, now: NOW, log, err: (line) => errors.push(line), sleep: (ms) => waits.push(ms),
+    gh: (args) => (left > 0 && matches(args) ? (left -= 1, { status: 1, stdout: "", stderr }) : gh(args)),
+  });
+  return { go, calls, lines, errors, waits };
+}
+const reads = (part) => (args) => !args.includes("DELETE") && args.at(-1).includes(part);
+const two = () => [topic("heavy", "a", { aheadBy: 0 }), topic("merged-old", "b", { aheadBy: 0 })];
+const ref = (name) => `repos/${REPO}/git/refs/heads/${name}`;
+
+test("one 500 on a compare is tried again, and the run passes with both branches handled", () => {
+  const { go, calls, errors, waits } = pruneWithFault({ branches: two(), matches: reads(`...${sha("a")}`), times: 1 });
+  assert.equal(go(), 0);
+  assert.deepEqual(errors, []);
+  assert.equal(waits.length, 1);
+  assert.deepEqual(deletes(calls), [ref("heavy"), ref("merged-old")]);
+});
+
+test("a branch whose reads keep failing with a 500 is kept and named, and the others are still handled", () => {
+  for (const part of [`...${sha("a")}`, "/rules/branches/heavy", "/activity?ref=refs%2Fheads%2Fheavy"]) {
+    const { go, calls, lines, waits } = pruneWithFault({ branches: two(), matches: reads(part) });
+    assert.equal(go(), 0, part);
+    assert.equal(waits.length, 3);
+    assert.deepEqual(deletes(calls), [ref("merged-old")]);
+    assert.ok(lines.some((line) => line.startsWith("kept heavy: ") && line.includes("heavy server load")), part);
+    assert.ok(lines.includes("  GitHub could not be read: 1"));
+  }
+});
+
+test("a branch whose check just before the delete keeps failing with a 500 is skipped and named", () => {
+  for (const part of ["/branches/heavy", "head=owner%3Aheavy"]) {
+    const { go, calls, lines } = pruneWithFault({ branches: two(), matches: (args) => reads(part)(args) && !args.at(-1).includes("/rules/") });
+    assert.equal(go(), 0, part);
+    assert.deepEqual(deletes(calls), [ref("merged-old")]);
+    assert.ok(lines.some((line) => line.startsWith("skipped heavy: GitHub could not be read")), part);
+  }
+});
+
+test("a delete that meets one 500 is checked and tried again, and one that keeps failing exits 1", () => {
+  const matches = (args) => args.includes("DELETE") && args.at(-1).endsWith("/heavy");
+  const once = pruneWithFault({ branches: two(), matches, times: 1 });
+  assert.equal(once.go(), 0);
+  assert.deepEqual(deletes(once.calls), [ref("heavy"), ref("merged-old")]);
+  assert.equal(once.calls.filter(reads("/branches/heavy")).filter((args) => !args.at(-1).includes("/rules/")).length, 2);
+  const always = pruneWithFault({ branches: two(), matches });
+  assert.equal(always.go(), 1);
+  assert.match(always.errors[0], /could not delete heavy/);
+});
+
+test("a listing that keeps failing with a 500 still fails the run", () => {
+  const { go, waits } = pruneWithFault({ branches: two(), matches: reads("/pulls?state=all") });
+  assert.throws(go, /heavy server load/);
+  assert.equal(waits.length, 3);
+});
+
+test("an outage across many branches stops waiting at the pass's limit", () => {
+  const branches = Array.from({ length: 200 }, (_, index) => topic(`topic-${index}`, "a", { sha: index.toString(16).padStart(40, "0") }));
+  const { go, waits, lines } = pruneWithFault({ branches, matches: reads("/compare/") });
+  assert.equal(go(), 0);
+  assert.ok(waits.reduce((sum, ms) => sum + ms, 0) <= MAX_TOTAL_WAIT_MS);
+  assert.ok(lines.includes("  GitHub could not be read: 200"));
+});
+
+test("a dropped connection is a fault; a 4xx is an answer, whatever the branch is called", () => {
+  for (const text of ["gh: HTTP 502", 'Get "https://api.github.com/x": read tcp: connection reset by peer', "unexpected EOF", "error connecting to api.github.com", "net/http: TLS handshake timeout"]) assert.ok(isFault(text), text);
+  for (const text of ["gh: Not Found (HTTP 404)", "gh: no branch connection-timeout (HTTP 404)", "gh: Forbidden (HTTP 403)", QUOTA.stderr]) assert.ok(!isFault(text), text);
 });
