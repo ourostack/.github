@@ -93,17 +93,14 @@ const DESK_READS = 30; // comments, the newest
 /** Whether Desk follows what a text waits for, such as `Waits for owner/repo#12 to close` on a line of its own. It starts somebody when
  * that has happened, so it needs no time. In each text it reads only the last such line, hidden ones too. */
 function followed(body) {
-  const line = unfenced(body).map((text) => text.replace(/\*\*|`/g, "").trim()).findLast((text) => /^waits for /i.test(text))?.replace(REF, "R");
+  const line = unfenced(body).map((text) => text.replace(/\*\*|`|(?<=^|\s)\*/g, "").trim()).findLast((text) => /^waits for /i.test(text))?.replace(REF, "R");
   return line !== undefined && FOLLOWED.test(line) && (line.match(/\b\d{4}-\d\d-\d\d(?:[T ]\d\d:\d\d)?/g) ?? []).every((at) => !Number.isNaN(Date.parse(at)));
 }
-/** The same for an issue, by Desk's rule: a newer such line replaces an older wait together with its time, and a time that had passed when it
- * was written (ourostack/housesitter#1959). */
+/** The same for an issue whose times have all passed: a newer such line replaces an older wait and its time (ourostack/housesitter#1959).
+ * Where Desk keeps to the older time instead, that time has come, so it starts somebody anyway. */
 function deskFollows({ issue, comments }) {
-  const notes = [{ body: issue.body ?? "" }, ...comments.slice(-DESK_READS).filter((c) => !ours(c) && writes(c))];
-  const last = notes.findLastIndex(({ body }) => times(body).length);
-  if (last < 0) return notes.some(({ body }) => followed(body));
-  const old = notes[last].body, until = times(old).sort().at(-1);
-  return notes.slice(last + 1).some((c) => followed(c.body) && (followed(old.replace(new RegExp(`${TIME.source}.*`, "gi"), "")) || isAhead(c.updated_at ?? c.created_at, until)));
+  const notes = spoken({ issue, comments: comments.slice(-DESK_READS) });
+  return notes.slice(notes.findLastIndex((body) => times(body).length) + 1).some(followed);
 }
 
 // Agents post from the same account as the person they work for, so only the words tell that a person gave a date. That date stands.

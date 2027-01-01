@@ -72,15 +72,10 @@ test("a wait Desk follows needs no time, and any other still gets a look (ourost
 
 test("a newer wait that Desk follows replaces an older one with its time (ourostack/housesitter#1959)", () => {
   const passed = "Look again by: 2026-12-31T20:00Z (an agent's choice)";
-  const named = said(`Waits for #12 to merge\n\n${passed}`), unnamed = said(`It needs a full day.\n${passed}`);
-  const next = (at) => said("Waits for #14 to close", at);
-  const follows = { act: LEAVE, why: "Desk follows what it waits for" };
-  assert.deepEqual(judged("A page.", [named, next("2026-12-31T21:00:00Z")]), follows);
-  assert.deepEqual(judged("A page.", [named, next("2026-12-31T19:00:00Z")]), follows, "written before the old time came");
-  assert.deepEqual(judged("A page.", [said(`Waits for #12 to merge. ${passed}`), next("2026-12-31T19:00:00Z")]), follows, "the old one in a single line");
-  assert.deepEqual(judged("A page.", [unnamed, next("2026-12-31T21:00:00Z")]), follows);
-  assert.equal(judged("A page.", [unnamed, next("2026-12-31T19:00:00Z")]).why, "no time", "that time was still to come, and no line replaced its wait");
-  assert.equal(judged("A page.", [next("2026-12-31T08:30:00Z"), unnamed]).why, "no time", "the time is the newer word");
+  for (const old of [`Waits for #12 to merge\n\n${passed}`, `The fix is upstream. Waits for #12 to merge. ${passed}`, `It needs a full day.\n${passed}`])
+    for (const line of ["Waits for #14 to close", "* Waits for #14 to close"])
+      assert.deepEqual(judged("A page.", [said(old), said(line, "2026-12-31T21:00:00Z")]), { act: LEAVE, why: "Desk follows what it waits for" }, `${old} / ${line}`);
+  assert.equal(judged("A page.", [said("Waits for #14 to close"), said(`It needs a full day.\n${passed}`)]).why, "no time", "the time is the newer word");
 });
 
 test("a wait that's half over keeps its time (ourostack/ouro-ui#7871)", () => {
