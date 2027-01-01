@@ -160,6 +160,35 @@ run_main_copy() {
 
 # Print and run: say writes to stderr, and run only prints its command under --dry-run.
 say() { printf 'ouro-pr: %s\n' "$*" >&2; }
+
+# Everything here reads GitHub's answers with jq. Git for Windows doesn't come with it, and without it a claim that had lapsed looked
+# like a failed read, so nobody could take the issue. There, a missing jq is fetched once, by its published checksum, and kept.
+# jq for Windows ends each line with \r\n unless it's given -b, and the \r ends up in the last field read.
+jq_version=1.8.2
+jq_sum=a6fc67fedaf9128a3309a1e2ebb8b986aeccf70122ee46d2cb4849e423f0c627 # jq-windows-amd64.exe, which Windows on Arm runs too
+jq_ready() {
+  local kept new
+  case $(uname -s) in
+    MINGW*|MSYS*|CYGWIN*) ;;
+    *) command -v jq >/dev/null 2>&1 || { say "jq isn't installed here, and this needs it. Install jq, then run this again."; return 1; }; return 0 ;;
+  esac
+  jq_program=$(type -P jq) || {
+    kept=${XDG_CACHE_HOME:-${HOME:-/tmp}/.cache}/ouro-pr jq_program=$kept/jq-$jq_version.exe
+    if ! jq_is_ours "$jq_program"; then
+      # Two sessions can fetch it at once, so each has its own name until it's whole.
+      new=$jq_program.$$
+      if ! { mkdir -p "$kept" && curl -fsSL --retry 2 --max-time 60 -o "$new" "${OURO_PR_JQ_FROM:-https://github.com/jqlang/jq/releases/download/jq-$jq_version/jq-windows-amd64.exe}" &&
+        jq_is_ours "$new" && chmod +x "$new" && { mv -f "$new" "$jq_program" 2>/dev/null || jq_is_ours "$jq_program"; }; }; then
+        rm -f "$new"
+        say "jq isn't installed here, and it couldn't be fetched, so nothing was read or changed. Install jq, then run this again."
+        return 1
+      fi
+      rm -f "$new"
+    fi
+  }
+  jq() { "$jq_program" -b "$@"; }
+}
+jq_is_ours() { [ -f "$1" ] && [ "$(sha256sum <"$1" | cut -d' ' -f1)" = "$jq_sum" ]; }
 say_watch() {
   local park
   say "to hear when it merges or needs you, without asking again and again, and what anyone writes on it: gh ouro-pr watch $1 --since $(date -u +%Y-%m-%dT%H:%M:%SZ). If an earlier wait on it gave you a --since, use that one. With several, it ends when the first one merges. If you have nothing to do until the last, add --all."
@@ -4068,6 +4097,7 @@ echo "$url"
 # Read the whole script before running any of it. A test that needs only the functions loads it with OURO_PR_LIB=1.
 if [ -z "${OURO_PR_LIB:-}" ]; then
   run_main_copy "$@"
+  case "${1:-}" in ""|help|-h|--help) ;; *) jq_ready || exit 1 ;; esac
   trap leave EXIT
   stop_on_interrupt
   claims_tmp=$(claims_dir) && git_silent=$claims_tmp/silent || claims_tmp=""
