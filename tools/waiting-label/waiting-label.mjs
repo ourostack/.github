@@ -96,6 +96,15 @@ function followed(body) {
   const line = unfenced(body).map((text) => text.replace(/\*\*|`/g, "").trim()).findLast((text) => /^waits for /i.test(text))?.replace(REF, "R");
   return line !== undefined && FOLLOWED.test(line) && (line.match(/\b\d{4}-\d\d-\d\d(?:[T ]\d\d:\d\d)?/g) ?? []).every((at) => !Number.isNaN(Date.parse(at)));
 }
+/** The same for an issue, by Desk's rule: a newer such line replaces an older wait together with its time, and a time that had passed when it
+ * was written (ourostack/housesitter#1959). */
+function deskFollows({ issue, comments }) {
+  const notes = [{ body: issue.body ?? "" }, ...comments.slice(-DESK_READS).filter((c) => !ours(c) && writes(c))];
+  const last = notes.findLastIndex(({ body }) => times(body).length);
+  if (last < 0) return notes.some(({ body }) => followed(body));
+  const old = notes[last].body, until = times(old).sort().at(-1);
+  return notes.slice(last + 1).some((c) => followed(c.body) && (followed(old.replace(new RegExp(`${TIME.source}.*`, "gi"), "")) || isAhead(c.updated_at ?? c.created_at, until)));
+}
 
 // Agents post from the same account as the person they work for, so only the words tell that a person gave a date. That date stands.
 const PERSON = /\b(person|people|owner|maintainer|human|operator)('s)?\b.*\b(gave|set|said|says|asks?|asked|decided?|decision|wants?|answer|approval|yes|stop)\b|\b(?!(?:Nobody|Somebody|Whoever|Anyone|It|This|That|What|GitHub|Desk)\b)[A-Z][a-z]+ ((has|had) )?(said|asked|decided|chose|picked|wants|wanted|gave|set|told)\b|\b(?!It's)[A-Z][a-z]+'s (date|day|call|yes|answer|decision|word|request)\b|\b[Pp]er [A-Z][a-z]|^[A-Z][a-z]+: (not|no|only|wait|hold|leave)\b/;
@@ -208,7 +217,7 @@ function judgeWait({ issue, comments, labelled, claim, done, now }) {
   const ahead = all.length > 0 && isAhead(all.at(-1), now);
   if (ahead && !finished) return leave("its time is ahead");
   if (!finished && all.length && notes.filter((body) => times(body).includes(all.at(-1))).some(wakes)) return leave("its time has passed, which brings somebody by itself");
-  if (!all.length && spoken({ issue, comments: comments.slice(-DESK_READS) }).some(followed)) return leave("Desk follows what it waits for");
+  if (!finished && deskFollows({ issue, comments })) return leave("Desk follows what it waits for");
   const told = new Set(mine.flatMap(({ body }) => body?.match(FINISHED)?.[1].split(" ") ?? []));
   const asks = mine.filter((c) => c.body?.includes(NO_TIME) && c.created_at >= labelled);
   // Once for what has finished, whoever puts which time beside it afterwards. Three times for no time, at least a day apart.
