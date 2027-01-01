@@ -3110,3 +3110,131 @@ test("a job's log is read from either form of its page, and anything else says w
   assert.throws(() => jobLogPath("https://github.com/o/r/pull/7"), /not a job's page: https:\/\/github.com\/o\/r\/pull\/7/);
   assert.throws(() => jobLogPath(undefined), /not a job's page/);
 });
+
+import { asWordedNow, rewordNotes } from "./rearm-merges.mjs";
+
+// What the keeper posts today, and the same notes as they were worded before, each beside what was true only for that one.
+const OLD_RULE = "If you only fetched that commit, open a replacement that says `Replaces #8` in its description.";
+const takenOutNote = (rule) => `Taken out of the merge queue: it conflicts with \`main\`. If you pushed this branch's last commit yourself, keep this pull request: rebase onto \`main\`, resolve the conflict and run \`git push --force-with-lease=lane/fix:<the commit you last pushed> origin lane/fix\`. ${rule} After a push here, the merge keeper then turns auto-merge back on, which queues it once green.\n\n<!-- ourostack:rearm-merges:dequeued -->`;
+const withNotes = (notes, over = {}) => dropped({ comments: { totalCount: notes.length, nodes: notes.map(([body, createdAt], i) => ({ ...keeperSaid(body, createdAt), id: `note${i}` })) }, ...over });
+function reword(t, prs, { refs = {}, ...opts } = {}) {
+  const writes = recordMutations(t, (query) => readRef(query, refs));
+  const result = rewordNotes([].concat(prs), { now: Date.parse("2026-12-29T09:00:00Z"), log: () => {}, ...opts });
+  return { writes, ...result };
+}
+const posted = (t) => ({
+  offer: offers(t, dropped())[1][1].b,
+  armedOffer: offers(t, dropped({ autoMergeRequest: { mergeMethod: "REBASE" } }))[1]?.[1].b,
+  clashOffer: offers(t, behindOne(says(clashNote())), { ...clash(), told: new Set(["out"]) })[1][1].b,
+  clash: (() => { const w = recordMutations(t, () => assert.fail("no reads")); sayClashes([behindOne()], new Map([["out", [5, 7]]]), { log: () => {} }); return w[0][1].b; })(),
+  takenOut: takenOutNote(`${OLD_RULE.slice(0, -1)}, unless you took this one from an offer here: then follow the offer.`),
+});
+
+test("a note the keeper posts today is left as it is, whatever kind it is (ouroboros#4394)", (t) => {
+  for (const [kind, body] of Object.entries(posted(t))) {
+    if (kind === "armedOffer" && !body) continue;
+    assert.equal(asWordedNow(dropped(), body), body, kind);
+  }
+});
+
+test("when the wording changes, notes posted before get it by themselves, and keep what was true only for them (ouroboros#4394)", (t) => {
+  for (const [kind, body] of Object.entries(posted(t))) {
+    if (kind === "armedOffer" && !body) continue;
+    // Any other wording of the steps, such as the one a later change leaves behind.
+    const old = kind === "takenOut" ? takenOutNote(OLD_RULE) : body.replace(/replacement|Look first for a branch/g, "REWORDED");
+    assert.notEqual(old, body, kind);
+    const { writes, reworded } = reword(t, withNotes([[old, "2026-12-29T03:05:01Z"]]));
+    assert.deepEqual([reworded, writes], [1, [["updateIssueComment", { id: "note0", b: body }]]], `${kind}: edited in place, nothing posted`);
+  }
+  // ouroboros#5766: no offer, only the note of its drop.
+  assert.match(reword(t, withNotes([[takenOutNote(OLD_RULE), "2026-12-29T02:00:01Z"]])).writes[0][1].b, /lease=lane\/fix:.*unless you took this one from an offer here/);
+  // Worded before there was a rule at all, with another way back into the queue.
+  const first = "Taken out of the merge queue: it conflicts with `main`. Rebase onto `main` and resolve the conflict; auto-merge re-queues it once green.\n\n<!-- ourostack:rearm-merges:dequeued -->";
+  assert.match(asWordedNow(dropped(), first), /keep this pull request: .* After a push here, auto-merge re-queues it once green\.\n\n<!-- ourostack:rearm-merges:dequeued -->$/);
+  const why = "**Nobody has taken this up since the merge queue dropped it over a conflict, so it's offered to a Dev Box.**";
+  const reason = asWordedNow(dropped(), `${why}\n\n**How to settle it:** open one replacement.\n\n<!-- ourostack:rearm-merges:offered -->`);
+  assert.ok(reason.startsWith(`${why}\n\n**If you're on it,**`) && reason.includes("keep this pull request"));
+});
+
+test("only the keeper's own notes about a conflict are reworded, and only where the queue rebases (ouroboros#4394)", (t) => {
+  const old = takenOutNote(OLD_RULE), at = "2026-12-29T02:00:01Z";
+  const by = (login) => dropped({ comments: { totalCount: 1, nodes: [{ ...keeperSaid(old, at), author: { login } }] } });
+  assert.deepEqual(reword(t, by("somebody")).writes, []);
+  assert.deepEqual(reword(t, withNotes([[old, at]], { mergeQueue: { configuration: { mergeMethod: "MERGE" } } })).writes, []);
+  for (const other of ["Taken out of the merge queue: required checks failed (see the PR's Checks tab). Fix them and push.", "Taken out of the merge queue: `main` no longer compiles with this change on top of it."]) assert.equal(asWordedNow(dropped(), other), other);
+});
+
+test("a note stays as it is while somebody is on the pull request, and a limit leaves the rest for later runs (ouroboros#4394)", (t) => {
+  const old = takenOutNote(OLD_RULE), at = "2026-12-29T02:00:01Z";
+  const claimed = (when) => { const pr = withNotes([[old, at]]); pr.comments.nodes.push(boxClaim(when)); return pr; };
+  assert.deepEqual(reword(t, claimed("2026-12-29T08:30:00Z")).writes, [], "its worker has read the old words");
+  assert.equal(reword(t, claimed("2026-12-29T06:30:00Z")).writes.length, 1, "nobody has shown up for longer than a claim counts");
+  assert.deepEqual(reword(t, withNotes([[old, at]]), { refs: { 8: inGit(["ouro-claim claims\n\nClaimed by devbox-r-8-r1: building this now.\n\n<!-- ouro-claim: devbox-r-8-r1 -->", "2026-12-29T08:30:00Z"]) } }).writes, [], "a claim kept in git counts too");
+  assert.deepEqual(reword(t, withNotes([[old, at]]), { dryRun: true }).writes, []);
+  const many = Array.from({ length: 25 }, (_, i) => withNotes([[old, at]], { id: `p${i}`, number: 8 }));
+  const offered = withNotes([[old, at], [old, "2026-12-29T03:00:00Z"]], { id: "offered", labels: { nodes: [{ name: "dev-box" }] } });
+  const { writes } = reword(t, [...many, offered]);
+  assert.equal(writes.length, 20);
+  assert.deepEqual(writes.slice(0, 2).map(([, v]) => v.id), ["note1", "note0"], "what a box may read next comes first, its newest note before the older one");
+});
+
+test("a reworded note is no new offer, and how long a pull request has waited stays the same (ouroboros#4394)", (t) => {
+  const later = { now: "2026-12-29T09:00:00Z" };
+  const edited = (note) => ({ ...note, body: asWordedNow(dropped(), note.body), updatedAt: "2026-12-29T08:59:00Z" });
+  const offer = { ...offerNote, body: offers(t, dropped())[1][1].b.replace("replacement", "REWORDED") };
+  assert.notEqual(edited(offer).body, offer.body);
+  for (const note of [offer, edited(offer)]) assert.deepEqual(offers(t, dropped(and(note)), later), [], "not offered again");
+  const drop = { ...takenOut().comments.nodes[0], body: takenOutNote(OLD_RULE) };
+  // The one told first is offered first. Its note is the one that was edited, so an edit that counted would put it last.
+  const told = (id, at, edit) => { const note = { ...clashNote("7", at) }; return behindOne({ id, comments: { totalCount: 1, nodes: [edit ? edited(note) : note] } }); };
+  const order = (edit) => offers(t, [told("second", "2026-12-29T03:30:00Z"), told("first", "2026-12-29T03:05:01Z", edit)], { ...later, clashes: new Map([["first", [7]], ["second", [7]]]), due: new Map([["first", [7]], ["second", [7]]]) })
+    .filter(([op]) => op === "addLabelsToLabelable").map(([, v]) => v.id);
+  assert.deepEqual(order(false), ["first", "second"]);
+  assert.deepEqual(order(true), ["first", "second"]);
+  const silent = recordMutations(t, () => assert.fail("no reads"));
+  sayClashes([told("first", "2026-12-29T03:05:01Z", true)], new Map([["first", [7]]]), { log: () => {} });
+  assert.deepEqual(silent, [], "not told again");
+  const waits = (note) => offers(t, [droppedOn("2026-12-29T05:00:00Z", { id: "later" }), dropped({ id: "earlier", comments: { totalCount: 1, nodes: [note] } })], later).filter(([op]) => op === "addLabelsToLabelable").map(([, v]) => v.id);
+  assert.deepEqual(waits(drop), ["earlier", "later"]);
+  assert.deepEqual(waits(edited(drop)), ["earlier", "later"]);
+});
+
+test("what was true only for one comes from its note, not from how the pull request is now (ouroboros#4394)", (t) => {
+  const clashOf = (pr) => { const w = recordMutations(t, () => assert.fail("no reads")); sayClashes([pr], new Map([["out", [7]]]), { log: () => {} }); return w[0][1].b; };
+  const urgent = { labels: { nodes: [{ name: "priority" }] } };
+  const calm = clashOf(behindOne()), hurried = clashOf(behindOne(urgent));
+  assert.notEqual(calm, hurried);
+  // Otherwise each label put on or taken off would edit the note again.
+  for (const body of [calm, hurried]) for (const pr of [dropped(), dropped(urgent)]) assert.equal(asWordedNow(pr, body), body);
+  const plain = offers(t, dropped())[1][1].b;
+  const settled = offers(t, dropped(and(clashNote("7", "2026-12-29T01:30:00Z"))))[1][1].b;
+  assert.match(settled, /as already settled/);
+  for (const body of [plain, settled]) for (const pr of [dropped(), dropped(and(clashNote()))]) assert.equal(asWordedNow(pr, body), body);
+  assert.equal(asWordedNow(dropped(), plain.replace(/\n/g, "\r\n")), plain, "one saved with Windows line ends isn't doubled");
+  // The first offers in the queue didn't say which ones to bring in.
+  const first = "**Nobody seems to be on the conflict named above, so it's offered to a Dev Box while this waits in the merge queue.**\n\nWhoever takes it after that publishes it.\n\n<!-- ourostack:rearm-merges:offered -->";
+  const { writes } = reword(t, withNotes([["<!-- ourostack:rearm-merges:clash:5,7 -->", "2026-12-29T03:00:00Z"], [first, "2026-12-29T03:05:01Z"]]));
+  assert.match(writes.find(([, v]) => v.id === "note1")[1].b, /bring in only #5 and #7\./);
+});
+
+test("a pull request that can't be read doesn't keep the notes behind it from being reworded (ouroboros#4394)", (t) => {
+  const old = takenOutNote(OLD_RULE), at = "2026-12-29T02:00:01Z";
+  const pr = (id, number) => withNotes([[old, at]], { id, number });
+  const down = Object.assign(new Error("x"), { stderr: "gh: HTTP 502" }), refused = Object.assign(new Error("x"), { stderr: "gh: Resource not accessible by integration" });
+  assert.equal(reword(t, [pr("a", 1), pr("b", 2), pr("c", 3)], { refs: { 1: down } }).writes.length, 2);
+  assert.equal(reword(t, [pr("a", 1), pr("b", 2), pr("c", 3)], { refs: { 1: down, 2: down } }).writes.length, 0, "GitHub is down, so the pass ends");
+  setTransport((query) => { if (/^\s*mutation/.test(query)) throw refused; return []; });
+  assert.deepEqual(rewordNotes([pr("a", 1), pr("b", 2)], { now: Date.parse("2026-12-29T09:00:00Z"), log: () => {} }), { reworded: 0, failed: 2 }, "said in the result, not thrown");
+});
+
+test("every run rewords old notes, after it has told and offered (ouroboros#4394)", () => {
+  const source = readFileSync(new URL("./rearm-merges.mjs", import.meta.url), "utf8");
+  assert.match(source.slice(source.indexOf("\nfunction run() {")), /offerDropped\(prs[^]*rewordNotes\(prs, opts\)/);
+});
+
+test("the list of open pull requests carries the branch name that a reworded note needs (ouroboros#4394)", (t) => {
+  let asked = "";
+  recordMutations(t, (query) => { asked += query; return { search: { pageInfo: {}, nodes: [] } }; });
+  openPrs();
+  assert.match(asked, /\bheadRefName\b/);
+});

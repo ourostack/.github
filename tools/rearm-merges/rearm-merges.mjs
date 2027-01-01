@@ -320,7 +320,7 @@ export function needsChecksRestart(pr, now = Date.now()) {
 
 const QUERY = `query($q:String!,$first:Int!,$after:String){search(query:$q,type:ISSUE,first:$first,after:$after){
   pageInfo{hasNextPage endCursor}
-  nodes{... on PullRequest{id number title body url createdAt baseRefName isDraft isCrossRepository isInMergeQueue mergeQueue{configuration{mergeMethod}} mergeable mergeStateStatus reviewDecision
+  nodes{... on PullRequest{id number title body url createdAt baseRefName headRefName isDraft isCrossRepository isInMergeQueue mergeQueue{configuration{mergeMethod}} mergeable mergeStateStatus reviewDecision
     author{login} labels(first:20){nodes{name}} assignees(first:1){totalCount}
     repository{nameWithOwner squashMergeAllowed mergeCommitMessage squashMergeCommitMessage defaultBranchRef{name}}
     closingIssuesReferences(first:5){nodes{title labels(first:20){nodes{name}}}}
@@ -1210,10 +1210,7 @@ export function processQueue(entries, { dryRun = false, now = Date.now(), log = 
         if (why === "failed-checks") {
           comment(pr, `Taken out of the merge queue: required checks failed (see the PR's Checks tab). Fix them and push; ${comesBack(entry)}`, log);
         } else if (why === "conflict") {
-          // Its writer hears of it here first. Told only to rebase, most opened a new pull request instead (ourostack/ouroboros#4394). The lease names
-          // the writer's own last push: any other could write over another agent's commit, since agents share an account. The branch is pushed by name,
-          // because HEAD in the middle of a rebase would leave the pull request empty.
-          const action = entry.queueMethod === "REBASE" ? `If you pushed this branch's last commit yourself, keep this pull request: rebase onto \`${entry.base}\`, resolve the conflict and run \`git push --force-with-lease=${pr.headRefName}:<the commit you last pushed> origin ${pr.headRefName}\`. If you only fetched that commit, open a replacement that says \`Replaces #${pr.number}\` in its description, unless you took this one from an offer here: then follow the offer. After a push here, `
+          const action = entry.queueMethod === "REBASE" ? afterDrop(pr, entry.base)
             : `${blocker ? "Rebase onto" : "Rebase or merge"} \`${entry.base}\` and resolve the conflict; `;
           comment(pr, `Taken out of the merge queue: it conflicts with \`${entry.base}\`. ${action}${comesBack(entry)}`, log);
         } else {
@@ -1252,6 +1249,11 @@ export function processQueue(entries, { dryRun = false, now = Date.now(), log = 
   return { dequeued, failed, skipped, clashes, building };
 }
 
+// Its writer hears of the conflict here first. Told only to rebase, most opened a new pull request instead (ourostack/ouroboros#4394). The lease
+// names the writer's own last push: any other could write over another agent's commit, since agents share an account. The branch is pushed by name,
+// because HEAD in the middle of a rebase would leave the pull request empty.
+const afterDrop = (pr, base) => `If you pushed this branch's last commit yourself, keep this pull request: rebase onto \`${base}\`, resolve the conflict and run \`git push --force-with-lease=${pr.headRefName}:<the commit you last pushed> origin ${pr.headRefName}\`. If you only fetched that commit, open a replacement that says \`Replaces #${pr.number}\` in its description, unless you took this one from an offer here: then follow the offer. After a push here, `;
+
 // One comment per PR is enough: a PR that was already told stays quiet.
 function comment(pr, text, log) {
   const prior = gql(COMMENTS, { id: pr.id }).node?.comments?.nodes ?? [];
@@ -1275,13 +1277,13 @@ function clashNotes(pr) {
 
 // GitHub refuses a push to a queued branch, and a branch that carries the other PR's commits would merge them along with it. So the
 // settled version waits on a branch of its own, with what's ahead in commits of its own that are left behind when it's published.
-function clashText(pr, numbers) {
+function clashText(pr, numbers, urgent = isUrgent(pr)) {
   const base = `\`${pr.baseRefName ?? "main"}\``;
   const many = numbers.length > 1;
   const them = numbered(numbers);
   return [
     `**This conflicts with ${them}, ahead of it in the merge queue.** It's clean on ${base} and stays queued, because ${many ? "they" : "it"} may still leave without merging. If ${many ? "one of them" : "it"} merges, the queue drops this one.`,
-    `**When to settle it:** once ${many ? "one of them" : them} is being built at the front of the queue. Before that it's likely to be wasted work.${isUrgent(pr) ? ` This one is urgent, so it may go to the front first. Then ordinary ones that conflict with it are redone, not this. So bring in only those that stay ahead of it: other urgent ones, and any already moved to the front or being built.` : ""}`,
+    `**When to settle it:** once ${many ? "one of them" : them} is being built at the front of the queue. Before that it's likely to be wasted work.${urgent ? ` This one is urgent, so it may go to the front first. Then ordinary ones that conflict with it are redone, not this. So bring in only those that stay ahead of it: other urgent ones, and any already moved to the front or being built.` : ""}`,
     `**If you're on it,** run \`gh ouro-pr claim https://github.com/${pr.repository.nameWithOwner}/issues/${pr.number}\`. Otherwise a Dev Box may be offered it.`,
     `**To get it ready:** don't push here or take it out of the queue. Start a new branch from the latest ${base}. Bring in ${them} first, ${many ? "in that order and each " : ""}as a commit of its own: \`git fetch origin pull/<number>/head\`, \`git merge --squash FETCH_HEAD\`, commit. Then do the same with this one, settle the conflict, keep what each side does, test it and commit once, so that this one's whole change is the last commit. Push the branch without opening a pull request, and say here which branch and commit it is, and which commit of this pull request it was made from. If this pull request changes after that, or conflicts with another one ahead, make a new branch the same way instead of adding to it.`,
     `**Once ${them} ${many ? "have" : "has"} merged:** start another branch from the latest ${base}, \`git cherry-pick\` only that last commit onto it, unless this pull request has newer commits than it was made from: then settle it again from here. Finish the cherry-pick, check that \`git diff origin/${pr.baseRefName ?? "main"}...<new branch>\` shows this one's whole change and nothing else, and test it.`,
@@ -1505,8 +1507,8 @@ function takenElsewhere(pr, now) {
 // share an account. The repository's rules and the box's brief say the same. The first two boxes stopped where they differed (ourostack/ouroboros#5169
 // and #5294). The branch is pushed by name, because HEAD in a stopped rebase would leave the pull request empty.
 // On a REBASE queue a push on top doesn't help: the keeper only drops a PR there when its commits don't replay, and a later commit can't repair an earlier one (ourostack/ouroboros#5031).
-function keepIt(pr, base) {
-  const settled = clashNotes(pr).length ? "If a comment here names a branch as already settled, and it was made from this pull request's newest commit, `git cherry-pick` only its last commit onto that base instead of rebasing. " : "";
+function keepIt(pr, base, hasSettled) {
+  const settled = hasSettled ? "If a comment here names a branch as already settled, and it was made from this pull request's newest commit, `git cherry-pick` only its last commit onto that base instead of rebasing. " : "";
   return `**How to settle it:** keep this pull request. Nobody is on it, so whoever holds its claim may rebase its branch. Claim it first, read which commit the branch is at (\`git ls-remote origin <branch>\`) and start from that one. Rebase on the latest ${base}, settle the conflict, finish the rebase, test it and, while it's out of the queue, run \`git push --force-with-lease=<branch>:<the commit it was at when you claimed it> origin <branch>\`. Never name one you fetched later: it isn't yours, even under our shared account's name. An ordinary push doesn't help, because this queue replays each commit on ${base} by itself, even once GitHub calls this mergeable. ${settled}\n\n` +
     `**Open one replacement only if** that push is refused as stale and this hasn't merged, GitHub won't take it for another reason than the queue, or somebody is still working on the branch. Start a new branch from the latest ${base}, run \`git fetch origin pull/${pr.number}/head\` and \`git merge --squash FETCH_HEAD\`, settle the conflict, test it and commit once. Publish it with \`gh ouro-pr\`, and write \`Replaces #${pr.number}\` and the issues this one names in its description. Then close this one without a comment: GitHub shows the link by itself. If somebody still uses this one, leave it open and take its \`${BOX_LABEL}\` label off.`;
 }
@@ -1519,14 +1521,22 @@ function mergeIt(pr, base, method) {
 
 function offerText(pr, numbers) {
   const base = `\`${pr.baseRefName ?? "main"}\``;
-  const method = pr.mergeQueue?.configuration?.mergeMethod;
   if (pr.isInMergeQueue) return clashOffer(pr, numbers);
   return [
     pr.autoMergeRequest ? `**This conflicts with ${base}, so it can't get into the merge queue, even with auto-merge on. Nobody seems to be on it, so it's offered to a Dev Box.**`
       : `**This is out of the merge queue and conflicts with ${base}, and nobody seems to be on it, so it's offered to a Dev Box.**`,
+    offerSteps(pr, clashNotes(pr).length > 0),
+  ].join("\n\n");
+}
+
+// Everything in an offer after its first paragraph, which says how this one came to be offered.
+function offerSteps(pr, hasSettled) {
+  const base = `\`${pr.baseRefName ?? "main"}\``;
+  const method = pr.mergeQueue?.configuration?.mergeMethod;
+  return [
     `**If you're on it,** run \`gh ouro-pr claim https://github.com/${pr.repository.nameWithOwner}/issues/${pr.number}\`, and no box takes it.`,
     `**If you're the one who takes it:** check first that it's still needed: no newer pull request does the same, and ${base} doesn't already. Keep what this change does and what ${base} changed since.`,
-    method === "REBASE" ? keepIt(pr, base) : mergeIt(pr, base, method),
+    method === "REBASE" ? keepIt(pr, base, hasSettled) : mergeIt(pr, base, method),
   ].join("\n\n") + `\n\n${OFFERED_MARKER}`;
 }
 
@@ -1631,6 +1641,76 @@ export function offerDropped(prs, { now = Date.now(), dryRun = false, log = cons
   return { offered: offered.length, failed };
 }
 
+// ---- Notes posted before the rule for a conflict last changed still give the old one, and a worker reads them all (ourostack/ouroboros#4394). ----
+
+const REWRITE = `mutation($id:ID!,$b:String!){updateIssueComment(input:{id:$id,body:$b}){clientMutationId}}`;
+const OFFERED_IN_QUEUE = "**Nobody seems to be on the conflict named above";
+const DROPPED = /^(Taken out of the merge queue: it conflicts with `([^`\n]+)`\. )(?:If you pushed this branch's last commit[^\n]*? After a push here, |Rebase (?:onto|or merge) `[^`\n]+` and resolve the conflict; )/;
+
+// The note as the keeper would word it now. What was true only for this one comes from the note: which ones it conflicts with, how it came
+// to be offered, and how it gets back in. Only where the queue rebases: elsewhere a note has no rule about who keeps the number.
+export function asWordedNow(pr, said, createdAt) {
+  const body = said.replace(/\r/g, "");
+  if (pr.mergeQueue?.configuration?.mergeMethod !== "REBASE") return body;
+  const clash = CLASHES.exec(body)?.[1].split(",").map(Number);
+  if (clash) return clashText(pr, clash, body.includes("This one is urgent"));
+  if (body.includes(OFFERED_MARKER)) {
+    if (!body.startsWith(OFFERED_IN_QUEUE)) return `${body.split("\n\n")[0]}\n\n${offerSteps(pr, body.includes("as already settled"))}`;
+    // The first ones didn't say which to bring in: all that the note of the conflict above them names.
+    const named = /bring in only ((?:#\d+(?:, | and )?)+)/.exec(body)?.[1] ?? keeperSaid(pr, "<!-- ourostack:rearm-merges:clash:").filter((c) => c.createdAt <= createdAt).map((c) => CLASHES.exec(c.body)?.[1]).at(-1);
+    const numbers = (named?.match(/\d+/g) ?? []).map(Number);
+    return numbers.length ? clashOffer(pr, numbers) : body;
+  }
+  return body.replace(DROPPED, (_, start, base) => `${start}${afterDrop(pr, base)}`);
+}
+
+// As many as are told of a conflict in one run, for the same reason.
+const REWRITE_AT_ONCE = TELL_AT_ONCE;
+
+// Edits the keeper's own notes whose wording has changed since. An edit keeps a note's date and markers, which is what the keeper and the
+// boxes read, so it's no new offer. Offers come first, since a box may read one at any minute. One with a claim younger than a claim
+// counts for waits: its worker has read the old words, and two versions in one job would only confuse it. A claim on its issue isn't looked
+// up: that's mostly its writer, who loses nothing by reading the newer words.
+export function rewordNotes(prs, { now = Date.now(), dryRun = false, log = console.log } = {}) {
+  const same = (text) => text.replace(/\r/g, "").trim();
+  const old = prs.map((pr) => ({ pr, notes: keeperSaid(pr, "").map((c) => ({ ...c, text: asWordedNow(pr, c.body, c.createdAt) })).filter((c) => same(c.text) !== same(c.body)).reverse() }))
+    .filter(({ notes }) => notes.length).sort((a, b) => labelled(b.pr, [BOX_LABEL]) - labelled(a.pr, [BOX_LABEL]));
+  const left = () => old.reduce((n, { notes }) => n + notes.length, 0);
+  let reworded = 0;
+  let failed = 0;
+  let stumbled = false;
+  for (const { pr, notes } of old) {
+    let writing = false;
+    try {
+      const claim = claimOn(inOrder([...comments(pr), ...commitClaims(pr.repository.nameWithOwner, pr.number)]));
+      if (claim && now - claim.at < SIGN_MS) {
+        log(`didn't reword the notes on ${label(pr)}: somebody is on it`);
+        continue;
+      }
+      while (notes.length && reworded < REWRITE_AT_ONCE) {
+        writing = true;
+        if (!dryRun) gql(REWRITE, { id: notes[0].id, b: notes[0].text });
+        notes.shift();
+        reworded++;
+      }
+    } catch (err) {
+      const msg = errorText(err).trim().split("\n")[0];
+      if (QUOTA_OUT.test(msg) || TRANSIENT.test(msg)) {
+        log(`::warning title=infra::rewording the notes on ${label(pr)}: ${msg}; the next tick tries again`);
+        // As with offers: one that can't be read mustn't keep those behind it out every time.
+        if (writing || stumbled || QUOTA_OUT.test(msg)) break;
+        stumbled = true;
+        continue;
+      }
+      log(`failed on rewording the notes on ${label(pr)}: ${msg}`);
+      failed++;
+    }
+    if (reworded >= REWRITE_AT_ONCE) break;
+  }
+  if (old.length) log(`${dryRun ? "would reword" : "reworded"} ${reworded} note(s) whose wording has changed; ${left()} left for later runs.`);
+  return { reworded, failed };
+}
+
 export function main(work = run, log = console.log) {
   try {
     work();
@@ -1696,6 +1776,7 @@ function run() {
   const due = dueNow(prs, entries, clashes);
   const said = sayClashes(prs, clashes, { ...opts, due });
   if (said.failed + offerDropped(prs, { ...opts, told: said.told, clashes, building: queued.building, clear, due }).failed > 0) process.exitCode = 1;
+  if (rewordNotes(prs, opts).failed > 0) process.exitCode = 1;
   if (unmergeable.length > 0) {
     console.log(`\nSkipped ${unmergeable.length} unmergeable PR(s):`);
     for (const pr of unmergeable) {
