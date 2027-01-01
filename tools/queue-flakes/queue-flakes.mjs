@@ -26,6 +26,8 @@ const HOUR = 3600000;
 const DEFAULT_HOURS = 12;
 // A run is listed by when it was created, and its failure can come hours after that.
 const RUN_LOOKBACK_MS = 6 * HOUR;
+// Somebody may run a pull request's job again a day later, and the run keeps the time it was created.
+const RERUN_LOOKBACK_MS = 24 * HOUR;
 // GitHub returns at most this many runs for a filtered list.
 const LIST_CAP = 1000;
 const FILES_SHOWN = 15;
@@ -41,14 +43,15 @@ const iso = (ms) => new Date(ms).toISOString().replace(/\.\d+Z$/, "Z");
 export const testsIn = (log) => [...whatFailed(log)].filter(isTest);
 const marker = (job, test, of) => `<!-- ourostack:queue-flakes job=${job} test=${testId(test)} of=${of} -->`;
 
-// Repositories of ours that anyone can read, and whether each has a merge queue. The issues are public, so private ones are left out.
+// Repositories of ours that anyone can read and that keep issues, and whether each has a merge queue. The issues are public, so
+// private ones are left out.
 export function publicRepos(api) {
   const query = `query($owner:String!,$after:String){organization(login:$owner){repositories(first:100,after:$after,privacy:PUBLIC,isArchived:false,isFork:false){
-    pageInfo{hasNextPage endCursor} nodes{nameWithOwner isPrivate mergeQueue{id}}}}}`;
+    pageInfo{hasNextPage endCursor} nodes{nameWithOwner isPrivate hasIssuesEnabled mergeQueue{id}}}}}`;
   const repos = [];
   for (let after = {}; ;) {
     const { nodes, pageInfo } = api.graphql(query, { owner: OWNER, ...after }).organization.repositories;
-    repos.push(...nodes.filter((r) => !r.isPrivate).map((r) => ({ repo: r.nameWithOwner, queue: Boolean(r.mergeQueue) })));
+    repos.push(...nodes.filter((r) => !r.isPrivate && r.hasIssuesEnabled).map((r) => ({ repo: r.nameWithOwner, queue: Boolean(r.mergeQueue) })));
     if (!pageInfo.hasNextPage) return repos;
     after = { after: pageInfo.endCursor };
   }
@@ -95,14 +98,19 @@ function reader(api, repo) {
         }
       }
     },
-    // Every attempt's jobs.
+    // Every attempt's jobs. A job that wasn't run again is copied into the next attempt with a new ID and its old times.
     jobs: (run) => once(jobs, run.id, () => {
       const all = [];
       for (let page = 1; ; page++) {
         const got = api.get(`repos/${repo}/actions/runs/${run.id}/jobs?filter=all&per_page=100&page=${page}`);
         all.push(...got.jobs);
-        if (!got.jobs.length || all.length >= got.total_count) return all;
+        if (!got.jobs.length || all.length >= got.total_count) break;
       }
+      const seen = new Set();
+      return all.sort((a, b) => a.run_attempt - b.run_attempt).filter((j) => {
+        const key = JSON.stringify([j.name, j.started_at, j.completed_at]);
+        return !j.started_at || (!seen.has(key) && seen.add(key));
+      });
     }),
     compare: (base, head) => once(compares, `${base}...${head}`, () => api.get(`repos/${repo}/compare/${base}...${head}?per_page=1`)),
     required,
@@ -155,7 +163,7 @@ export function laterBuilds(builds) {
 export function verdict(read, later, run, job) {
   const passed = (jobs) => jobs.find((j) => j.name === job.name && j.conclusion === "success");
   const again = passed(read.jobs(run).filter((j) => j.run_attempt > job.run_attempt));
-  if (again) return { kind: "chance", url: again.html_url };
+  if (again) return { kind: "chance", url: again.html_url, at: again.completed_at };
   for (const { build } of later.filter((l) => l.sameTree)) {
     const same = passed(read.jobs(build));
     if (same) return { kind: "chance", url: same.html_url };
@@ -261,7 +269,7 @@ export function lookAt(api, repo, { since, now, queue = true, dryRun = false, lo
   const worth = runs.filter((r) => FAILED.has(r.conclusion) || r.conclusion === "cancelled" || r.run_attempt > 1)
     .map((run) => ({ run, later: passedLater(run) })).filter((w) => w.run.run_attempt > 1 || w.later.length);
   // Not one from a fork: a stranger would choose what the issue says.
-  const again = runsFor(api, repo, "pull_request", since - RUN_LOOKBACK_MS, now).filter((r) => r.run_attempt > 1 && r.head_repository?.full_name === repo);
+  const again = runsFor(api, repo, "pull_request", since - RERUN_LOOKBACK_MS, now).filter((r) => r.run_attempt > 1 && r.head_repository?.full_name === repo);
   if (worth.length || again.length || runs.length) log(`${repo}: ${runs.length} queue runs, ${worth.length} that may have failed and later passed; ${again.length} pull request runs that were run again`);
   const needed = new Set(worth.flatMap(({ run, later }) => [run.id, ...later.map(({ build }) => build.id)]));
   read.prefetchJobs(runs.filter((run) => needed.has(run.id)));
@@ -269,12 +277,13 @@ export function lookAt(api, repo, { since, now, queue = true, dryRun = false, lo
     try {
       const branch = QUEUE_BRANCH.exec(run.head_branch)?.[1];
       for (const job of branch ? failedJobs(read.jobs(run), read.required(branch)) : read.jobs(run).filter((j) => FAILED.has(j.conclusion))) {
-        if (Date.parse(job.completed_at) < since) continue;
-        if (!issues) written = recorded(issues = issuesOf(api, repo, since));
+        // A pull request's counts from when it passed.
+        if (branch && Date.parse(job.completed_at) < since) continue;
+        if (!issues) written = recorded(issues = issuesOf(api, repo, since - RERUN_LOOKBACK_MS));
         const before = written.get(String(job.id));
         if (before && before.tests.size >= before.of) continue;
         const found = verdict(read, later, run, job);
-        if (!found) continue;
+        if (!found || (!branch && Date.parse(found.at) < since)) continue;
         let text;
         try {
           text = api.log(job.html_url);

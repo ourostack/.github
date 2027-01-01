@@ -40,7 +40,7 @@ function github({ runs, jobs, logs = {}, compares = {}, issues = [], required = 
           nodes: (jobs[run.id] ?? []).map((j) => ({ databaseId: j.id, name: j.name, conclusion: j.conclusion.toUpperCase(),
             completedAt: j.completed_at, detailsUrl: j.html_url })) } } };
       }) };
-      if (query.includes("organization")) return { organization: { repositories: { pageInfo: { hasNextPage: false }, nodes: [{ nameWithOwner: repo, isPrivate: false, mergeQueue: { id: "q" } }] } } };
+      if (query.includes("organization")) return { organization: { repositories: { pageInfo: { hasNextPage: false }, nodes: [{ nameWithOwner: repo, isPrivate: false, hasIssuesEnabled: true, mergeQueue: { id: "q" } }] } } };
       return { repository: { issues: { pageInfo: { hasNextPage: false }, nodes: clone(issues.filter((i) => states === i.state)) } } };
     },
     post(path, body) {
@@ -235,6 +235,32 @@ test("a pull request's job that passes when it is run again is recorded, but not
   for (const other of [{ ...ours, head_repository: { full_name: "stranger/ouroboros" } }, { ...ours, head_repository: null }, { ...ours, run_attempt: 1 }]) {
     assert.deepEqual(look(github(data(other)), { since }), []);
   }
+});
+
+test("a pull request's failure is recorded once, and when it passes a day later", () => {
+  const ours = { ...clone(rerun.failed), event: "pull_request", head_branch: "fix-it", head_repository: { full_name: repo }, run_attempt: 3 };
+  const at = (job, run_attempt, id, day) => ({ ...clone(job), id, run_attempt, html_url: `https://github.com/${repo}/actions/runs/${ours.id}/job/${id}`,
+    started_at: `2026-12-${day}T08:00:00Z`, completed_at: `2026-12-${day}T09:00:00Z` });
+  const all = rerun.jobs[ours.id];
+  const failed = all.find((j) => j.id === 162726667365), passed = all.find((j) => j.name === failed.name && j.conclusion === "success");
+  const log = rerun.log.join("\n");
+  // The second attempt ran something else again, so it has a copy of this failure.
+  const api = github({ runs: [ours], jobs: { [ours.id]: [at(failed, 2, 2, 29), at(passed, 3, 3, 30), at(failed, 1, 1, 29)] }, logs: { 1: log, 2: log } });
+  const since = Date.parse("2026-12-30T07:10:00Z");
+  assert.deepEqual(look(api, { since, queue: false }).map((d) => d.job), [1]);
+  assert.deepEqual(look(api, { since: Date.parse("2026-12-30T10:00:00Z"), queue: false }), []);
+});
+
+test("a record on somebody's issue doesn't make their older words about another test say this one fails by chance", () => {
+  const ours = { ...clone(rerun.failed), event: "pull_request", head_branch: "fix-it", head_repository: { full_name: repo } };
+  const log = rerun.log.join("\n"), [name] = testsIn(log);
+  const flaky = { body: "That one is flaky: https://github.com/o/r/actions/runs/77", author: person };
+  const api = github({ runs: [ours], jobs: rerun.jobs, logs: { 162726667365: log },
+    issues: [issue({ number: 7, title: "Slow tests" }, [{ body: `\`${name}\` is slow`, author: person }, flaky])] });
+  assert.deepEqual(look(api, { since: Date.parse("2026-12-29T07:10:00Z"), queue: false }).map((d) => d.issue), [7]);
+  assert.equal(saysChance(api.issues[0], name), false);
+  api.issues[0].comments.nodes.push(flaky);
+  assert.equal(saysChance(api.issues[0], name), true);
 });
 
 test("another build of an identical tree that passes is chance", () => {

@@ -144,8 +144,8 @@ function saysSo(body) {
 }
 
 // Whether an issue shows that a test fails by chance: the recorder saw the same code fail and pass, a person's issue gives the
-// test's whole name and links a failed run, or somebody answers the recorder's record of the test. When an issue has records of
-// more than one test, the answer has to name the one it's about. Many issues only plan a test, and other tests share the short
+// test's whole name and links a failed run, or somebody answers the recorder's record of the test. When the answer came before that
+// record, or the issue has records of more than one test, it has to name the one it's about. Many issues only plan a test, and other tests share the short
 // names, so neither counts. Nor does the recorder's "not known": the builds on top of a change that broke a test get one too, once that change is out.
 export function saysChance(issue, test) {
   const byBot = (t) => t.author?.__typename === "Bot";
@@ -154,7 +154,9 @@ export function saysChance(issue, test) {
   if (recorded.some((r) => r.chance)) return true;
   if (!byBot(issue) && mentions(`${issue.title}\n${issue.body}`, test) && /\/actions\/runs\/\d/.test(issue.body ?? "")) return true;
   const alone = records.every((r) => r.id === testId(test));
-  return recorded.length > 0 && issue.comments.nodes.some((t) => !byBot(t) && saysSo(t.body ?? "") && (alone || [test, plain(test)].some((name) => mentions(asRecorded(t.body), asRecorded(name)))));
+  const first = issue.comments.nodes.findIndex((t) => byBot(t) && [...(t.body ?? "").matchAll(RECORD)].some((m) => m[2] === testId(test)));
+  const inBody = byBot(issue) && [...(issue.body ?? "").matchAll(RECORD)].some((m) => m[2] === testId(test));
+  return recorded.length > 0 && issue.comments.nodes.some((t, at) => !byBot(t) && saysSo(t.body ?? "") && ((alone && (inBody || at > first)) || [test, plain(test)].some((name) => mentions(asRecorded(t.body), asRecorded(name)))));
 }
 
 // A pull request's author writes this text, and it goes into a comment and the run's summary: no Markdown, no mentions, one line.
