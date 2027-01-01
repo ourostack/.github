@@ -103,7 +103,8 @@ function reader(api, repo) {
     jobs: (run) => once(jobs, run.id, () => {
       const all = [];
       for (let page = 1; ; page++) {
-        const got = api.get(`repos/${repo}/actions/runs/${run.id}/jobs?filter=all&per_page=100&page=${page}`);
+        // 50, not 100: GitHub answers 502 every time for page 3 of 100 of a run with about 300 jobs (ourostack/desk run 53000329403).
+        const got = api.get(`repos/${repo}/actions/runs/${run.id}/jobs?filter=all&per_page=50&page=${page}`);
         all.push(...got.jobs);
         if (!got.jobs.length || all.length >= got.total_count) break;
       }
