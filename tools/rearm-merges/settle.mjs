@@ -190,7 +190,7 @@ export function finish(repo, picked, results, { now = Date.now(), log = console.
           how = "yes";
           why = `its conflict is settled and pushed as ${settled}.`;
           log(`#${number}: pushed ${settled} at ${new Date().toISOString()}`);
-          gql(COMMENT, { id: pr.id, b: `**A script settled this pull request's conflict with \`main\`, so it can go back to the merge queue once its checks pass.** It compiled and passed the engine's tests on Linux before the push. It's one commit now, and the branch was at ${head} before.\n\n${note(head, "yes")}` });
+          gql(COMMENT, { id: pr.id, b: `**A script settled this pull request's conflict with \`main\`, so it can go back to the merge queue once its checks pass.** It compiled and passed the engine's tests on Linux before the push. It's one commit now, and the branch was at ${head} before.\n\n${note(head, "yes")}\n<!-- ouro-settled: ${settled} -->` });
         }
       }
     } catch (err) {
