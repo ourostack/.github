@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { bodyFor, decide, evaluate, evaluatePolicy, expand, expandPolicy, gh, lineOf, policyProblems, material, parseArgs, problems, releasesAfter, skipper, syncIssue } from "./stale.mjs";
+import { bodyFor, decide, evaluate, evaluatePolicy, expand, expandPolicy, gh, lineOf, policyProblems, material, parseArgs, problems, releasesAfter, skipper, syncIssue, unlisted } from "./stale.mjs";
 
 const skip = skipper(["^Update to Ouro UI", "^Release "]);
 const commit = (sha, date, message) => ({ sha, html_url: `https://x/${sha}`, commit: { message, committer: { date } } });
@@ -86,6 +86,17 @@ test("tells.json agrees with surfaces.json and every default readme gets an entr
   assert.ok(all.some((t) => t.id === "readme:flow-review"));
   assert.ok(!all.some((t) => t.id === "readme:cmux"));
   assert.equal(new Set(all.map((t) => t.id)).size, all.length);
+});
+
+test("a registered repository the profile doesn't link is listed, unless surfaces.json says why not", () => {
+  const about = (name, more = {}) => ({ id: `about:${name}`, kind: "github-about", repo: `o/${name}`, family: "tools", ...more });
+  const surfaces = [about("listed"), about("new-tool", { held: "just registered" }), about("ouro"), about("probe"), { id: "readme:other", kind: "github-readme", repo: "o/other" }];
+  const profile = "[listed](https://github.com/o/listed) · [ouro-ui](https://github.com/o/ouro-ui)";
+  const missing = unlisted({ surfaces, notOnProfile: { probe: "Throwaway." } }, profile);
+  assert.deepEqual(missing.map((r) => r.id), ["unlisted:new-tool", "unlisted:ouro"]);
+  const body = bodyFor(missing);
+  assert.match(body, /### Missing from the profile[\s\S]*\[o\/new-tool\]\(https:\/\/github\.com\/o\/new-tool\) \(family: tools\)/);
+  assert.doesNotMatch(body, /### Surfaces|### Policy text/);
 });
 
 test("problems names an unregistered surface and a source with no threshold", () => {

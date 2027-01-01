@@ -6,6 +6,8 @@
 // says feat:. A surface someone re-read and found right needs no edit: its reviewed date in brand/tells.json says so. Changes
 // to its sources list it again only once QUIET_DAYS have passed, counted from the re-read or a later text edit, so busy products are
 // re-read weekly and not every morning.
+// It also lists every registered repository the profile doesn't link, unless notOnProfile in brand/surfaces.json says why. That is
+// a to-do here and not a failing test, because register.mjs adds repositories by itself and its pull requests have to merge.
 // With --issue it keeps ONE issue in ourostack/.github: opens it, rewrites its body when the list changes,
 // closes it when every surface is current. The brand-audit workflow runs it each morning.
 //
@@ -213,9 +215,16 @@ export async function evaluatePolicy(item, { api, skip, now = Date.now() }) {
   return { id, url, kind: "policy", status: why.length || hit.length ? "stale" : "current", reviewed: date, why, sources: hit };
 }
 
+// The registered repositories that `profile` (its text) doesn't link and notOnProfile doesn't explain. A held one counts too.
+export const unlisted = ({ surfaces, notOnProfile = {} }, profile) =>
+  surfaces
+    .filter((s) => s.kind === "github-about" && !(s.repo.split("/")[1] in notOnProfile) && !profile.includes(`(https://github.com/${s.repo})`))
+    .map((s) => ({ id: `unlisted:${s.repo.split("/")[1]}`, kind: "unlisted", url: `https://github.com/${s.repo}`, repo: s.repo, family: s.family, status: "stale", sources: [] }));
+
 const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
 
 export function lineOf(r) {
+  if (r.kind === "unlisted") return `[${r.repo}](${r.url}) (family: ${r.family})`;
   if (r.kind === "policy") {
     const parts = [...r.why, ...r.sources.map((s) => `${plural(s.count, s.releases ? "release" : "change")} in ${s.repo} ${s.what}${s.capped ? " (and more)" : ""} since it was read`)];
     return `[\`${r.id}\`](${r.url}): ${parts.join("; ")} (last read ${r.reviewed.slice(0, 10)})`;
@@ -227,10 +236,12 @@ export function lineOf(r) {
 
 export function render(stale) {
   const list = (rs) => rs.map((r) => `- ${lineOf(r)}\n${r.sources.flatMap((s) => s.samples.map((c) => `  - [${c.title}](${c.url}) (${c.date.slice(0, 10)})`)).join("\n")}`.trimEnd()).join("\n");
-  const surfaces = stale.filter((r) => r.kind !== "policy");
+  const surfaces = stale.filter((r) => !r.kind);
+  const missing = stale.filter((r) => r.kind === "unlisted");
   const policy = stale.filter((r) => r.kind === "policy");
-  const parts = ["The mapping is brand/tells.json for surfaces and brand/policy.json for policy text; this issue rewrites itself and closes when both lists are empty. Close it as \"not planned\" to silence it until the list changes."];
+  const parts = ["The mapping is brand/tells.json for surfaces and brand/policy.json for policy text; this issue rewrites itself and closes when every list is empty. Close it as \"not planned\" to silence it until the list changes."];
   if (surfaces.length) parts.push(`### Surfaces\n\nThese describe products that have changed since the surface's own text was last touched. Re-read each one against its product, fix what drifted, then set its \`reviewed\` date in brand/tells.json to today, whether or not the text changed. Each line shows what changed, newest first.\n\n${list(surfaces)}`);
+  if (missing.length) parts.push(`### Missing from the profile\n\nThese public repositories are registered, and https://github.com/ourostack doesn't list them. Add each to its family's line in profile/README.md, after checking the family, which may be a guess. If it isn't meant for people, name it under \`notOnProfile\` in brand/surfaces.json with the reason.\n\n${list(missing)}`);
   if (policy.length) parts.push(`### Policy text\n\nThese rules were last read too long ago, or the thing they state changed since. Re-read the step against its source, fix it if it drifted, then set its \`reviewed\` date in brand/policy.json to today.\n\n${list(policy)}`);
   parts.push("`node brand/tools/stale.mjs` prints the same lists.");
   return parts.join("\n\n");
@@ -344,7 +355,7 @@ async function main() {
       return { id: `policy:${i.id}`, kind: "policy", url: `https://github.com/${POLICY_REPO}/blob/main/${i.file}`, status: "unchecked", reason: String(err.message).slice(0, 200) };
     }
   });
-  results.push(...pol);
+  results.push(...pol, ...unlisted(surfaces, read("profile/README.md")).filter((r) => r.id.startsWith(args.only)));
   const stale = results.filter((r) => r.status === "stale").sort((a, b) => (a.kind === "policy") - (b.kind === "policy") || b.sources.reduce((n, s) => n + s.count, 0) - a.sources.reduce((n, s) => n + s.count, 0));
   const unchecked = results.filter((r) => r.status === "unchecked");
   if (args.format === "json") console.log(JSON.stringify({ summary: { checked: results.length, stale: stale.length, unchecked: unchecked.length }, items: results }, null, 2));

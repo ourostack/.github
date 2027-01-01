@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -88,6 +88,14 @@ test("a checkout: every committed lockfile is read, and one that can't be parsed
   assert.equal(wrong.length, 2);
   assert.match(wrong[0], /^`deep\/er\/package-lock.json` takes 1 package from a registry that isn't public: a$/);
   assert.match(wrong[1], /^`half\/package-lock.json` can't be read/);
+});
+
+test("the command reports a missing folder without a stack trace", () => {
+  const root = join(mkdtempSync(join(tmpdir(), "lockfiles-test-")), "missing");
+  const result = spawnSync(process.execPath, [new URL("../check.mjs", import.meta.url).pathname, root], { encoding: "utf8" });
+  assert.equal(result.status, 1);
+  assert.equal(result.stdout, "");
+  assert.equal(result.stderr, `No such folder: ${root}\n`);
 });
 
 const DIST = { tarball: PUBLIC, shasum: "00ff", integrity: "sha512-public" };

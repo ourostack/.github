@@ -58,7 +58,7 @@ async function waysOf(repo, read) {
   const places = repo.environments.nodes.filter((e) => e.latestCompletedDeployment && !NOT_FOR_PEOPLE.test(e.name)).map((e) => `\`${e.name}\``);
   if (places.length) ways.push(`its deployments to ${places.join(", ")}`);
   // A deploy to somewhere GitHub doesn't track leaves only its runs. Each costs a read, so they come last.
-  if (!ways.length) for (const { name } of (repo.workflows?.entries ?? []).filter((e) => DEPLOYS.test(e.name))) {
+  if (!ways.length) for (const { name } of (repo.workflows?.entries ?? []).filter((e) => DEPLOYS.test(e.name) && !/(?:^|[-_.])tests?(?:[-_.]|$)/i.test(e.name))) {
     const branch = encodeURIComponent(repo.defaultBranchRef.name);
     if ((await read(`/repos/${repo.nameWithOwner}/actions/workflows/${name}/runs?branch=${branch}&status=success&per_page=1`)).workflow_runs.length) { ways.push(`its \`${name}\` workflow`); break; }
   }

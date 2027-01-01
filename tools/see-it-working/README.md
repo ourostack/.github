@@ -64,4 +64,4 @@ It finds a closed issue's fix through the commit or pull request in this reposit
 
 **A fix in a shared package** is listed by the app whose issue it names, once what's out was built with a version that has it. The app's own files say which: `.github/ouro-hx-installed.json`, `Package.resolved`, `Package.swift`, `project.yml` or `app/project.yml`. When none does, the fix isn't listed, and the run's summary names it. That includes a fix that ships from the other repository by itself.
 
-See what it would list, writing nothing: `GITHUB_REPOSITORY=ourostack/ouro-md node tools/see-it-working/see-it-working.mjs --dry-run`, with `SHIPS` and `FROM` set if you use them. Test: `node --test tools/see-it-working/*.test.mjs`.
+See what it would list, writing nothing: `GITHUB_REPOSITORY=ourostack/ouro-md node tools/see-it-working/see-it-working.mjs --dry-run`, with `SHIPS` and `FROM` set if you use them. Print usage: `node tools/see-it-working/see-it-working.mjs --help`. Test: `node --test tools/see-it-working/*.test.mjs`.
