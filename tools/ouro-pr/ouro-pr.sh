@@ -696,12 +696,14 @@ fold_claims() {
 
 # What filter $2 makes of the list at $1, 100 to a page. One page a call, because GitHub answers a page that hasn't changed for free, and a gh that
 # refuses a session's repeated reads counts only the others: a claim reads the same comments four times or more, and every one matters. Each page
-# starts with a word, because that gh can't keep an empty answer to compare the next with.
+# starts with a word, because that gh can't keep an empty answer to compare the next with. It also answers from its own copy for a minute, unless told
+# a second: a second look has to ask GitHub, or a claim made meanwhile on another machine goes unseen.
 every_page() {
   local page got
   for ((page = 1; ; page++)); do
-    got=$(gh api "$1&per_page=100&page=$page" --jq "(if length == 100 then \"more\" else \"last\" end), ($2)") || return 1
-    printf '%s\n' "$got" | sed -e '1{/^more$/d' -e '/^last$/d' -e '}' -e '/^$/d'
+    got=$(MS_DESK_GH_CACHE_TTL=1 gh api "$1&per_page=100&page=$page" --jq "(if length == 100 then \"more\" else \"last\" end), ($2)") || return 1
+    case ${got%%$'\n'*} in more|last) ;; *) return 1 ;; esac # an answer that broke off
+    printf '%s\n' "$got" | sed -e 1d -e '/^$/d' || return 1
     [ "${got%%$'\n'*}" = more ] || return 0
   done
 }

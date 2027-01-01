@@ -462,8 +462,13 @@ jq '. as [$claim] | [range(99) | $claim + {body: "a note", html_url: "https://ex
 same "a claim that fills the first page is found" "claimed b" "$(standing)"
 in_comment "$(released b "done")" 30
 same "and so is its release on the second" "free released-by" "$(standing)"
+echo 2 >"$work/stub/broken-page"
+expect 1 "a second page that comes back empty is no answer" ouro "" status "$ISSUE"
+echo 'comments.sort=created&per_page=100&page=2' >"$work/stub/refuse"; rm "$work/stub/broken-page"
+expect 1 "nor is one that's refused" ouro "" status "$ISSUE"
 new_issue; expect 0 "a claim on a quiet issue" ouro a claim "$ISSUE"
 same "asks for no list of comments in a way that is never free" 0 "$(grep -c 'paginate.*/comments' "$work/stub/log")"
+same "and asks GitHub each time, not a copy" "asked within 1s" "$(sort -u "$work/stub/fresh")"
 
 # Lists of comments that are behind.
 new_issue; elsewhere in_comment "$(claimed b)" -1; echo "[]" >"$work/stub/before"; at_list "if [ \$n = 1 ]; then list=before; fi"
