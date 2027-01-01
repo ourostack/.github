@@ -21,6 +21,7 @@ export const LOOK = "look", LEAVE = "leave";
 const ORG = "ourostack";
 const LABEL = "waiting";
 const GRACE_MS = 2 * 3_600_000; // whoever puts the label on may still be writing why
+const NEXT_RUN = "this run has asked often enough, so the next one does it";
 const MAX_WRITES = 20; // GitHub stops an account that posts too much, so the next hour gets the rest
 const BOT = "ouro-merge-keeper[bot]";
 // These hold an issue for more than a wait, and some are a person's.
@@ -29,12 +30,13 @@ const OTHER_HOLD = /\b(hold|blocked|paused?|parked|probe|needs?|do[- ]not|don'?t
 /** The text a reader sees as the writer's own: no code, quotes or hidden notes. */
 function prose(body) {
   let fence;
-  return (body ?? "").replace(/<!--[\s\S]*?(-->|$)/g, "").split(/\r?\n/).filter((line) => {
+  const lines = (body ?? "").split(/\r?\n/).filter((line) => {
     const ticks = line.match(/^ {0,3}(`{3,}|~{3,})/)?.[1];
     if (!fence && ticks) { fence = ticks; return false; }
     if (fence) { if (ticks?.startsWith(fence) && !line.trim().slice(ticks.length)) fence = undefined; return false; }
-    return !/^\s*>/.test(line);
+    return true;
   });
+  return lines.join("\n").replace(/<!--[\s\S]*?(-->|$)/g, "").split("\n").filter((line) => !/^\s*>/.test(line));
 }
 
 const TIME_LINE = /^[\s*_-]*look again by\b/i;
@@ -80,7 +82,7 @@ const TWO_FORMS = /^ {0,3}Look again by:[ \t]*\d{4}-\d\d-\d\d(T\d\d:\d\dZ| \d\d:
 const wakes = (body) => prose(body).every((line) => !times(line).length || TWO_FORMS.test(line));
 
 // Agents post from the same account as the person they work for, so only the words tell that a person gave a date. That date stands.
-const PERSON = /\b(person|people|owner|maintainer|human|operator)('s)?\b.*\b(gave|set|said|says|asks?|asked|decided?|decision|wants?|answer|approval|yes|stop)\b|\b(?!(?:Nobody|Somebody|Whoever|Anyone|It|This|That|What|GitHub|Desk)\b)[A-Z][a-z]+ ((has|had) )?(said|asked|decided|wants|wanted|gave|set|told)\b|\b(?!It's)[A-Z][a-z]+'s (date|day|call|yes|answer|decision|word)\b|\b[Pp]er [A-Z][a-z]|^[A-Z][a-z]+: (not|no|only)\b/;
+const PERSON = /\b(person|people|owner|maintainer|human|operator)('s)?\b.*\b(gave|set|said|says|asks?|asked|decided?|decision|wants?|answer|approval|yes|stop)\b|\b(?!(?:Nobody|Somebody|Whoever|Anyone|It|This|That|What|GitHub|Desk)\b)[A-Z][a-z]+ ((has|had) )?(said|asked|decided|chose|picked|wants|wanted|gave|set|told)\b|\b(?!It's)[A-Z][a-z]+'s (date|day|call|yes|answer|decision|word|request)\b|\b[Pp]er [A-Z][a-z]|^[A-Z][a-z]+: (not|no|only|wait|hold|leave)\b/;
 // Beside the time itself, anybody's say-so is enough.
 const SAY_SO = /\b(asked|said|says|wants|told|decided)\b/i;
 
@@ -96,7 +98,10 @@ export function named({ issue, comments, now }) {
   const notes = spoken({ issue, comments });
   const ahead = notes.filter((body) => times(body).some((time) => isAhead(time, now)));
   if (notes.some((body) => prose(body).some((line) => PERSON.test(line))) || ahead.some((body) => prose(body).some((line) => SAY_SO.test(line)))) return [];
-  const waits = ahead.flatMap(waitsIn).map((wait) => onlyRefs(wait, issue.repo));
+  // A release is more than the merge, and only whoever looks can tell whether it's out.
+  if (ahead.some((body) => prose(body).some((line) => /\breleas(e|es|ed|ing)\b/i.test(line)))) return [];
+  const since = notes.indexOf(ahead[0]); // what was said after the first of them counts too
+  const waits = (since < 0 ? [] : notes.slice(since)).flatMap(waitsIn).map((wait) => onlyRefs(wait, issue.repo));
   return waits.every(Boolean) ? [...new Set(waits.flat())] : [];
 }
 
@@ -118,14 +123,14 @@ export function judge({ issue, comments, labelled, claim, done, now }) {
   if (ahead && !finished) return leave("its time is ahead");
   if (!finished && all.length && notes.filter((body) => times(body).includes(all.at(-1))).some(wakes)) return leave("its time has passed, which brings somebody by itself");
   const told = new Set(mine.flatMap(({ body }) => body?.match(FINISHED)?.[1].split(" ") ?? []));
-  const asks = mine.filter(({ body }) => body?.includes(NO_TIME));
+  const asks = mine.filter((c) => c.body?.includes(NO_TIME) && c.created_at >= labelled);
   // Once for what has finished, whoever puts which time beside it afterwards. Three times for no time, at least a day apart.
   if (finished ? names.every((name) => told.has(name)) : asks.length >= ASKS.length || asks.some((c) => Date.parse(now) - Date.parse(c.created_at) < DAY_MS)) return leave("a look has been asked for");
   if (Date.parse(now) - Date.parse(labelled) < GRACE_MS) return leave("the label has only just gone on");
   if (!["free", "lapsed"].includes(claim.state)) return leave(claim.state === "claimed" ? "somebody has it" : `who has it couldn't be read: ${claim.error}`);
   // A release kept in git isn't among the comments, and it's the newest word.
-  if (times(claim.says).some((time) => isAhead(time, now))) return leave("its last release gives a time");
-  if (finished) return waitsIn(claim.says).length ? leave("its last release says what it waits for") : { act: LOOK, why: "what it waits for has finished", names };
+  if (times(claim.says).length) return leave("its last release gives a time");
+  if (finished) return waitsIn(claim.says).length || prose(claim.says).some((line) => PERSON.test(line) || SAY_SO.test(line) || /\bneeds?\b/i.test(line)) ? leave("its last release may say more") : { act: LOOK, why: "what it waits for has finished", names };
   const people = notes.flatMap((body) => prose(body).filter((line) => PERSON.test(line) && !waitsIn(line).length));
   const waits = [issue.body, ...comments.filter((c) => !ours(c) && !isClaim(c) && writes(c)).map(({ body }) => body), claim.says].flatMap(waitsIn);
   return { act: LOOK, why: "no time", waits: [...people.slice(-2), ...waits.slice(-4)], asked: asks.length };
@@ -156,6 +161,7 @@ async function pages(path, read) {
   const all = [];
   for (let page = 1; ; page++) {
     const batch = await read(`${path}${path.includes("?") ? "&" : "?"}per_page=100&page=${page}`);
+    if (!Array.isArray(batch)) throw new Error("transient: GitHub's answer was cut off");
     all.push(...batch);
     if (batch.length < 100) return all;
   }
@@ -214,9 +220,10 @@ export async function sweep({ now = new Date().toISOString(), read = gh, write =
     if (!labelled) return { act: LEAVE, why: "when the label went on couldn't be read", failed: true };
     const again = judge({ ...facts, labelled, claim: { state: "free" } });
     if (again.act === LEAVE) return again;
+    if (left <= 0) return { act: LEAVE, why: NEXT_RUN };
     const got = judge({ ...facts, labelled, claim: await claimOf(issue.repo, issue.number) });
     if (got.act === LEAVE || dry) return got;
-    if (left-- <= 0) return { act: LEAVE, why: `this run has asked ${MAX_WRITES} times, so the next one does it` };
+    if (left-- <= 0) return { act: LEAVE, why: NEXT_RUN };
     const fresh = await read(path);
     if (fresh.state !== "open" || fresh.updated_at !== issue.updated_at) return { act: LEAVE, why: "it changed while this was reading it" };
     await write(`${path}/comments`, comment(got, now));

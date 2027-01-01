@@ -60,9 +60,10 @@ test("whichever comes first: what it names has finished, and the time is still a
 
 test("a wait that's half over keeps its time (ourostack/ouro-ui#7871)", () => {
   for (const line of ["Start once #12 is in a core release and this kit draws the list.", "#12 merging and being released ends the wait.", "The wait ends when a release has #12.", "Ends when #12 or what replaces it merges.",
-    "The wait ends when #12 merges and somebody has tried it.", "Waits for #12.\nIt also waits for the 2.0 release."]) assert.equal(judged(line + AHEAD, [], TWELVE).act, LEAVE, line);
+    "The wait ends when #12 merges and somebody has tried it.", "Waits for #12.\nIt also waits for the 2.0 release.", "Waits for #12; then the 2.0 release.", "Waits for #12\nand the 2.0 release."]) assert.equal(judged(line + AHEAD, [], TWELVE).act, LEAVE, line);
   const other = said("It waits for the private count.\nLook again by: 2027-01-06T10:00Z");
   assert.equal(judged("A fix.", [said(`The wait ends when #12 merges.${AHEAD}`), other], TWELVE).act, LEAVE, "another time is ahead too");
+  assert.equal(judged("A fix.", [said(`The wait ends when #12 merges.${AHEAD}`), said("It also waits for the key.")], TWELVE).act, LEAVE, "said later, with no time");
 });
 
 test("a number that's only mentioned isn't what it waits for (ourostack/desk#4322)", () => {
@@ -72,7 +73,7 @@ test("a number that's only mentioned isn't what it waits for (ourostack/desk#432
 });
 
 test("a date a person gave stays, whatever merges", () => {
-  for (const line of ["A person set this date.", "Sam said the 5th.", "The owner asked for that day.", "Sam's date.", "Per Sam.", "Sam has asked for that day.", "Sam: not before the 5th.", "writer asked for that date."])
+  for (const line of ["A person set this date.", "Sam said the 5th.", "The owner asked for that day.", "Sam's date.", "Per Sam.", "Sam has asked for that day.", "Sam: not before the 5th.", "writer asked for that date.", "Sam chose this date.", "This date is at Sam's request.", "Sam: wait until the 5th."])
     assert.equal(judged(`The wait ends when #12 merges.${AHEAD}\n${line}`, [], TWELVE).act, LEAVE, line);
   assert.equal(judged(`The wait ends when #12 merges.${AHEAD}`, [said("Sam said to leave it until the 5th, whatever merges.")], TWELVE).act, LEAVE, "in another comment");
   assert.match(comment(judged("A bug.", [said("Sam said not before the 5th.")]), NOW), /> Sam said not before the 5th/, "with no time, the look passes it on");
@@ -96,6 +97,7 @@ test("somebody's claim, another hold or a claim that couldn't be read keeps it q
     assert.equal(judged("A bug.", [], { labels: [{ name: "waiting" }, { name }] }).act, LEAVE, name);
   assert.equal(judged("A bug.", [], { claim: { state: "free", says: `Released by mac-7: it waits for the key.${AHEAD}` } }).act, LEAVE, "a release kept in git gives the time");
   assert.equal(judged(`Ends when #12 merges.${AHEAD}`, [], { ...TWELVE, claim: { state: "free", says: "Released by mac-7: it waits for the 2.0 release." } }).act, LEAVE, "and is the newest word on what it waits for");
+  for (const says of ["Released by m: Sam said leave it until the 5th.", "Released by m: needs the key first."]) assert.equal(judged(`Ends when #12 merges.${AHEAD}`, [], { ...TWELVE, claim: { state: "free", says } }).act, LEAVE, says);
 });
 
 test("a new time is left alone, and the same finished thing never counts twice", () => {
@@ -116,6 +118,7 @@ test("with still no time it asks three times at most, a day apart, in words Desk
   assert.match(comment(second, NOW), /second time/);
   assert.match(comment(judged("A bug.", [ask(26, 0), ask(28, 1)], old), NOW), /third and last time/);
   assert.equal(judged("A bug.", [ask(24, 0), ask(26, 1), ask(28, 2)], old).act, LEAVE);
+  assert.equal(judged("A bug.", [ask(24, 0), ask(26, 1), ask(28, 2)]).asked, 0, "put on again since");
 });
 
 test("a label that has only just gone on is left, so its writer can say why", () => {
@@ -128,6 +131,10 @@ test("a time is read in each form agents write, and nowhere else", () => {
     assert.deepEqual(times(line), at, line);
   for (const line of ["Look again by: Saturday", "Look again by: 2027-02-31T18:00Z", "```\nLook again by: 2027-01-02T18:00Z\n```", "> Look again by: 2027-01-02T18:00Z", "<!-- Look again by: 2027-01-02T18:00Z -->", "I'll look again by 2027-01-02T18:00Z"])
     assert.deepEqual(times(line), [], line);
+});
+
+test("a note opened inside a code block hides nothing after it", () => {
+  assert.deepEqual(times("```\n<!-- x\n```\nLook again by: 2027-01-02T18:00Z"), ["2027-01-02T18:00Z"]);
 });
 
 test("the words a wait is read from leave out quotes and code", () => {
@@ -161,6 +168,7 @@ test("the pass writes one comment and never touches the label; with writes off i
 });
 
 test("a repository that can't be read stops nothing else", async () => {
+  await assert.rejects(sweep({ now: NOW, read: async () => ({}), log: () => {} }), /transient/, "an answer cut off is GitHub's fault, which only warns");
   const it = world({ failing: "403 API rate limit exceeded" });
   const rows = await it.go();
   assert.deepEqual(rows.map(({ issue: where, failed }) => [where, Boolean(failed)]), [["ourostack/gone", true], [`${REPO}#7`, false]]);
