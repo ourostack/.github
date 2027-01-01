@@ -15,8 +15,9 @@ gh_jq() { # gh_jq <filter> [file]
 }
 # A $STUB_DIR/clock file holds the time, for a test in which it moves.
 [ ! -f "$STUB_DIR/clock" ] || export OURO_PR_NOW="$(cat "$STUB_DIR/clock")"
-# A $STUB_DIR/refuse file holds a pattern: calls that match it are refused, as GitHub does when an allowance runs out.
-if [ -f "$STUB_DIR/refuse" ] && [[ "$*" =~ $(cat "$STUB_DIR/refuse") ]]; then echo "API rate limit already exceeded" >&2; exit 1; fi
+# A $STUB_DIR/refuse file holds a pattern: calls that match it are refused, as GitHub does when an allowance runs out, or with
+# what a $STUB_DIR/refuse-says file says.
+if [ -f "$STUB_DIR/refuse" ] && [[ "$*" =~ $(cat "$STUB_DIR/refuse") ]]; then cat "$STUB_DIR/refuse-says" >&2 2>/dev/null || echo "API rate limit already exceeded" >&2; exit 1; fi
 # A $STUB_DIR/stall file holds part of a call that isn't answered for a minute.
 if [ -f "$STUB_DIR/stall" ] && [[ "$*" == *"$(cat "$STUB_DIR/stall")"* ]]; then sleep 60; exit 1; fi
 # With a $STUB_DIR/comments file, issue 7's comments are kept there as GitHub returns them, and the script's own jq reads them. A
@@ -123,6 +124,8 @@ case "$*" in
       esac
     else echo "ourostack/example main"; fi ;;
   "repo view "*"nameWithOwner"*) echo "ourostack/example" ;;
+  "api repos/ourostack/example --jq .default_branch") cat "$STUB_DIR/default-branch" 2>/dev/null || echo main ;; # main, unless the file names another
+  "api repos/ourostack/example/collaborators/"*"/permission --jq .permission") if [[ "$*" == *"/mallory/"* ]]; then echo read; else echo write; fi ;;
   "api repos/ourostack/example --jq .full_name") echo "ourostack/example" ;;
   "api repos/ourostack/example --jq "*.default_branch*) echo "ourostack/example main false" ;;
   # The branch's own pull request over REST, from $STUB_DIR/rest-own.
@@ -134,7 +137,9 @@ case "$*" in
   "api user "*) # by-folder: a gh that picks the account by the folder's repository
     if [ -f "$STUB_DIR/by-folder" ] && [[ $(git remote get-url origin 2>/dev/null) != https://github.com/ourostack/example.git ]]; then echo somebody-else; else echo alice; fi ;;
   "api -i rate_limit") printf 'HTTP/2.0 200 OK\r\nDate: %s\r\n\r\n{}\n' "$(jq -nr '(env.OURO_PR_NOW // "1800000000") | tonumber | strftime("%a, %d %b %Y %H:%M:%S GMT")')" ;;
-  "api --method GET repos/ourostack/example/activity "*) cat "$STUB_DIR/pushed-at" ;;
+  # An "activity" file has the pushes as GitHub returns them, and the script's own jq reads it.
+  # An "activity-by-ref" file has them for each branch, and none for any other.
+  "api --method GET repos/ourostack/example/activity "*) if [ -f "$STUB_DIR/activity-by-ref" ]; then all=$*; ref=${all#*ref=refs/heads/}; jq --arg ref "${ref%% -F *}" '.[$ref] // []' "$STUB_DIR/activity-by-ref" | gh_jq "${@: -1}"; elif [ -f "$STUB_DIR/activity" ]; then gh_jq "${@: -1}" <"$STUB_DIR/activity"; else cat "$STUB_DIR/pushed-at"; fi ;;
   "api --method GET repos/ourostack/example/issues/"*"/comments "*) ;;
   "api --method POST repos/ourostack/example/issues/"*"/comments "*"<!-- ouro-claim: "*)
     printf '%s' "${@: -1}" >"$STUB_DIR/posted"
@@ -214,7 +219,7 @@ case "$*" in
       echo '{"number":8,"state":"OPEN","url":"https://github.com/ourostack/example/pull/8","baseRefName":"main"}' | gh_jq "${@: -1}"
       exit
     fi
-    [ -f "$STUB_DIR/pr" ] || exit 1
+    [ -f "$STUB_DIR/pr" ] || { echo "no pull requests found for branch \"$3\"" >&2; exit 1; }
     if [[ "$*" == *"headRefOid,changedFiles,statusCheckRollup"* || "$*" == *"headRefOid,statusCheckRollup"* ]]; then
       if [ -f "$STUB_DIR/late-check" ] || [ -f "$STUB_DIR/moved-base" ]; then
         n=$(($(cat "$STUB_DIR/workflow-reads" 2>/dev/null || echo 0) + 1)); echo "$n" >"$STUB_DIR/workflow-reads"
