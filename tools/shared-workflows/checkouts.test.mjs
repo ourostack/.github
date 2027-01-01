@@ -188,3 +188,19 @@ test("a pull request runs nothing that reads every repository on this repository
   // A tool that moved would no longer be found anywhere, and this would pass without looking.
   for (const tool of Object.keys(readsEverything)) assert.ok(files.some((f) => jobs(f).some((job) => steps(job).some((s) => s.includes(tool)))), `no workflow runs ${tool}`);
 });
+
+// A push to main here comes every few minutes in a busy hour, and each was running the live brand audit and reading every
+// caller's workflow, though the schedule does both every 30 minutes and a day: seven pushes in an hour on 1 January made about
+// 1,400 calls. So a push runs none of these either.
+const readsOnPush = { ...readsEverything, "brand/tools/converge.mjs": 160, "tools/red-main/callers.mjs": 33 };
+const skipsPushes = (cond) => Boolean(cond) && (/github\.event_name != 'push'/.test(cond) || /github\.event\.schedule ==/.test(cond)
+  || (/github\.event_name == '(?!push')/.test(cond) && !/github\.event_name == 'push'/.test(cond)));
+
+test("a push to main runs nothing that reads every repository on this repository's shared hourly allowance", () => {
+  const onPush = files.filter((f) => trigger(f, "push") !== undefined && !/branches-ignore|branches: \[(?!main\])/.test(trigger(f, "push")));
+  const found = onPush.flatMap((f) => jobs(f).filter((job) => !skipsPushes(line(header(job), "if")))
+    .flatMap((job) => steps(job).filter((s) => !skipsPushes(line(s, "if"))))
+    .flatMap((s) => Object.keys(readsOnPush).filter((tool) => s.includes(tool)).map((tool) => `${f}: ${tool}`)));
+  assert.deepEqual(found, []);
+  for (const tool of Object.keys(readsOnPush)) assert.ok(files.some((f) => jobs(f).some((job) => steps(job).some((s) => s.includes(tool)))), `no workflow runs ${tool}`);
+});
