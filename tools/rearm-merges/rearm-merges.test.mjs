@@ -1840,7 +1840,7 @@ test("a dropped PR isn't offered while somebody is on it, it's on hold, or a box
     ["an old commit, force-pushed less than an hour ago", { forcePushed: { nodes: [{ createdAt: "2026-12-29T02:30:00Z" }] } }],
     ["its writer said something less than an hour ago, before the drop", and(writer("Nearly there.", "2026-12-29T01:30:00Z")), { now: "2026-12-29T02:05:00Z" }],
     ["somebody else took it out", { lastMove: { nodes: [{ __typename: "RemovedFromMergeQueueEvent", createdAt: "2026-12-29T02:00:00Z", actor: { login: "somebody" } }] } }],
-    ["it failed its own tests", and(keeperSaid("<!-- ourostack:rearm-merges:own-tests -->", "2026-12-29T01:59:58Z"))],
+    ["it failed its own tests, and its writer may still be there", and(keeperSaid("<!-- ourostack:rearm-merges:own-tests -->", "2026-12-29T01:59:58Z")), { now: "2026-12-29T03:55:00Z" }],
     ["a draft", { isDraft: true }],
     ["a fork", { isCrossRepository: true }],
     ["comments that weren't read", { comments: { ...takenOut().comments, totalCount: 101 } }],
@@ -1849,18 +1849,22 @@ test("a dropped PR isn't offered while somebody is on it, it's on hold, or a box
     ["labelled on hold", labels("hold: legal")],
     ["on hold", and(writer("Waiting on a look, because it's new", "2026-12-28T13:00:00Z"))],
     ["to be looked at later", and(writer("Kept.\nLook again by: 2026-12-29T09:00Z\nThe drain looks.", "2026-12-28T13:00:00Z"))],
-    ["claimed, and never released: no box would take it", and(writer(claim("a"), "2026-12-28T12:00:00Z"))],
-    ["assigned: no box would take it", { assignees: { totalCount: 1 } }],
+    ["claimed less than two hours ago", and(writer(claim("a"), "2026-12-29T01:10:00Z"))],
+    ["an older claim, whose holder pushed less than two hours ago", { ...and(writer(claim("a"), "2026-12-28T12:00:00Z")), commits: { nodes: [{ commit: { oid: "n", committedDate: "2026-12-29T01:30:00Z" } }] } }],
+    ["assigned without a claim: a person's", { assignees: { totalCount: 1, nodes: [{ login: "somebody" }] } }],
+    ["assigned to somebody else than who claimed it", { ...and(writer(claim("a"), "2026-12-28T12:00:00Z")), assignees: { totalCount: 2, nodes: [{ login: "somebody" }, { login: "ben" }] } }],
+    ["assigned to more than were read", { ...and(writer(claim("a"), "2026-12-28T12:00:00Z")), assignees: { totalCount: 2, nodes: [{ login: "somebody" }] } }],
+    ["assigned by a claim that was released since", { ...and(writer(claim("a"), "2026-12-28T12:00:00Z"), writer(released("a"), "2026-12-28T12:30:00Z")), assignees: { totalCount: 1, nodes: [{ login: "somebody" }] } }],
     ["an earlier note's time is still to come", and(writer("Look again by: 2026-12-29T09:00Z", "2026-12-28T13:00:00Z"), writer("Look again by: 2026-12-29T01:00Z", "2026-12-28T14:00:00Z"))],
     ["claimed since", and(writer(claim("a"), "2026-12-29T02:10:00Z"))],
     ["its writer said something", and(writer("Settling this now on another branch.", "2026-12-29T02:10:00Z"))],
     ["a repository boxes don't take", {}, { repos: ["o/other"] }],
     ["a repository without the label", {}, { labelId: null }],
     ["its issue has a live claim that is kept as a commit", {}, { refs: { 5: inGit([claim("a"), "2026-12-29T01:30:00Z"]) } }],
-    ["it has such a claim itself, and never released: no box would take it", {}, { refs: { 8: inGit([claim("a"), "2026-12-28T12:00:00Z"]) } }],
-    ["such a claim, with 250 commits after it", {}, { refs: { 8: inGit([claim("a"), "2026-12-28T12:00:00Z"], ...Array(250).fill([`ouro-claim says it\n${claim("a")}`, "2026-12-28T12:30:00Z"])) } }],
+    ["it has such a claim itself", {}, { refs: { 8: inGit([claim("a"), "2026-12-29T01:30:00Z"]) } }],
+    ["such a claim, with 250 commits after it", {}, { refs: { 8: inGit([claim("a"), "2026-12-29T01:30:00Z"], ...Array(250).fill([`ouro-claim says it\n${claim("a")}`, "2026-12-29T01:40:00Z"])) } }],
     ["claimed since, in a commit", {}, { refs: { 8: inGit([claim("a"), "2026-12-29T02:10:00Z"]) } }],
-    ["released in a commit, and claimed again in a comment", and(writer(claim("b"), "2026-12-28T13:00:00Z")), { refs: { 8: inGit([claim("a"), "2026-12-28T12:00:00Z"], [released("a"), "2026-12-28T12:30:00Z"]) } }],
+    ["released in a commit, and claimed again in a comment", and(writer(claim("b"), "2026-12-29T01:30:00Z")), { refs: { 8: inGit([claim("a"), "2026-12-28T12:00:00Z"], [released("a"), "2026-12-28T12:30:00Z"]) } }],
     ["its own claims can't be read", {}, { refs: { 8: Object.assign(new Error("x"), { stderr: "gh: Resource not accessible by integration (HTTP 403)" }) } }],
     ["its issue's claims can't be read", {}, { refs: { 5: Object.assign(new Error("x"), { stderr: "gh: Resource not accessible by integration (HTTP 403)" }) } }],
     ["its issue has a live claim", {}, { issue: [writer(claim("a"), "2026-12-29T01:30:00Z")] }],
@@ -1888,6 +1892,9 @@ test("a dropped PR isn't offered while somebody is on it, it's on hold, or a box
     ["its issue's claim lapsed, whatever a drain asked its holder since", {}, { issue: [writer(claim("a"), "2026-12-28T08:38:00Z"), writer("In hand: I'm following #8.\n\n<!-- ouro-drain-status -->", "2026-12-29T00:30:00Z"), writer("For a: #8 conflicts now. Please settle it.\n\n<!-- ouro-drain-status: ourostack-tooling-drain -->", "2026-12-29T03:00:00Z")] }],
     ["a drain's older note is nobody", and(writer("Please reconcile.\n<!-- ouro-drain-status -->", "2026-12-29T02:10:00Z"))],
     ["what its writer said is an hour old", and(writer("Settling this now.", "2026-12-29T02:10:00Z")), { now: "2026-12-29T03:11:00Z" }],
+    ["a claim that lapsed, though nobody released it (#1411)", and(writer(claim("a"), "2026-12-28T12:00:00Z"))],
+    ["such a claim in a commit, and the assignment it made", { assignees: { totalCount: 1, nodes: [{ login: "somebody" }] } }, { refs: { 8: inGit([claim("a"), "2026-12-28T12:00:00Z"]) } }],
+    ["it failed its own tests two hours ago, and conflicts since", and(keeperSaid("<!-- ourostack:rearm-merges:own-tests -->", "2026-12-29T01:59:58Z")), { now: "2026-12-29T04:05:00Z" }],
     ["a claim that was released", and(writer(claim("a"), "2026-12-28T12:00:00Z"), writer("Released by a.\n\n<!-- ouro-claim-release: a -->", "2026-12-28T12:30:00Z"))],
     ["a claim in a commit that was released", {}, { refs: { 8: inGit([claim("a"), "2026-12-28T12:00:00Z"], [released("a"), "2026-12-28T12:30:00Z"]) } }],
     ["a claim in a comment that was released in a commit", and(writer(claim("a"), "2026-12-28T12:00:00Z")), { refs: { 8: inGit([released("a"), "2026-12-28T12:30:00Z"]) } }],
@@ -1993,6 +2000,15 @@ const droppedOn = (at, over = {}) => dropped({
   timelineItems: { nodes: [{ createdAt: at }] }, lastMove: { nodes: [{ __typename: "RemovedFromMergeQueueEvent", createdAt: at, actor: { login: "ouro-merge-keeper" } }] }, ...over,
 });
 
+test("one that failed its own tests and then conflicts is offered with both said, and those left out are named (#1411)", (t) => {
+  const failed = and(keeperSaid("<!-- ourostack:rearm-merges:own-tests -->", "2026-12-29T01:59:58Z"));
+  const [, [, { b }]] = offers(t, dropped(failed), { now: "2026-12-29T04:05:00Z" });
+  assert.match(b, /^\*\*This is out of the merge queue because its own tests failed there.*also fixes what failed, and then runs `gh ouro-pr merge https:\/\/github\.com\/o\/r\/pull\/8`/);
+  const logs = [];
+  offers(t, dropped({ labels: { nodes: [{ name: "hold" }] } }), { log: (line) => logs.push(line) });
+  assert.match(logs.join("\n"), /didn't look at o\/r#8: on hold/);
+});
+
 test("every one that nobody has is offered, urgent ones first, then the longest wait, ten in a run (#1346)", (t) => {
   const now = "2026-12-29T20:00:00Z";
   const given = (list) => offers(t, list, { now }).filter(([op]) => op === "addLabelsToLabelable").map(([, v]) => v.id);
@@ -2003,7 +2019,7 @@ test("every one that nobody has is offered, urgent ones first, then the longest 
   assert.deepEqual(given([...many, urgent]), ["urgent", "h2", "h3", "h4", "h5", "h6", "h7", "h8", "h9", "h10"]);
   const out = many.map((pr) => ({ ...pr, id: `out-${pr.id}`, ...offeredBy("2026-12-29T19:50:00Z") }));
   assert.deepEqual(given([...out, at(13)]), ["h13"], "however many offers wait for a box already");
-  const claim = writer("Claimed by a: building this now.\n\n<!-- ouro-claim: a -->", "2026-12-28T12:00:00Z");
+  const claim = writer("Claimed by a: building this now.\n\n<!-- ouro-claim: a -->", "2026-12-29T19:00:00Z");
   assert.deepEqual(given([...many.map((pr) => ({ ...pr, ...and(claim) })), at(13)]), ["h13"], "taken ones use up none of the ten");
 });
 

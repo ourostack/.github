@@ -337,7 +337,7 @@ export function needsChecksRestart(pr, now = Date.now()) {
 const QUERY = `query($q:String!,$first:Int!,$after:String){search(query:$q,type:ISSUE,first:$first,after:$after){
   pageInfo{hasNextPage endCursor}
   nodes{... on PullRequest{id number title body url createdAt baseRefName headRefName isDraft isCrossRepository isInMergeQueue mergeQueue{configuration{mergeMethod}} mergeable mergeStateStatus reviewDecision
-    author{login} labels(first:20){nodes{name}} assignees(first:1){totalCount}
+    author{login} labels(first:20){nodes{name}} assignees(first:10){totalCount nodes{login}}
     repository{nameWithOwner squashMergeAllowed mergeCommitMessage squashMergeCommitMessage defaultBranchRef{name}}
     closingIssuesReferences(first:5){nodes{title labels(first:20){nodes{name}}}}
     reviewThreads(last:50){nodes{isResolved}}
@@ -1483,6 +1483,14 @@ const endedAt = (pr) => Date.parse((pr.unlabelled?.nodes ?? []).findLast((e) => 
 const cantReplay = (pr, now) => pr.mergeable === "MERGEABLE" && keeperSaid(pr, replayMarker(headCommit(pr)?.oid)).length > 0 && leftToKeeper(pr, now);
 const isOutWithConflict = (pr, now) => (pr.mergeable === "CONFLICTING" && (leftToKeeper(pr, now, QUEUE_DROP) || isShutOut(pr))) || cantReplay(pr, now);
 
+// Taken out for failing its own tests, which is its writer's to fix, and then main moved into it. With its writer gone it lay there for good
+// (ourostack/ouroboros#5342 and #5854), so a box gets it after twice the usual quiet. A script can't fix a test, so settle.mjs leaves it.
+function failedAndConflicts(pr, now) {
+  const last = pr.lastMove?.nodes?.[0], out = Date.parse(last?.createdAt);
+  return pr.mergeable === "CONFLICTING" && !pr.isDraft && !pr.autoMergeRequest && !pr.isInMergeQueue && !standingWaits(pr).length && droppedBy(pr)
+    && keeperSaid(pr, OWN_TESTS_MARKER).some((c) => Date.parse(c.createdAt) >= out - 5 * 60 * 1000) && now - Math.max(touchedAt(pr), out) >= SIGN_MS;
+}
+
 // Whether settle.mjs may try it: out with a conflict, and nobody touched it in the last hour or is on it. An offer to a Dev Box stops nothing,
 // because a box that has begun shows in its claim. settle.mjs reads the claims on the PR itself, from git, just before it makes its own.
 export function mayTryToSettle(pr, now = Date.now()) {
@@ -1494,7 +1502,7 @@ export function mayTryToSettle(pr, now = Date.now()) {
 // Out of the queue with a conflict: the keeper dropped it, GitHub did for one of QUEUE_DROP, or it can't get in. Nobody has touched it for an hour, or said anything on it
 // that stops an offer. takenHere looks for a claim, because one may be kept as a commit, which takes a read of its own.
 function lies(pr, now) {
-  if (!isOutWithConflict(pr, now)) return false;
+  if (!isOutWithConflict(pr, now) && !failedAndConflicts(pr, now)) return false;
   const touched = touchedAt(pr), moved = Date.parse(pr.lastMove?.nodes?.[0]?.createdAt) || 0;
   if (now - (settlesItself(pr) ? Math.max(touched, moved) : touched) < QUIET_MS) return false;
   // What makes it news since the last offer: a push, a drop, auto-merge turned on, or the keeper ending that offer because the conflict was gone.
@@ -1574,7 +1582,7 @@ function showsSomebody(pr, from, now) {
   const said = comments(pr);
   const dependencyNote = dependencyRelease(pr, said)?.released;
   const available = dependencyNote ? said.filter((comment) => comment !== dependencyNote) : said;
-  return Boolean(pr.assignees?.totalCount) || isPutOff(available, now) || isTalkedOf(available, from, now);
+  return isPutOff(available, now) || isTalkedOf(available, from, now);
 }
 
 const ISSUE_COMMENTS = `query($owner:String!,$name:String!,$n:Int!){repository(owner:$owner,name:$name){issue(number:$n){comments(last:100){nodes{body createdAt updatedAt authorAssociation author{login}}}}}}`;
@@ -1610,9 +1618,16 @@ function issueComments(repo, n, read = gql, claims = commitClaims) {
   return inOrder([...said, ...claims(repo, n)]);
 }
 
-// Whether somebody has the PR itself. A box takes no PR with a claim nobody released, however old.
+// Whether somebody has the PR itself. A claim lapses two hours after it or the last push, for boxes too since ms-desk's pickup of 1 January 2027.
+// `gh ouro-pr claim` also assigns the account all agents share, and a worker that is gone never undoes that, so an assignment goes with the claim
+// of that account. Without a claim, or to anybody else, it's a person's, and no box takes it (#1411).
 export function takenHere(pr, now, kept = commitClaims(pr.repository.nameWithOwner, pr.number)) {
-  if (claimOn(inOrder([...comments(pr), ...kept]))) return "it has a claim nobody released";
+  const said = inOrder([...comments(pr), ...kept]);
+  const claim = claimOn(said);
+  if (claim && (now - Math.max(claim.at, pushedAt(pr)) < SIGN_MS || claim.wait?.until > now)) return "it has a live claim";
+  const holder = claim && said.findLast((c) => c.body.includes(`<!-- ouro-claim: ${claim.session} -->`))?.author?.login;
+  const assigned = pr.assignees?.nodes ?? [];
+  if (pr.assignees?.totalCount && !(holder && assigned.length === pr.assignees.totalCount && assigned.every(({ login }) => login === holder))) return "it's assigned, and not by a claim";
   return isPutOff(kept, now) || isTalkedOf(kept, signsFrom(pr, now), now) ? "somebody was on it since" : null;
 }
 
@@ -1690,6 +1705,7 @@ function offerText(pr, numbers, failed = false) {
   }
   return [
     pr.autoMergeRequest ? `**This conflicts with ${base}, so it can't get into the merge queue, even with auto-merge on. Nobody seems to be on it, so it's offered to a Dev Box.**`
+      : failedAndConflicts(pr, Date.now()) ? `**This is out of the merge queue because its own tests failed there, as an earlier comment says, and now it conflicts with ${base} too. Nobody seems to be on it, so it's offered to a Dev Box. Whoever takes it also fixes what failed, and then runs \`gh ouro-pr merge https://github.com/${pr.repository.nameWithOwner}/pull/${pr.number}\`, because the keeper doesn't queue it again by itself.**`
       : cantReplay(pr, Date.now()) ? `**This is out of the merge queue, which can't replay one of its commits on ${base}, and nobody seems to be on it, so it's offered to a Dev Box. An earlier comment names the commit and says how to settle it.**`
       : `**This is out of the merge queue and conflicts with ${base}, and nobody seems to be on it, so it's offered to a Dev Box.**`,
     offerSteps(pr, clashNotes(pr).length > 0),
@@ -1848,6 +1864,8 @@ export function offerDropped(prs, { now = Date.now(), dryRun = false, log = cons
       log(`${dryRun ? "would offer" : "offered"} ${label(pr)} to a Dev Box: ${pr.isInMergeQueue ? "queued behind one it conflicts with" : isBroken(pr) ? "a script settled it, and it failed after that" : pr.autoMergeRequest ? "auto-merge is on, but it conflicts" : `out of the queue since ${new Date(since(pr)).toISOString()}`}, and nobody is on it`);
     });
   }
+  const left = prs.filter((pr) => repos.includes(pr.repository?.nameWithOwner) && !labelled(pr, [BOX_LABEL]) && !lying.includes(pr) && (isOutWithConflict(pr, now) || failedAndConflicts(pr, now)));
+  if (left.length) log(`didn't look at ${left.map(label).join(", ")}: on hold, to be looked at later, offered before, or touched or written on lately`);
   if (lying.length) log(`${lying.length} PR(s) conflict and had no offer; ${offered.length} got one now, beside ${offers.length - over.length} offered before.`);
   return { offered: offered.length, failed };
 }

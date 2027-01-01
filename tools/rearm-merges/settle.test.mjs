@@ -222,7 +222,7 @@ test("who may be tried: out with a conflict and quiet, offered to a box or not",
   const offered = { labels: { nodes: [{ name: "dev-box" }] }, comments: { totalCount: 1, nodes: [{ author: { login: "ouro-merge-keeper" }, body: "<!-- ourostack:rearm-merges:offered -->", createdAt: ago(0.1) }] } };
   assert.equal(mayTryToSettle(pr, now), true);
   assert.equal(mayTryToSettle({ ...pr, ...offered }, now), true);
-  for (const no of [{ mergeable: "MERGEABLE" }, { isDraft: true }, { isInMergeQueue: true }, { isCrossRepository: true }, { files: { totalCount: 101 } }, { mergeQueue: null }, { labels: { nodes: [{ name: "hold" }] } }, { assignees: { totalCount: 1 } },
+  for (const no of [{ mergeable: "MERGEABLE" }, { isDraft: true }, { isInMergeQueue: true }, { isCrossRepository: true }, { files: { totalCount: 101 } }, { mergeQueue: null }, { labels: { nodes: [{ name: "hold" }] } },
     { commits: { nodes: [{ commit: { oid: "b", committedDate: ago(0.5) } }] } }, { author: { login: "ouro-current" } },
     { comments: { totalCount: 1, nodes: [{ body: "I'm on this", createdAt: ago(0.5), authorAssociation: "MEMBER" }] } }])
     assert.equal(mayTryToSettle({ ...pr, ...no }, now), false, JSON.stringify(no));
