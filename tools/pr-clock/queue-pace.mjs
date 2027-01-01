@@ -22,19 +22,13 @@ export const CHECK_FIELDS = `pageInfo{hasNextPage endCursor} nodes{__typename
 const COMMIT = `oid author{name} parents(first:2){totalCount nodes{oid}} statusCheckRollup{contexts(first:100){${CHECK_FIELDS}}}`;
 
 /** Read both kinds of branch protection; an absent legacy rule is normal, an unreadable rule isn't. */
-export async function requiredChecks(repo, branch, call, run) {
+export async function requiredChecks(repo, branch, call) {
   const rules = await call(`/repos/${repo}/rules/branches/${encodeURIComponent(branch)}`);
   let protection;
   try {
     protection = await call(`/repos/${repo}/branches/${encodeURIComponent(branch)}/protection/required_status_checks`);
   } catch (err) {
-    if (/: 403 .*Resource not accessible by integration/.test(err.message) && run) {
-      const [owner, name] = repo.split("/");
-      const data = await run(`query{repository(owner:${JSON.stringify(owner)},name:${JSON.stringify(name)}){ref(qualifiedName:${JSON.stringify(`refs/heads/${branch}`)}){branchProtectionRule{requiredStatusCheckContexts}}}}`);
-      const contexts = data?.repository?.ref?.branchProtectionRule?.requiredStatusCheckContexts;
-      if (!Array.isArray(contexts)) throw err;
-      protection = { contexts };
-    } else if (!/: 404 /.test(err.message)) throw err;
+    if (!/: 404 /.test(err.message)) throw err;
   }
   return [
     ...rules.filter((r) => r.type === "required_status_checks").flatMap((r) => r.parameters.required_status_checks.map((c) => ({ context: c.context, app_id: c.integration_id }))),
@@ -142,7 +136,7 @@ export async function finishedPace(repo, branch, prs, now, run, call) {
   const candidates = prs.filter((p) => p.baseRefName === branch && p.autoMergeRequest && !p.isDraft
     && p.mergeable === "MERGEABLE" && p.mergeStateStatus === "BEHIND"
     && !["CHANGES_REQUESTED", "REVIEW_REQUIRED"].includes(p.reviewDecision));
-  const required = candidates.length ? await requiredChecks(repo, branch, call, run) : [];
+  const required = candidates.length ? await requiredChecks(repo, branch, call) : [];
   const entries = [];
   for (const pr of candidates) {
     if (!required.length) break;
