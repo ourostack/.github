@@ -50,6 +50,16 @@ export function configFor({ repositories, hostname, agent, version, own: { repos
   }
 }
 
+/** On Windows something can hold a new folder for a moment, and then it can't be renamed yet. */
+export function rename(from, to, move = renameSync) {
+  for (let n = 1; ; n++) {
+    try { return move(from, to) } catch (error) {
+      if (n === 60 || !["EPERM", "EACCES", "EBUSY"].includes(error.code)) throw error
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 500)
+    }
+  }
+}
+
 function main() {
   const home = process.env.DEV_BOX_WORK_HOME ?? path.join(process.env.LOCALAPPDATA ?? path.join(os.homedir(), ".local", "state"), "dev-box-work")
   const desk = path.join(home, "desk")
@@ -71,7 +81,7 @@ function main() {
       // Renamed once it's whole, so a clone that was cut off is made again.
       const fresh = `${desk}.new`
       rmSync(fresh, { recursive: true, force: true })
-      if (git("clone", "-q", "--depth", "1", "--branch", process.env.DEV_BOX_DESK_BRANCH ?? "release", DESK, fresh)) renameSync(fresh, desk)
+      if (git("clone", "-q", "--depth", "1", "--branch", process.env.DEV_BOX_DESK_BRANCH ?? "release", DESK, fresh)) rename(fresh, desk)
     }
     const ownFile = path.join(home, "box.json")
     const own = existsSync(ownFile) ? JSON.parse(readFileSync(ownFile, "utf8")) : {}
