@@ -231,6 +231,7 @@ for (const { says, comments, pushed, fails = [], asks, is, main: name = "main" }
   }), () => {});
   assert.match(m.who, { live: /has it/, lapsed: /stopped/, unknown: /^could not read its issues$/ }[is]);
   if (asks) assert.deepEqual(asked.sort(), [...asks].sort());
+});
 
 test("a \"Main red: ...\" issue counts without the label, and its claim is read", async () => {
   const titled = { title: "Main red: the soak lost the reader's place" };
