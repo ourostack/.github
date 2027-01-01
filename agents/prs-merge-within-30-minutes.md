@@ -48,6 +48,8 @@ Private repositories on a free plan have no auto-merge. There `gh ouro-pr` says 
 
 They also warn when a commit doesn't apply to the target by itself, and name it and the files. GitHub can call such a pull request mergeable when a later commit undoes the change that conflicts (#1115). The check needs a clone of the repository with its whole history. Once queued, `gh ouro-pr status` and `gh ouro-pr watch` say when GitHub calls the entry `UNMERGEABLE`. None of this stops anything from merging.
 
+Once the queue has dropped such a pull request, `rearm-merges` names the commit and the files on it and doesn't put it back until every commit applies (#1433). One it can't test, such as a branch that holds a merge commit, goes back as before.
+
 #### A conflict keeps its pull request
 
 If the queue merges with `MERGE` or `SQUASH`, or there is no queue, merge the target into the branch and push normally. The rest of this is for a queue that uses REBASE.

@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { mock, test } from "node:test";
 import { recordText } from "../queue-flakes/queue-flakes.mjs";
-import { baseConflictChecker, checkBaseConflict } from "./base-conflicts.mjs";
+import { baseConflictChecker, checkBaseConflict, replayConflict } from "./base-conflicts.mjs";
 import { queueClashes } from "./queue-clashes.mjs";
 import { addsTest, blamedByAMac, failsItsOwnTests as judgeQueue, jobLogPath, removals, removeOwnFailures, saysChance, whatFailed, whyItLeft } from "./own-tests.mjs";
 import {
@@ -2427,6 +2427,108 @@ test("the checker fetches a blobless local remote and detects a real conflict", 
   } finally {
     checker.close();
   }
+});
+
+test("a branch that merges cleanly but has a commit the REBASE queue can't replay is a conflict, and the commit is named (#1433)", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "keeper-origin-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const git = (...args) => execFileSync("git", ["-C", dir, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+  git("init", "-q");
+  git("config", "user.name", "Test");
+  git("config", "user.email", "test@example.com");
+  git("config", "uploadpack.allowFilter", "true");
+  const commit = (files) => {
+    for (const [name, text] of Object.entries(files)) writeFileSync(join(dir, name), text);
+    git("add", ".");
+    git("commit", "-qm", "c");
+    return git("rev-parse", "HEAD");
+  };
+  const initial = commit({ "a file": "0", other: "0" });
+  const base = commit({ "a file": "main" });
+  git("update-ref", "refs/heads/main", base);
+  let number = 0;
+  const queued = (head, over = {}) => {
+    git("update-ref", `refs/pull/${++number}/head`, head);
+    return entry({ baseOid: base, queueMethod: "REBASE", state: "UNMERGEABLE", ...over }, { id: `P${number}`, number, headRefOid: head });
+  };
+  git("checkout", "-q", "--detach", initial);
+  commit({ other: "1" });
+  const culprit = commit({ "a file": "topic" });
+  const undone = commit({ "a file": "0" }); // as a whole it only changes `other`
+  git("checkout", "-q", "--detach", initial);
+  const single = commit({ other: "1" });
+  const several = commit({ other: "2" });
+  git("checkout", "-q", "--detach", undone);
+  git("merge", "-q", "--no-ff", "-m", "merge", git("commit-tree", `${initial}^{tree}`, "-p", initial, "-m", "side"));
+  const merged = git("rev-parse", "HEAD");
+
+  const entries = [queued(undone), queued(undone, { queueMethod: "MERGE" }), queued(single), queued(several), queued(merged), queued(undone, { state: null, dropped: true })];
+  const local = (args) => args[0] === "remote" && args[1] === "add" ? [...args.slice(0, -1), `file://${dir}`] : args;
+  const checker = baseConflictChecker(entries, { token: "", runGit: (cwd, args, timeout, env) =>
+    spawnSync("timeout", ["-k", "1s", `${timeout / 1000}s`, "git", "-C", cwd, ...local(args)], { env, stdio: "ignore" }).status });
+  try {
+    assert.deepEqual(entries.map((e) => checker.check(e)), ["conflict", "clean", "clean", "clean", "clean", "conflict"]);
+    const found = { commit: culprit, files: ["a file"] };
+    assert.deepEqual(entries.map((e) => checker.culprit(e)), [found, undefined, undefined, undefined, undefined, found]);
+  } finally {
+    checker.close();
+  }
+  assert.equal(replayConflict(dir, base, undone, { deadline: Date.now() - 1 }), undefined, "no time left is no conflict");
+});
+
+const CULPRIT = { commit: "2".repeat(40), files: ["Cargo.toml"] };
+const unreplayable = (over = {}) => takenOut({
+  ...byGitHub("merge_conflict"), mergeQueue: { configuration: { mergeMethod: "REBASE" } }, headRefName: "lane/fix", url: "https://github.com/o/r/pull/8",
+  messages: { nodes: ["one", "two"].map((message) => ({ commit: { message, author: { name: "A", email: "a@example.com" } } })) },
+  commits: { nodes: [{ commit: { oid: "new", committedDate: "2026-12-28T20:00:00Z", statusCheckRollup: { state: "SUCCESS", contexts: { totalCount: 3 } } } }] }, ...over,
+});
+function look(t, pr, { culprit = CULPRIT, prior = [], ...opts } = {}) {
+  const asked = [];
+  const writes = recordMutations(t, (query) => /mergeQueueEntry/.test(query)
+    ? { node: { state: "OPEN", isInMergeQueue: false, headRefOid: "new", baseRefName: "main", baseRef: { target: { oid: "base" } } } }
+    : { node: { comments: { nodes: prior.map((body) => ({ body })) } } });
+  const replayChecker = (entries) => ({ check: (e) => (asked.push(e), culprit ? "conflict" : "clean"), culprit: () => culprit, close: () => {} });
+  processPrs([pr], new Set(), { log: () => {}, replayChecker, ...opts });
+  return { writes, asked };
+}
+
+test("one dropped because the queue can't replay a commit is told which, once, and isn't queued again (#1433)", (t) => {
+  const { writes, asked } = look(t, unreplayable());
+  assert.deepEqual(writes.map(([op]) => op), ["addComment"]);
+  const { b: text } = writes[0][1];
+  assert.match(text, new RegExp(`${CULPRIT.commit} conflicts there in \`Cargo\\.toml\``));
+  assert.match(text, /make it one commit on the latest `main` \(`git fetch origin && git reset --soft "\$\(git merge-base HEAD origin\/main\)" && git commit && git rebase origin\/main`\)/);
+  assert.match(text, /`git push --force-with-lease=lane\/fix:<the commit you last pushed> origin lane\/fix`.*After a push here, the merge keeper then turns auto-merge back on/);
+  assert.deepEqual([asked[0].repo, asked[0].base, asked[0].baseOid, asked[0].dropped, asked[0].pullRequest.headRefOid], ["o/r", "main", "base", true, "new"]);
+  assert.deepEqual(look(t, unreplayable(), { prior: [text] }).writes, [], "told once for this head");
+  assert.equal(look(t, unreplayable(), { prior: [text.replace("replay:new", "replay:old")] }).writes.length, 1, "told again after a push that didn't settle it");
+  const twice = { timelineItems: { nodes: ["2026-12-28T21:00:00Z", "2026-12-29T02:00:00Z"].map((createdAt) => ({ createdAt })) } };
+  assert.equal(look(t, unreplayable(twice)).writes.length, 1, "one dropped twice hears why too");
+  assert.deepEqual(look(t, unreplayable(), { dryRun: true }).writes, []);
+  const unwritable = look(t, unreplayable({ files: { totalCount: 101, nodes: [] } })).writes;
+  assert.equal(unwritable.length, 1, "one comment, not a second that says to queue it as it is");
+  assert.match(unwritable[0][1].b, /After a push here, the merge keeper can't queue it again.*Once it's ready and its checks pass, run `gh ouro-pr merge/);
+});
+
+test("one the queue can replay, or that needs no such test, goes back as before (#1433)", (t) => {
+  const back = ({ writes, asked }) => [writes.map(([op]) => op), asked.length];
+  assert.deepEqual(back(look(t, unreplayable(), { culprit: null })), [["enablePullRequestAutoMerge"], 1], "every commit applies");
+  const broken = () => ({ check: () => { throw new Error("no space left"); }, culprit: () => undefined, close: () => {} });
+  assert.deepEqual(back(look(t, unreplayable(), { replayChecker: broken })), [["enablePullRequestAutoMerge"], 0], "a test that fails doesn't end the pass");
+  const one = { messages: { nodes: [{ commit: { message: "one", author: { name: "A", email: "a@example.com" } } }] } };
+  assert.deepEqual(back(look(t, unreplayable(one))), [["enablePullRequestAutoMerge"], 0], "one commit");
+  assert.deepEqual(back(look(t, unreplayable({ mergeQueue: { configuration: { mergeMethod: "MERGE" } } }))), [["enablePullRequestAutoMerge"], 0], "a MERGE queue");
+  assert.deepEqual(back(look(t, unreplayable({ isInMergeQueue: true }))), [[], 0], "still queued: the queue pass looks at it");
+});
+
+test("a queued one that GitHub can't build because of one commit leaves the queue and is told which (#1433)", (t) => {
+  const e = entry({ state: "UNMERGEABLE", queueMethod: "REBASE", baseOid: "base" }, { headRefOid: "new", headRefName: "lane/fix", url: "https://github.com/o/r/pull/7" });
+  const writes = recordMutations(t, (query) => /mergeQueueEntry/.test(query)
+    ? { node: { state: "OPEN", isInMergeQueue: true, headRefOid: "new", baseRefName: "main", baseRef: { target: { oid: "base" } } } }
+    : { node: { comments: { nodes: [{ body: "<!-- ourostack:rearm-merges:dequeued -->" }] } } });
+  processQueue([e], { checker: { check: () => "conflict", culprit: () => CULPRIT, close: () => {} }, log: () => {} });
+  assert.deepEqual(writes.map(([op]) => op), ["dequeuePullRequest", "addComment"], "also when it was told of another conflict before");
+  assert.match(writes[1][1].b, /conflicts there in `Cargo\.toml`/);
 });
 
 test("an entry GitHub can't build is tested against those ahead, and stays in the queue (#1156)", (t) => {

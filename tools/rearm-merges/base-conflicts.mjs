@@ -47,31 +47,58 @@ export function checkBaseConflict(dir, base, head, { queueMethod, deadline = Dat
   return `merge-tree=${merge}, replay=${replay} (disagreement or check failed)`;
 }
 
+const read = (dir, args, timeout, env) => timeout <= 0 ? { status: null, stdout: "" }
+  : spawnSync("timeout", ["-k", "1s", `${timeout / 1000}s`, "git", "-C", dir, ...args], { env, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+
+// A REBASE queue replays each commit on the base by itself, so it can't merge a branch that merges cleanly as a whole if one of them
+// doesn't apply there. GitHub still calls that one mergeable, and its queue dropped ourostack/ouroboros#5613 seven times (#1433).
+// Returns the first such commit and the files it conflicts in, null, or undefined when it couldn't try them all. A branch of one commit
+// replays exactly when it merges, and one with a merge commit isn't judged, because the queue leaves merge commits out. `gh ouro-pr`
+// tests each commit the same way in replay_conflict, but there it tries such a branch too, and only warns.
+export function replayConflict(dir, base, head, { deadline = Date.now() + COMMAND_BUDGET_MS, env = process.env, now = Date.now, readGit = read } = {}) {
+  const run = (args) => readGit(dir, args, Math.min(COMMAND_BUDGET_MS, deadline - now()), env);
+  const list = run(["rev-list", "--reverse", "--topo-order", "--parents", `${base}..${head}`]);
+  if (list.status !== 0) return undefined;
+  const commits = list.stdout.trim().split("\n").map((line) => line.split(" "));
+  if (commits.length < 2 || commits.some((ids) => ids.length !== 2)) return null;
+  let onto = base;
+  for (const [commit, parent] of commits) {
+    const { status, stdout } = run(["merge-tree", "--write-tree", "-z", "--name-only", "--no-messages", `--merge-base=${parent}`, onto, commit]);
+    const [tree, ...files] = (stdout ?? "").split("\0").filter(Boolean);
+    if (status === 1 && files.length) return { commit, files };
+    if (status !== 0 || !tree) return undefined;
+    onto = tree;
+  }
+  return null;
+}
+
 // queue-clashes.mjs has just found it clean on its base, and GitHub hasn't tried to build it yet, so there's nothing to look into.
 export const isKnownClean = (entry, onBase) => entry.state !== "UNMERGEABLE" && onBase.has(entry.pullRequest?.id);
 
 // One blobless fetch per repository, with a separate deadline so a slow remote cannot hold the next one.
-export function baseConflictChecker(entries, { now = Date.now, token = process.env.GH_TOKEN, runGit = git, onBase = new Set(), fits = new Set() } = {}) {
+export function baseConflictChecker(entries, { now = Date.now, token = process.env.GH_TOKEN, runGit = git, readGit = read, budget = RUN_BUDGET_MS, onBase = new Set(), fits = new Set() } = {}) {
   const started = now();
   const repos = new Map();
+  // dropped: out of the queue, and about to be put back (rearm-merges.mjs).
   // GitHub can call a PR MERGEABLE, which is about its base, while it can't build it in the queue (ourostack/ouroboros#5510).
-  const candidates = entries.filter((e) => (e.state === "UNMERGEABLE" || ["UNKNOWN", "CONFLICTING"].includes(e.pullRequest?.mergeable)) && !BUILDING.has(e.state) && !isKnownClean(e, onBase));
+  const candidates = entries.filter((e) => (e.dropped || e.state === "UNMERGEABLE" || ["UNKNOWN", "CONFLICTING"].includes(e.pullRequest?.mergeable)) && !BUILDING.has(e.state) && !isKnownClean(e, onBase));
   // What an entry GitHub couldn't build may clash with. One that can't be built either is in nobody's way, because GitHub
   // builds without it, unless nothing but GitHub's mark says so (queue-clashes.mjs, fits): that mark can pass, and then it merges.
   const aheadOf = (entry) => entry.state !== "UNMERGEABLE" ? [] : entries.slice(0, entries.indexOf(entry))
     .filter((e) => e.repo === entry.repo && e.base === entry.base && (e.state !== "UNMERGEABLE" || fits.has(e.pullRequest?.id)) && OID.test(e.pullRequest?.headRefOid ?? ""));
   const repoCount = new Set(candidates.map((e) => e.repo)).size || 1;
-  const repoBudget = Math.min(REPO_BUDGET_MS, Math.floor(RUN_BUDGET_MS / repoCount));
+  const repoBudget = Math.min(REPO_BUDGET_MS, Math.floor(budget / repoCount));
   const dirs = [];
+  const culprits = new Map();
   const env = gitEnv(token);
   return {
     check(entry) {
       const { repo, base, baseOid, pullRequest: pr } = entry;
       if (!OID.test(baseOid ?? "") || !OID.test(pr.headRefOid ?? "")) return "missing commit IDs";
-      if (now() - started >= RUN_BUDGET_MS) return "run time budget exhausted";
+      if (now() - started >= budget) return "run time budget exhausted";
       let state = repos.get(repo);
       if (!state) {
-        const deadline = Math.min(started + RUN_BUDGET_MS, now() + repoBudget);
+        const deadline = Math.min(started + budget, now() + repoBudget);
         state = { deadline, error: "fetch failed or timed out" };
         repos.set(repo, state);
         if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo) ||
@@ -101,8 +128,17 @@ export function baseConflictChecker(entries, { now = Date.now, token = process.e
         repos.set(repo, state);
       }
       if (state.error) return state.error;
-      return checkBaseConflict(state.dir, baseOid, pr.headRefOid, { queueMethod: entry.queueMethod, deadline: state.deadline, env, now, runGit });
+      const verdict = checkBaseConflict(state.dir, baseOid, pr.headRefOid, { queueMethod: entry.queueMethod, deadline: state.deadline, env, now, runGit });
+      if (verdict !== "clean" || entry.queueMethod !== "REBASE") return verdict;
+      // So that a queued one can't use up the time of all those behind it. One this leaves is tested again once GitHub has dropped it.
+      const deadline = entry.dropped ? state.deadline : Math.min(state.deadline, now() + COMMAND_BUDGET_MS);
+      const culprit = replayConflict(state.dir, baseOid, pr.headRefOid, { deadline, env, now, readGit });
+      if (!culprit) return culprit === undefined && entry.dropped ? "couldn't replay every commit" : verdict;
+      culprits.set(entry, culprit);
+      return "conflict";
     },
+    // The commit that doesn't apply, when that is the only conflict check() found: the branch as a whole is clean.
+    culprit: (entry) => culprits.get(entry),
     // The PRs ahead that an entry which is clean on its base conflicts with, by number, front first: GitHub can't build it on top
     // of them. Ask check() first. unread counts those that couldn't be tested.
     ahead(entry) {
