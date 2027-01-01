@@ -67,7 +67,7 @@ in_queue
 expect 0 "one that is right as it is stays" wait5 "$flaky" --stay-for 12
 check "so the fix's build carries on" lacks "dequeuePullRequest"
 check "and says what merges it" outputs "any green build behind it merges it. Taking it out restarts the 2 builds behind it."
-check "and the wait is written" logged "Waiting on #12 to merge"
+check "and the wait is written" logged "Waiting for #12 to merge"
 check "with how to take it out" logged '"<the fix>, because <why>" --take-out'
 check "and how to rewrite it so that it still stays" logged "--which <the link of this comment> --stay-for 12"
 for them in "12,13" "#12" "https://github.com/ourostack/example/pull/12"; do
@@ -214,8 +214,8 @@ in_queue
 expect 0 "a wait whose reason is in such a line" wait5 $'#12 to merge\n'"$theirs" --stay-for 12
 check "keeps its reason" logged "$theirs"
 in_queue
-expect 2 "the tool's sentence is no reason" wait5 $'#12 to merge\n\n'"$stays" --stay-for 12
-check "so nothing is written" lacks "pr comment"
+expect 0 "the tool's sentence is no reason" wait5 $'#12 to merge\n\n'"$stays" --stay-for 12
+check "so the writer is asked for one" outputs "Say why it waits"
 in_queue; waiting_pr "OWNER|Waiting on $flaky"$'\n\nIt left the merge queue after this was written.'
 expect 0 "a corrected wait that is written again" wait5 "$flaky"$'\n\nIt left the merge queue after this was written.' --hold 101 --stay-for 12
 check "doesn't say it left" lacks "It left the merge queue"
