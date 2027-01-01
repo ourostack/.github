@@ -12,7 +12,7 @@
 // Needs GH_TOKEN. The workflow's own token reads every public repository; a GitHub App token
 // (see .github/workflows/pr-clock.yml) also covers private ones.
 
-import { hoursToClear, isSlow, keepIssues, paceQuery, readPace, WINDOW_H } from "./queue-pace.mjs";
+import { CHECK_FIELDS, finishedPace, hoursToClear, isSlow, keepIssues, paceQuery, readPace, WINDOW_H } from "./queue-pace.mjs";
 import { readAllGoLive, renderGoLive } from "./go-live.mjs";
 import { pathToFileURL } from "node:url";
 import { readSeats, seatLine } from "./seat-guard.mjs";
@@ -251,9 +251,9 @@ export function render(allPrs, now, seats, allMains = [], goLive = []) {
   const slow = everySlow.filter((m) => !m.repository?.isPrivate);
   const hiddenSlow = everySlow.length - slow.length;
   if (slow.length) {
-    out.push(`## 🟣 Finished work isn't landing in ${slow.length} repositor${slow.length === 1 ? "y" : "ies"}`, "", "How long the merge queue would take to clear at the pace of the last three hours. Each has an issue here, labelled `queue-pace`.", "");
+    out.push(`## 🟣 Finished work isn't landing in ${slow.length} repositor${slow.length === 1 ? "y" : "ies"}`, "", "How long finished work would take to land at the pace of the last three hours, with or without a merge queue. Each has an issue here, labelled `queue-pace`.", "");
     out.push(`| Would clear in | Repository | Queued | Landed in ${WINDOW_H} h |`, "| --: | --- | --: | --: |");
-    for (const m of slow) out.push(`| ${m.pace.landed ? `${Math.round(hoursToClear(m.pace))} h` : "never"} | [${m.repository.nameWithOwner}](https://github.com/${m.repository.nameWithOwner}/queue/${m.name}) | ${m.pace.queued} | ${m.pace.landed} |`);
+    for (const m of slow) out.push(`| ${m.pace.landed ? `${Math.round(hoursToClear(m.pace))} h` : "never"} | [${m.repository.nameWithOwner}](https://github.com/${m.repository.nameWithOwner}/${m.pace.withoutQueue ? "pulls" : `queue/${m.name}`}) | ${m.pace.queued} | ${m.pace.landed} |`);
     out.push("");
   }
   if (hiddenSlow) out.push(`🔒 Finished work isn't landing in ${hiddenSlow} private repositor${hiddenSlow === 1 ? "y" : "ies"}, not named here.`, "");
@@ -300,14 +300,13 @@ export function render(allPrs, now, seats, allMains = [], goLive = []) {
 
 // PR fields, read per repository. (GitHub's search API returns nothing outside the workflow
 // token's own repository, so the clock lists repositories and reads each one instead.)
-const CHECKS = `pageInfo{hasNextPage endCursor} nodes{__typename
-... on CheckRun{name status conclusion startedAt} ... on StatusContext{context state createdAt}}`;
+const CHECKS = CHECK_FIELDS;
 const PR_FIELDS = `id number title url createdAt isDraft body headRefName headRepository{nameWithOwner} headRefOid baseRefName baseRefOid isMergeQueueEnabled author{login} repository{nameWithOwner autoMergeAllowed isPrivate}
 mergeable mergeStateStatus reviewDecision autoMergeRequest{enabledAt} mergeQueueEntry{state position enqueuedAt}
 assignees(first:5){nodes{login}} labels(first:10){nodes{name}}
 reviewRequests(first:10){nodes{requestedReviewer{... on User{login}}}}
 comments(last:100){nodes{body authorAssociation author{login} url}}
-commits(last:1){nodes{commit{oid message statusCheckRollup{contexts(first:100){${CHECKS}}}}}}`;
+commits(last:1){nodes{commit{oid message author{name} parents(first:1){totalCount nodes{oid}} statusCheckRollup{contexts(first:100){${CHECKS}}}}}}`;
 
 // GitHub 5xx and network errors are transient: retry them with backoff (1s, 2s, 4s, 8s) before failing.
 export async function fetchRetry(url, init, { tries = 5, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), doFetch = fetch } = {}) {
@@ -555,6 +554,14 @@ export async function fetchState(repoList, run = async (query) => (await gh("/gr
     try {
       const { repository } = await run(paceQuery(...m.repository.nameWithOwner.split("/")));
       m.pace = readPace(repository, m.name, now);
+    } catch (err) {
+      console.error(`could not read how fast ${m.repository.nameWithOwner} lands: ${err.message}`);
+    }
+  }
+  for (const m of mains.filter((x) => !x.queue && !x.repository.isPrivate)) {
+    try {
+      const waiting = prs.filter((p) => p.repository?.nameWithOwner === m.repository.nameWithOwner && !standingWaits(p).length);
+      m.pace = await finishedPace(m.repository.nameWithOwner, m.name, waiting, now, run, rules);
     } catch (err) {
       console.error(`could not read how fast ${m.repository.nameWithOwner} lands: ${err.message}`);
     }
