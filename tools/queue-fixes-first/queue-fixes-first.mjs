@@ -181,10 +181,15 @@ const canRequeue = (pr) => hasAllFiles(pr) && !pr.newWorkflow;
 // How long it has been queued without a break.
 const queuedFor = (pr, now) => now - Date.parse(pr.timelineItems.nodes.findLast((e) => e.__typename === "AddedToMergeQueueEvent")?.createdAt);
 
-export const canGoFirst = (pr) => canRequeue(pr) && isBehind(pr) && isGreen(pr) && !isHeld(pr);
+// GitHub queues a pull request only once its required checks have passed, and merges it with an optional one that failed. So a queued one
+// that has one is as ready as it gets. ourostack/ouroboros#5928 and #5954 kept their places on 31 December 2026 over such a check.
+const hasPassed = (pr) => isGreen(pr) || hasRed(pr);
+const hasRed = (pr) => ["FAILURE", "ERROR"].includes(pr.commits?.nodes?.[0]?.commit?.statusCheckRollup?.state);
+
+export const canGoFirst = (pr) => canRequeue(pr) && isBehind(pr) && hasPassed(pr) && !isHeld(pr);
 
 // Nothing stops it: its checks haven't failed, it doesn't conflict and it isn't on hold.
-const canGoOn = (pr) => !["FAILURE", "ERROR"].includes(pr.commits?.nodes?.[0]?.commit?.statusCheckRollup?.state) && pr.mergeable !== "CONFLICTING" && !isHeld(pr);
+const canGoOn = (pr) => !hasRed(pr) && pr.mergeable !== "CONFLICTING" && !isHeld(pr);
 
 // It can go first soon: it joins the queue by itself once its required checks pass, or it's queued and an optional check
 // still runs. The queue may restart just after that, so somebody has to be looking.
@@ -209,7 +214,7 @@ function isLeading(pr, now) {
 // This job took this very commit out to move it, and it never went back in. The same app's other job
 // (tools/rearm-merges) also takes entries out, on purpose, so the note written just before a move tells them apart.
 export function leftOut(pr) {
-  if (pr.isInMergeQueue || !isGreen(pr) || pr.mergeable !== "MERGEABLE" || standingWaits(pr).length || pr.comments.totalCount > 100) return false;
+  if (pr.isInMergeQueue || !hasPassed(pr) || pr.mergeable !== "MERGEABLE" || standingWaits(pr).length || pr.comments.totalCount > 100) return false;
   const note = moveNotes(pr).at(-1);
   const events = pr.timelineItems.nodes;
   const out = events.at(-1);
