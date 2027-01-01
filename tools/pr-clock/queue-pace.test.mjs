@@ -141,6 +141,19 @@ test("rulesets and legacy protection both contribute checks, and failed reads ar
   await assert.rejects(requiredChecks(REPO, "main", async () => { throw new Error("GET rules: 403 refused"); }), /403/);
 });
 
+test("the scheduled workflow token reads legacy requirements through the public branch rule", async () => {
+  const refused = async (p) => {
+    if (p.includes("/rules/")) return [];
+    throw new Error("GET protection: 403 Resource not accessible by integration");
+  };
+  const run = async (q) => {
+    assert.match(q, /ref\(qualifiedName:"refs\/heads\/main"\)/);
+    return { repository: { ref: { branchProtectionRule: { requiredStatusCheckContexts: ["Build", "Tests"] } } } };
+  };
+  assert.deepEqual(await requiredChecks(REPO, "main", refused, run), [{ context: "Build" }, { context: "Tests" }]);
+  await assert.rejects(requiredChecks(REPO, "main", refused, async () => ({ repository: { ref: { branchProtectionRule: null } } })), /403/, "unreadable legacy protection is never treated as no requirements");
+});
+
 test("a queue-less backlog opens the same issue, using check-pass time rather than auto-merge time", async () => {
   const prs = Array.from({ length: 11 }, (_, i) => finishedPr(i + 1));
   prs.push(finishedPr(20, commit("failed", -9)));
