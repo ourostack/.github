@@ -332,4 +332,8 @@ test("the workflow gives no token to the job that runs a pull request's code", (
   assert.ok(trying.includes("try-settled.sh"));
   assert.doesNotMatch(trying, /secrets\.|GH_TOKEN|github\.token|create-github-app-token/);
   assert.equal(trying.match(/persist-credentials: false/g).length, trying.match(/actions\/checkout@/g).length);
+  // Its code can write any file there, so a try hands over its own folder only, and each is fetched by its own name.
+  assert.ok(trying.includes("path: results/settled-${{ matrix.pr.number }}\n"));
+  assert.ok(text.includes('-n "settled-$n" -D "results/settled-$n"'));
+  assert.ok(!text.includes("merge-multiple"));
 });
