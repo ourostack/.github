@@ -731,10 +731,12 @@ claim_events() {
 open_pr_pushes() {
   local name=$1 n=$2 refs url head_repo ref how dated issue
   issue="(:[ \\t]*|[ \\t]+)((${name//./[.]})?#|https://github[.]com/${name//./[.]}/issues/)$n([^0-9]|\$)"
+  refs=$(every_page "repos/$name/pulls?state=open" '.[] | {html_url, body, head: {ref: .head.ref, repo: {full_name: .head.repo.full_name}}} | tojson') || return 1
+  # Picked out here, because a gh that keeps answers keeps one for each filter: a run that claims ten issues would ask ten times.
   # shellcheck disable=SC2016 # jq variables, not shell ones
-  refs=$(every_page "repos/$name/pulls?state=open" '
-    .[] | (.html_url | endswith("/pull/'"$n"'")) as $own | select($own or ((.body // "") | test("(?i)\\b(close[sd]?|fix(e[sd])?|resolve[sd]?|refs|relates[ \\t]+to|part[ \\t]+of)'"$issue"'"))) | [.html_url, (.head.repo.full_name // empty), .head.ref,
-      (if $own then "own" elif (.body | test("(?i)\\b(close[sd]?|fix(e[sd])?|resolve[sd]?)'"$issue"'")) then "fixes" else "" end)] | select(length == 4) | @tsv') || return 1
+  refs=$(jq -r '
+    (.html_url | endswith("/pull/'"$n"'")) as $own | select($own or ((.body // "") | test("(?i)\\b(close[sd]?|fix(e[sd])?|resolve[sd]?|refs|relates[ \\t]+to|part[ \\t]+of)'"$issue"'"))) | [.html_url, (.head.repo.full_name // empty), .head.ref,
+      (if $own then "own" elif (.body | test("(?i)\\b(close[sd]?|fix(e[sd])?|resolve[sd]?)'"$issue"'")) then "fixes" else "" end)] | select(length == 4) | @tsv' <<<"$refs") || return 1
   while IFS=$'\t' read -r url head_repo ref how; do
     [ -n "$url" ] || continue
     # shellcheck disable=SC2016 # jq variables, not shell ones
@@ -1412,16 +1414,17 @@ open_pr() {
 # answer is kept for say_assigned. A token that belongs to no user, such as GitHub Actions', has nobody to assign.
 user_login="" assign_got=""
 # Where gh itself is a wrapper that picks the account by the folder's repository, a claim made from any other folder would name, sign and assign
-# another account than the one that makes it. So it's asked in a folder that belongs to $1.
+# another account than the one that makes it. So it's asked in a folder that belongs to $1's owner. That's the same folder each time, because such a
+# gh can also refuse a session that asks who it is too often, and counts a new folder as a new question. Without an answer it's the name gh gives git.
 read_user() {
-  local dir
+  local dir="${HOME:-}/.cache/ouro-pr-user/${1%%/*}"
   [ -z "$user_login" ] || return 0
-  dir=$(claims_dir) || return 0
   # A Git hook sets GIT_DIR to the caller's own repository, and this must not write there.
-  user_login=$(unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE; cd "$dir" || exit 1
-    { git init -q . && git config --local remote.origin.url "https://github.com/$1.git"; } >/dev/null 2>&1 || true
-    gh api user --jq .login 2>/dev/null) || user_login=""
-  rm -rf "$dir"
+  user_login=$(unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE
+    { mkdir -p "$dir" && cd "$dir" && { [ -e .git ] || git init -q .; } && git config --local remote.origin.url "https://github.com/$1.git"; } >/dev/null 2>&1 || true
+    gh api user --jq .login 2>/dev/null ||
+      printf 'protocol=https\nhost=github.com\npath=%s.git\n\n' "$1" | gh auth git-credential get 2>/dev/null | sed -n 's/^username=//p') || user_login=""
+  [ "$user_login" != x-access-token ] || user_login="" # a token that belongs to no user
 }
 assign_user() {
   assign_got=""

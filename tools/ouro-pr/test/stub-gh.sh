@@ -131,6 +131,7 @@ case "$*" in
   "api -i repos/ourostack/.github")
     [ ! -f "$STUB_DIR/allowance" ] || printf 'HTTP/2.0 200 OK\r\nX-Ratelimit-Limit: 15000\r\nX-Ratelimit-Remaining: %s\r\nX-Ratelimit-Reset: 1767272280\r\n\r\n{}\n' "$(cat "$STUB_DIR/allowance")" ;;
   "api repos/ourostack/example/commits/"*"/pulls "*) [ ! -f "$STUB_DIR/commit-pulls-refused" ] || exit 1; (cat "$STUB_DIR/commit-pulls" 2>/dev/null || echo '[]') | gh_jq "${@: -1}" ;;
+  "auth git-credential get") [ -f "$STUB_DIR/git-user" ] && cat "$STUB_DIR/git-user" || echo username=x-access-token ;;
   "api user "*) # by-folder: a gh that picks the account by the folder's repository
     if [ -f "$STUB_DIR/by-folder" ] && [[ $(git remote get-url origin 2>/dev/null) != https://github.com/ourostack/example.git ]]; then echo somebody-else; else echo alice; fi ;;
   "api -i rate_limit") printf 'HTTP/2.0 200 OK\r\nDate: %s\r\n\r\n{}\n' "$(jq -nr '(env.OURO_PR_NOW // "1800000000") | tonumber | strftime("%a, %d %b %Y %H:%M:%S GMT")')" ;;
@@ -158,7 +159,7 @@ case "$*" in
   "api repos/ourostack/example/pulls?"*"&page="*)
     [ ! -f "$STUB_DIR/fail" ] || exit 1
     # A $STUB_DIR/open-pulls file has them as GitHub does, and the script's own jq reads it.
-    if [ -f "$STUB_DIR/open-pulls" ]; then gh_jq "${@: -1}" "$STUB_DIR/open-pulls"; else echo last; cat "$STUB_DIR/pushes"; fi ;;
+    if [ -f "$STUB_DIR/open-pulls" ]; then gh_jq "${@: -1}" "$STUB_DIR/open-pulls"; else jq -Rn '[inputs | split("\t") | select(length > 2) | {html_url: .[0], body: "Relates to #7", head: {ref: .[2], repo: {full_name: .[1]}}}]' "$STUB_DIR/pushes" | gh_jq "${@: -1}"; fi ;;
   "api --paginate repos/ourostack/example/issues/5/comments?per_page=100") cat "$STUB_DIR/rest-comments" 2>/dev/null ||
     jq '[.comments[]? | {node_id: .id, body, html_url: .url, author_association: .authorAssociation, user: {login: .author.login}}]' "$STUB_DIR/pr" 2>/dev/null || echo "[]" ;;
   # 21 is an open pull request in every repository, and 22 a closed one.

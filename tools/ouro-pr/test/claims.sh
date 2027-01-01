@@ -30,7 +30,7 @@ ouro() {
   local sess=$1; shift
   local now=$NOW
   [ ! -f "$work/stub/clock" ] || now=""
-  (cd "$work" && env -u OURO_SESSION -u GH_REPO ${sess:+"OURO_SESSION=$sess"} OURO_PR_NOW="$now" OURO_PR_REREAD_SECONDS=0 OURO_PR_MAIN=1 OURO_PR_CLAIMS_GIT="${claims_git:-file://$work/stub}" STUB_DIR="$work/stub" PATH="$work/bin:$PATH" bash "$script" "$@")
+  (cd "$work" && env -u OURO_SESSION -u GH_REPO HOME="$work/home" ${sess:+"OURO_SESSION=$sess"} OURO_PR_NOW="$now" OURO_PR_REREAD_SECONDS=0 OURO_PR_MAIN=1 OURO_PR_CLAIMS_GIT="${claims_git:-file://$work/stub}" STUB_DIR="$work/stub" PATH="$work/bin:$PATH" bash "$script" "$@")
 }
 ISSUE=https://github.com/ourostack/example/issues/7
 nogit() { claims_git=$work/nowhere ouro "$@"; } # the same for a session that can't reach git, whose claims are comments
@@ -443,6 +443,12 @@ same "is in the name of the account that makes it" "alice alice@users.noreply.gi
 has "and assigns that one" "assigned #7 to alice"
 expect 0 "a release from there" ouro a release "$ISSUE" "nothing was started"
 has "takes it off again" "unassigned alice from #7"
+same "the folder it asked in is there for the next time" https://github.com/ourostack/example.git "$(git -C "$work/home/.cache/ouro-pr-user/ourostack" config remote.origin.url)"
+# A gh that refuses a repeated question: a claim must not become a comment for want of a name.
+new_issue; echo '^api user ' >"$work/stub/refuse"; echo username=alice >"$work/stub/git-user"
+expect 0 "a claim when gh won't say who it is" ouro a claim "$ISSUE"
+same "is still kept in git, in the name gh gives git" "claimed a 0 alice" "$(standing) $(comments) $(github log -1 --format=%an refs/ouro-claims/7)"
+has "and assigned" "assigned #7 to alice"
 git init -q "$work/mine"; git -C "$work/mine" config remote.origin.url git@example.test:me/mine.git
 GIT_DIR="$work/mine/.git" expect 0 "a claim from a Git hook, which names the caller's repository" ouro a claim "$ISSUE"
 same "leaves that repository's origin alone" git@example.test:me/mine.git "$(git -C "$work/mine" config remote.origin.url)"
