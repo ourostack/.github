@@ -1,3 +1,5 @@
+import { isOurMerge } from "../rearm-merges/retry-note.mjs";
+
 // Whether finished work is landing. A queue can merge something every hour and still never get through what waits in it: from 28
 // to 31 December 2026 ouroboros had 137 to 198 pull requests queued and landed 1 to 11 an hour, and the stall check, which asks
 // only when something last merged, said nothing in any of 401 looks. So this counts how long the queue would take to clear at the
@@ -14,6 +16,141 @@ export const SHORT_H = 1;
 const ASK_AGAIN_H = 6; // it asks for help when the queue is no better than this long ago
 export const LABEL = "queue-pace";
 const HOUR = 3600000;
+export const CHECK_FIELDS = `pageInfo{hasNextPage endCursor} nodes{__typename
+... on CheckRun{databaseId name status conclusion startedAt completedAt}
+... on StatusContext{context state createdAt}}`;
+const COMMIT = `oid author{name} parents(first:2){totalCount nodes{oid}} statusCheckRollup{contexts(first:100){${CHECK_FIELDS}}}`;
+
+/** Read both kinds of branch protection; an absent legacy rule is normal, an unreadable rule isn't. */
+export async function requiredChecks(repo, branch, call) {
+  const rules = await call(`/repos/${repo}/rules/branches/${encodeURIComponent(branch)}`);
+  let protection;
+  try {
+    protection = await call(`/repos/${repo}/branches/${encodeURIComponent(branch)}/protection/required_status_checks`);
+  } catch (err) {
+    if (!/: 404 /.test(err.message)) throw err;
+  }
+  return [
+    ...rules.filter((r) => r.type === "required_status_checks").flatMap((r) => r.parameters.required_status_checks.map((c) => ({ context: c.context, app_id: c.integration_id }))),
+    ...(protection?.checks ?? protection?.contexts?.map((context) => ({ context })) ?? []),
+  ];
+}
+
+const newest = (nodes) => {
+  const bySource = new Map();
+  for (const c of nodes) {
+    const key = `${c.__typename}:${c.appId ?? ""}`;
+    const seen = bySource.get(key);
+    if (!seen || Date.parse(c.createdAt ?? c.startedAt) >= Date.parse(seen.createdAt ?? seen.startedAt)) bySource.set(key, c);
+  }
+  return [...bySource.values()];
+};
+
+/** When every required check passed, not when a branch was pushed or auto-merge was enabled. */
+export function finishedAt(commit, required) {
+  const contexts = commit?.statusCheckRollup?.contexts;
+  if (!required.length || commit?.checksUnread || !contexts?.nodes || contexts.pageInfo?.hasNextPage) return undefined;
+  const times = required.flatMap((rule) => {
+    const named = contexts.nodes.filter((c) => (c.name ?? c.context) === rule.context);
+    const specific = rule.app_id && rule.app_id !== -1;
+    const runs = named.filter((c) => c.__typename === "CheckRun" && (specific ? c.appId === rule.app_id : c.isRequired !== false));
+    const statuses = named.filter((c) => c.__typename === "StatusContext" && c.isRequired === true);
+    // GitHub requires both when a status and a check run have the same required name.
+    if (specific && named.some((c) => c.__typename === "CheckRun") && !runs.length) return [NaN];
+    const matches = newest([...runs, ...statuses]);
+    if (!matches.length) return [NaN];
+    return matches.map((c) => {
+      if (c.__typename === "StatusContext" ? c.state !== "SUCCESS" : c.status !== "COMPLETED" || !["SUCCESS", "NEUTRAL", "SKIPPED"].includes(c.conclusion)) return NaN;
+      return Date.parse(c.completedAt ?? c.createdAt);
+    });
+  });
+  return times.every(Number.isFinite) ? new Date(Math.max(...times)).toISOString() : undefined;
+}
+
+async function readFinishedCommit(repo, oid, number, run, call) {
+  const [owner, name] = repo.split("/");
+  const fields = CHECK_FIELDS.replace("name status", `name isRequired(pullRequestNumber:${number}) status`).replace("context state", `context isRequired(pullRequestNumber:${number}) state`);
+  let commit, after;
+  do {
+    const selection = COMMIT.replace(`contexts(first:100){${CHECK_FIELDS}}`, `contexts(first:100${after ? `,after:${JSON.stringify(after)}` : ""}){${fields}}`);
+    const data = await run(`query{repository(owner:${JSON.stringify(owner)},name:${JSON.stringify(name)}){object(oid:${JSON.stringify(oid)}){... on Commit{${selection}}}}}`);
+    const next = data?.repository?.object;
+    if (next?.oid !== oid) throw new Error(`could not read the original check pass for ${oid}`);
+    const page = next.statusCheckRollup?.contexts;
+    if (page?.nodes?.some((c) => c.isRequired == null)) throw new Error("could not read whether checks are required");
+    if (after && (!page || (page.pageInfo?.hasNextPage && page.pageInfo.endCursor === after))) throw new Error("no next page of required checks");
+    if (!commit) commit = next;
+    else {
+      commit.statusCheckRollup.contexts.nodes.push(...page.nodes);
+      commit.statusCheckRollup.contexts.pageInfo = page.pageInfo;
+    }
+    after = page?.pageInfo?.hasNextPage ? page.pageInfo.endCursor : undefined;
+    if (page?.pageInfo?.hasNextPage && !after) throw new Error("missing next cursor of required checks");
+  } while (after);
+  const runs = commit.statusCheckRollup?.contexts?.nodes?.filter((c) => c.__typename === "CheckRun") ?? [];
+  if (runs.length) {
+    const apps = new Map();
+    for (let page = 1; ; page++) {
+      const data = await call(`/repos/${repo}/commits/${oid}/check-runs?filter=all&per_page=100&page=${page}`);
+      if (!data?.check_runs) throw new Error("could not read check-run app identities");
+      for (const c of data.check_runs) apps.set(c.id, { appId: c.app?.id, createdAt: c.created_at });
+      if (data.check_runs.length < 100) break;
+    }
+    for (const c of runs) {
+      c.appId = apps.get(c.databaseId)?.appId;
+      c.createdAt = apps.get(c.databaseId)?.createdAt;
+      if (c.appId == null) throw new Error("could not read a check-run app identity");
+    }
+  }
+  return commit;
+}
+
+async function baseUpdate(repo, commit, base, call) {
+  if (isOurMerge(commit)) return true;
+  if (commit.parents?.totalCount !== 2) return false;
+  const parent = commit.parents.nodes[1]?.oid;
+  if (!parent) throw new Error("missing second parent while checking a base update");
+  const comparison = await call(`/repos/${repo}/compare/${parent}...${encodeURIComponent(base)}`);
+  if (!comparison?.status) throw new Error("could not verify a base update");
+  return ["ahead", "identical"].includes(comparison.status);
+}
+
+/** Keep the first pass through base-merges, but never through a new author's change. */
+export async function firstFinishedAt(repo, commit, required, run, number, call, base) {
+  let first = finishedAt(commit, required);
+  if (!first) return undefined;
+  const seen = new Set();
+  while (await baseUpdate(repo, commit, base, call)) {
+    const oid = commit.parents.nodes[0]?.oid;
+    if (!oid || seen.has(oid)) throw new Error("missing or repeated parent while reading the original check pass");
+    seen.add(oid);
+    commit = await readFinishedCommit(repo, oid, number, run, call);
+    const passed = finishedAt(commit, required);
+    if (passed && passed < first) first = passed;
+  }
+  return first;
+}
+
+/** Same pace as a queue, for auto-merge PRs whose only remaining obstacle is catching up. */
+export async function finishedPace(repo, branch, prs, now, run, call) {
+  const candidates = prs.filter((p) => p.baseRefName === branch && p.autoMergeRequest && !p.isDraft
+    && p.mergeable === "MERGEABLE" && p.mergeStateStatus === "BEHIND"
+    && !["CHANGES_REQUESTED", "REVIEW_REQUIRED"].includes(p.reviewDecision));
+  const required = candidates.length ? await requiredChecks(repo, branch, call) : [];
+  const entries = [];
+  for (const pr of candidates) {
+    if (!required.length) break;
+    const commit = await readFinishedCommit(repo, pr.headRefOid ?? pr.commits?.nodes?.[0]?.commit?.oid, pr.number, run, call);
+    const enqueuedAt = await firstFinishedAt(repo, commit, required, run, pr.number, call, pr.baseRefOid ?? branch);
+    if (enqueuedAt) entries.push({ enqueuedAt, state: "BEHIND", pullRequest: pr });
+  }
+  if (!entries.length) return { queued: 0, landed: 0, waited: 0, front: [], withoutQueue: true };
+  const { repository } = await run(paceQuery(...repo.split("/")));
+  if (!repository?.pullRequests?.nodes) throw new Error("could not read recently landed pull requests");
+  entries.sort((a, b) => a.enqueuedAt.localeCompare(b.enqueuedAt));
+  const pace = readPace(repository, branch, now);
+  return { ...pace, queued: entries.length, waited: Math.max(0, ...entries.map((e) => (Date.parse(now) - Date.parse(e.enqueuedAt)) / HOUR)), front: entries.slice(0, FEW), withoutQueue: true };
+}
 
 /** Hours until the queue is empty at the pace of the last three; Infinity when nothing landed. */
 export const hoursToClear = ({ queued, landed }) => (queued ? queued / (landed / WINDOW_H) : 0);
@@ -56,13 +193,14 @@ export function issueText(repo, pace, looks) {
   // One row for each three hours, the newest first.
   const rows = [];
   for (const look of [...looks].reverse()) if (!rows.length || Date.parse(rows.at(-1).at) - Date.parse(look.at) >= WINDOW_H * HOUR - 600000) rows.push(look);
-  const front = pace.front.map((e) => `- [#${e.pullRequest.number}](${e.pullRequest.url}) ${plain(e.pullRequest.title)}: ${e.state}, queued since ${clock(e.enqueuedAt)}`);
+  const front = pace.front.map((e) => `- [#${e.pullRequest.number}](${e.pullRequest.url}) ${plain(e.pullRequest.title)}: ${e.state}, ${pace.withoutQueue ? "checks passed" : "queued"} since ${clock(e.enqueuedAt)}`);
+  const place = pace.withoutQueue ? `[${repo}](https://github.com/${repo}/pulls), which has no merge queue` : `[the merge queue of ${repo}](https://github.com/${repo}/queue)`;
   return {
     title,
     body: [
-      `**${pace.queued} finished pull requests wait in [the merge queue of ${repo}](https://github.com/${repo}/queue), and at the pace of the last ${WINDOW_H} hours it would clear in ${said(hours)}.** Each passed its checks, and somebody is waiting for what's in it.`,
+      `**${pace.queued} finished pull requests wait in ${place}, and at the pace of the last ${WINDOW_H} hours it would clear in ${said(hours)}.** Each passed its required checks, and somebody is waiting for what's in it.`,
       "",
-      "**Whoever takes this has the whole wait,** from passed to merged, for every pull request in the queue, until it's short.",
+      "**Whoever takes this has the whole wait,** from passed to merged, for every finished pull request, until it's short.",
       "",
       `| UTC | Queued | Landed in ${WINDOW_H} hours | Would clear in |`,
       "| --- | --: | --: | --- |",
@@ -72,12 +210,12 @@ export function issueText(repo, pace, looks) {
       ...front,
       "",
       "**What to do**",
-      "1. Find where the time goes, over all the queue's builds of the last hours: what they waited for, what they failed on, and what cancelled them. One table of that says more than any single pull request.",
+      "1. Find where the time goes, over all the waiting builds of the last hours: what they waited for, what they failed on, and what cancelled them. One table of that says more than any single pull request.",
       "2. Take the biggest cause. If it has an issue and an owner, see that it's really moving. A claim isn't a fix.",
       "3. Fix it where it comes from, measure again, and go on to the next. Write what you found here.",
       "4. Nobody merges, reorders or skips a check by hand. That lands one change and leaves the cause.",
       "",
-      `This closes by itself once the queue would clear within an hour. If it's no better after ${ASK_AGAIN_H} hours it asks for help, also when somebody has claimed it.`,
+      `This closes by itself once the finished work would land within an hour. If it's no better after ${ASK_AGAIN_H} hours it asks for help, also when somebody has claimed it.`,
       "",
       marker(repo),
       `<!-- looks ${JSON.stringify(looks)} -->`,
@@ -95,7 +233,7 @@ export function nextStep(repo, pace, issue, now) {
   const edit = issueText(repo, pace, looks);
   // Two looks, so one good moment doesn't close it.
   if (isShort(pace) && kept(issue.body).length && isShort(kept(issue.body).at(-1))) {
-    return { edit, close: `The queue would clear in ${said(hoursToClear(pace))} now: ${pace.queued} queued, ${pace.landed} landed in the last ${WINDOW_H} hours. If this comes back, a new issue opens.` };
+    return { edit, close: `The finished work would land in ${said(hoursToClear(pace))} now: ${pace.queued} queued, ${pace.landed} landed in the last ${WINDOW_H} hours. If this comes back, a new issue opens.` };
   }
   const then = before(looks, now);
   const asked = looks.findLast((l) => l.asked);
@@ -135,7 +273,7 @@ export async function keepIssues(paces, now, call, home, log = console.log) {
     }
     const step = nextStep(repo, pace, issue, now);
     if (step.open) {
-      for (const [name, description] of [[LABEL, "A merge queue that takes too long to clear"], ["priority", "Somebody is waiting for this now"]]) {
+      for (const [name, description] of [[LABEL, "Finished work that takes too long to land"], ["priority", "Somebody is waiting for this now"]]) {
         await call(`/repos/${home}/labels`, { method: "POST", body: { name, description, color: "8250df" } }).catch((err) => { if (!/: 422 /.test(err.message)) throw err; });
       }
       const made = await call(`/repos/${home}/issues`, { method: "POST", body: { ...step.open, labels: [LABEL, "priority"] } });

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { hoursToClear, isSlow, issueText, keepIssues, nextStep, readPace } from "./queue-pace.mjs";
-import { render } from "./pr-clock.mjs";
+import { finishedAt, finishedPace, hoursToClear, isSlow, issueText, keepIssues, nextStep, readPace, requiredChecks } from "./queue-pace.mjs";
+import { fetchState, render } from "./pr-clock.mjs";
 
 const at = (hours) => new Date(Date.parse("2026-12-30T00:00:00Z") + hours * 3600000).toISOString();
 const REPO = "ourostack/ouroboros";
@@ -99,4 +99,141 @@ test("the clock's own list shows it, and a private repository isn't named", () =
   const { body } = render([], at(0), undefined, [main(REPO, false), main("ourostack/secret", true)]);
   assert.match(body, /isn't landing in 1 repository[^]*\| 45 h \| \[ourostack\/ouroboros\][^\n]*\| 150 \| 10 \|/);
   assert.doesNotMatch(body, /secret|All clear/);
+});
+
+const REQUIRED = [{ context: "Build", app_id: 7 }, { context: "Tests", app_id: 7 }];
+const check = (name, hours, conclusion = "SUCCESS") => ({ __typename: "CheckRun", databaseId: name === "Build" ? 1 : 2, name, status: "COMPLETED", conclusion, startedAt: at(hours - 0.1), completedAt: at(hours), isRequired: true, appId: 7 });
+const commit = (oid, hours, parent) => ({
+  oid, author: { name: parent ? "ouro-merge-keeper[bot]" : "An author" },
+  parents: { totalCount: parent ? 2 : 1, nodes: [{ oid: parent ?? "base" }] },
+  statusCheckRollup: { contexts: { nodes: [check("Build", hours - 0.5), check("Tests", hours)], pageInfo: { hasNextPage: false } } },
+});
+const finishedPr = (number, head = commit(`head${number}`, -9)) => ({
+  id: `P${number}`, number, title: "A change", url: `https://github.com/${REPO}/pull/${number}`,
+  createdAt: at(-10), repository: { nameWithOwner: REPO }, baseRefName: "main", mergeStateStatus: "BEHIND",
+  mergeable: "MERGEABLE", autoMergeRequest: { enabledAt: at(-1) }, commits: { nodes: [{ commit: head }] },
+});
+const protection = async (path) => path.includes("/rules/") ? [] : path.includes("/check-runs?") ? { check_runs: [1, 2].map((id) => ({ id, app: { id: 7 } })) } : { checks: REQUIRED };
+
+test("finished means the latest required checks all passed, including absent checks and app identity", () => {
+  const head = commit("h", -9);
+  assert.equal(finishedAt(head, REQUIRED), at(-9));
+  head.statusCheckRollup.contexts.nodes.push(check("Optional", -1, "FAILURE"));
+  assert.equal(finishedAt(head, REQUIRED), at(-9), "an optional failure doesn't stop finished work");
+  head.statusCheckRollup.contexts.nodes.push(check("Tests", -2, "FAILURE"));
+  assert.equal(finishedAt(head, REQUIRED), undefined, "a rerun's failure replaces the older pass");
+  head.statusCheckRollup.contexts.nodes.pop();
+  for (const required of [[...REQUIRED, { context: "Missing" }], []]) assert.equal(finishedAt(head, required), undefined);
+  head.statusCheckRollup.contexts.nodes[0].appId = 8;
+  assert.equal(finishedAt(head, REQUIRED), undefined, "the same name from another app isn't a required check");
+  head.statusCheckRollup.contexts.nodes[0].appId = 7;
+  head.statusCheckRollup.contexts.pageInfo.hasNextPage = true;
+  assert.equal(finishedAt(head, REQUIRED), undefined, "a partial page isn't proof");
+});
+
+test("rulesets and legacy protection both contribute checks, and failed reads aren't no requirements", async () => {
+  const rules = [{ type: "required_status_checks", parameters: { required_status_checks: [{ context: "Rule", integration_id: 8 }] } }];
+  assert.deepEqual(await requiredChecks(REPO, "main", async (p) => p.includes("/rules/") ? rules : { checks: REQUIRED }), [{ context: "Rule", app_id: 8 }, ...REQUIRED]);
+  assert.deepEqual(await requiredChecks(REPO, "main", async (p) => {
+    if (p.includes("/rules/")) return rules;
+    throw new Error("GET protection: 404 absent");
+  }), [{ context: "Rule", app_id: 8 }]);
+  await assert.rejects(requiredChecks(REPO, "main", async () => { throw new Error("GET rules: 403 refused"); }), /403/);
+});
+
+test("a queue-less backlog opens the same issue, using check-pass time rather than auto-merge time", async () => {
+  const prs = Array.from({ length: 11 }, (_, i) => finishedPr(i + 1));
+  prs.push(finishedPr(20, commit("failed", -9)));
+  prs.at(-1).commits.nodes[0].commit.statusCheckRollup.contexts.nodes[1].conclusion = "FAILURE";
+  for (const over of [{ autoMergeRequest: null }, { isDraft: true }, { mergeable: "CONFLICTING" }, { mergeStateStatus: "BLOCKED" }, { reviewDecision: "REVIEW_REQUIRED" }, { baseRefName: "release" }]) prs.push({ ...finishedPr(30), ...over });
+  const run = async (q) => q.includes("object(oid:") ? { repository: { object: prs.find((p) => q.includes(`oid:"${p.commits.nodes[0].commit.oid}"`)).commits.nodes[0].commit } } : { repository: { pullRequests: { nodes: [1, 2].map((n) => ({ mergedAt: at(-n), baseRefName: "main" })) }, mergeQueue: null } };
+  const read = await finishedPace(REPO, "main", prs, at(0), run, protection);
+  assert.deepEqual([read.queued, read.landed, read.waited], [11, 2, 9]);
+  const step = nextStep(REPO, read, undefined, at(0));
+  assert.match(step.open.body, /has no merge queue/);
+  assert.match(step.open.body, /checks passed since 29\/12 15:00/);
+  assert.doesNotMatch(step.open.body, /\/queue/);
+});
+
+test("catching up repeatedly preserves the first pass, but a new author's change starts a new wait", async () => {
+  const original = commit("original", -11);
+  const updated = commit("updated", -6, "original");
+  const current = commit("current", -1, "updated");
+  const parents = { original, updated, current };
+  const run = async (q) => q.includes("object(oid:") ? { repository: { object: parents[/object\(oid:"([^"]+)"/.exec(q)[1]] } } : { repository: { pullRequests: { nodes: [] } } };
+  const read = (head) => {
+    parents[head.oid] = head;
+    return finishedPace(REPO, "main", [finishedPr(1, head)], at(0), run, protection);
+  };
+  assert.equal((await read(current)).waited, 11);
+  assert.equal((await read(commit("new-change", -1))).waited, 1);
+  const untested = commit("untested", -1, "original");
+  untested.statusCheckRollup.contexts.nodes[1].status = "IN_PROGRESS";
+  assert.equal((await read(untested)).queued, 0, "catch-up checks must finish before it's counted again");
+  await assert.rejects(read(commit("broken", -1, "missing")), /original check pass/);
+});
+
+test("fetchState measures queue-less finished work, excludes standing holds, and uses no pace reads for quiet repositories", async () => {
+  const held = { ...finishedPr(9), comments: { nodes: [{ body: "Waiting on more proof", authorAssociation: "MEMBER" }] } };
+  const prs = [...Array.from({ length: 5 }, (_, i) => finishedPr(i + 1)), held];
+  const queries = [];
+  const run = async (q) => {
+    queries.push(q);
+    if (q.includes("object(oid:")) return { repository: { object: prs.find((p) => q.includes(`oid:"${p.commits.nodes[0].commit.oid}"`)).commits.nodes[0].commit } };
+    if (q.includes("states:MERGED")) return { repository: { pullRequests: { nodes: [] }, mergeQueue: null } };
+    return { r0: {
+      nameWithOwner: REPO, isPrivate: false, mergeQueue: null,
+      defaultBranchRef: { name: "main", target: { oid: "main", committedDate: at(0) } },
+      pullRequests: { nodes: prs, pageInfo: { hasNextPage: false } },
+    } };
+  };
+  const rest = async (p) => p.includes("/rules/") || p.includes("/protection/") || p.includes("/check-runs?") ? protection(p) : { workflow_runs: [] };
+  const { mains } = await fetchState([REPO], run, rest, at(0));
+  assert.equal(mains[0].pace.queued, 5);
+  assert.ok(nextStep(REPO, mains[0].pace, undefined, at(0)).open);
+  prs.splice(0);
+  queries.splice(0);
+  const quiet = await fetchState([REPO], run, rest, at(0));
+  assert.equal(quiet.mains[0].pace.queued, 0);
+  assert.equal(queries.length, 1, "quiet repositories spend nothing on pace");
+});
+
+test("same-name optional checks cannot hide a pass, and distinct required sources cannot borrow it", async () => {
+  const head = commit("h", -9);
+  const optional = { ...check("Build", -1, "FAILURE"), databaseId: 3, appId: 8, isRequired: false };
+  head.statusCheckRollup.contexts.nodes.push(optional);
+  assert.equal(finishedAt(head, REQUIRED), at(-9));
+  const pr = finishedPr(1, head);
+  const run = async (q) => q.includes("object(oid:") ? { repository: { object: head } } : { repository: { pullRequests: { nodes: [] } } };
+  const rest = async (p) => p.includes("/check-runs?") ? { check_runs: [1, 2, 3].map((id) => ({ id, app: { id: id === 3 ? 8 : 7 } })) } : protection(p);
+  assert.equal((await finishedPace(REPO, "main", [pr], at(0), run, rest)).queued, 1);
+  head.statusCheckRollup.contexts.nodes.pop();
+  assert.equal(finishedAt(head, [...REQUIRED, { context: "Build", app_id: 8 }]), undefined, "a second required app must supply its own pass");
+  head.statusCheckRollup.contexts.nodes.push({ __typename: "StatusContext", context: "Build", state: "FAILURE", createdAt: at(-10), isRequired: true });
+  assert.equal(finishedAt(head, REQUIRED), undefined, "a required status cannot borrow a passing check run's verdict");
+});
+
+test("a verified manual base merge preserves the wait, but merging another change does not", async () => {
+  const original = commit("original", -11);
+  const manual = commit("manual", -1, "original");
+  manual.author.name = "An author";
+  manual.parents.nodes.push({ oid: "second" });
+  const run = async (q) => q.includes("object(oid:") ? { repository: { object: q.includes('oid:"manual"') ? manual : original } } : { repository: { pullRequests: { nodes: [] } } };
+  const read = (status) => finishedPace(REPO, "main", [finishedPr(1, manual)], at(0), run, async (p) => p.includes("/compare/") ? { status } : protection(p));
+  assert.equal((await read("ahead")).waited, 11);
+  assert.equal((await read("diverged")).waited, 1);
+});
+
+test("all pages of required checks are read, and unreadable identities don't become a short backlog", async () => {
+  const head = commit("h", -9);
+  const run = async (q) => {
+    if (!q.includes("object(oid:")) return { repository: { pullRequests: { nodes: [] } } };
+    const last = q.includes('after:"next"');
+    return { repository: { object: { ...head, statusCheckRollup: { contexts: {
+      nodes: [check(last ? "Tests" : "Build", -9)],
+      pageInfo: { hasNextPage: !last, endCursor: last ? null : "next" },
+    } } } } };
+  };
+  assert.equal((await finishedPace(REPO, "main", [finishedPr(1, head)], at(0), run, protection)).queued, 1);
+  await assert.rejects(finishedPace(REPO, "main", [finishedPr(1, head)], at(0), run, async (p) => p.includes("/check-runs?") ? { check_runs: [] } : protection(p)), /app identity/);
 });
