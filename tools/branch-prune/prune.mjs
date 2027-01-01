@@ -14,10 +14,13 @@
 //
 // Usage (CI sets REPO and GH_TOKEN): GH_TOKEN=… REPO=owner/name node tools/branch-prune/prune.mjs [--dry-run] [--min-age-days 3] [--stale-days 14]
 // --dry-run lists what would go and deletes nothing. The exit code is 1 when a delete fails for any reason but a
-// missing branch (another run deleted it first), or when GitHub cannot be read, since nothing can then be decided.
+// missing branch (another run deleted it first), or when GitHub cannot be read, since nothing can then be decided. A call
+// that meets a 5xx or a dropped connection is tried again first (brief-retry.mjs); a branch whose own reads still fail that
+// way is kept and named, and the rest are handled.
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { isFault, retrier } from "./brief-retry.mjs";
 import { runWithQuotaRetry } from "./quota-retry.mjs";
 
 /** The repositories branch-prune stays out of, as { "owner/name": reason }, read from excluded-repos.json. */
@@ -73,6 +76,7 @@ export function recentPushReason(branch, { now, minAgeDays }) {
 function verdict(branch, ctx) {
   const early = screen(branch, ctx);
   if (early) return early;
+  if (branch.unread) return keep("GitHub could not be read");
   if (branch.rulesDeletion) return keep("a ruleset forbids deleting");
   const recent = recentPushReason(branch, ctx);
   if (recent) return keep(recent);
@@ -118,9 +122,13 @@ export function ghCall(args) {
   return { status: result.status, stdout: result.stdout ?? "", stderr: result.stderr ?? "" };
 }
 
+function readError(what, stderr) {
+  return Object.assign(new Error(`${what} failed: ${stderr.trim()}`), { fault: isFault(stderr) });
+}
+
 function ghOk(gh, args) {
   const result = gh(args);
-  if (result.status !== 0) throw new Error(`gh ${args.join(" ")} failed: ${result.stderr.trim()}`);
+  if (result.status !== 0) throw readError(`gh ${args.join(" ")}`, result.stderr);
   return result.stdout;
 }
 
@@ -180,18 +188,34 @@ function gather(repo, gh, branch, ctx, prs, targetOf, tag = null) {
   const compare = gh(["api", `repos/${repo}/compare/${encodePath(ctx.defaultBranch)}...${branch.sha}`]);
   if (compare.status === 0) record.aheadBy = JSON.parse(compare.stdout).ahead_by;
   else if (NO_COMMON_HISTORY.test(compare.stderr)) record.aheadBy = Number.POSITIVE_INFINITY;
-  else throw new Error(`gh api compare for ${branch.name} failed: ${compare.stderr.trim()}`);
+  else throw readError(`gh api compare for ${branch.name}`, compare.stderr);
   return record;
 }
+
+/** gather(), but a branch GitHub's own faults leave unread comes back with `unread`, the error, so decide() keeps it. */
+function gatherOrKeep(...args) {
+  try {
+    return gather(...args);
+  } catch (error) {
+    if (!error.fault) throw error;
+    const [, , branch, , prs, targetOf, tag] = args;
+    return { ...branch, prs, targetOf, tag, unread: error.message };
+  }
+}
+
+/** The outcome when a check just before a delete can't be read: the branch stays if GitHub is at fault. */
+const uncheckedOutcome = (stderr) => (isFault(stderr)
+  ? { outcome: "skipped", why: `GitHub could not be read just before the delete: ${stderr.trim()}` }
+  : { outcome: "failed", stderr });
 
 /** Deletes one branch unless it moved or gained an open pull request since the listing. */
 function removeBranch(repo, gh, branch) {
   const tip = gh(["api", `repos/${repo}/branches/${encodePath(branch.name)}`]);
-  if (tip.status !== 0) return MISSING.test(tip.stderr) ? { outcome: "gone" } : { outcome: "failed", stderr: tip.stderr };
+  if (tip.status !== 0) return MISSING.test(tip.stderr) ? { outcome: "gone" } : uncheckedOutcome(tip.stderr);
   if (JSON.parse(tip.stdout).commit.sha !== branch.sha) return { outcome: "skipped", why: "its tip moved since the listing" };
   const owner = repo.split("/")[0];
   const open = gh(["api", `repos/${repo}/pulls?state=open&head=${encodeURIComponent(`${owner}:${branch.name}`)}`]);
-  if (open.status !== 0) return { outcome: "failed", stderr: open.stderr };
+  if (open.status !== 0) return uncheckedOutcome(open.stderr);
   if (JSON.parse(open.stdout).length > 0) return { outcome: "skipped", why: "an open PR appeared since the listing" };
   const result = gh(["api", "-X", "DELETE", `repos/${repo}/git/refs/heads/${encodePath(branch.name)}`]);
   if (result.status === 0) return { outcome: "deleted" };
@@ -210,19 +234,23 @@ function kindOf(reason) {
 }
 
 /** Prunes one repository. Returns the exit code: 0, or 1 when a delete failed for a reason other than a missing branch. */
-export function run({ repo, dryRun = false, minAgeDays = 3, staleDays = 14, gh = ghCall, log = console.log, err = console.error, now = new Date(), excluded = loadExcluded() }) {
+export function run({ repo, dryRun = false, minAgeDays = 3, staleDays = 14, gh = ghCall, log = console.log, err = console.error, now = new Date(), excluded = loadExcluded(), sleep }) {
   if (!repo) throw new Error("REPO is not set (owner/name)");
   const excludedBecause = exclusionReason(repo, excluded);
   if (excludedBecause !== null) {
     log(`${repo}: excluded from branch-prune (${excludedBecause}); nothing listed, nothing deleted`);
     return 0;
   }
+  const retry = retrier({ sleep });
+  const callGh = gh;
+  // A delete is not repeated here: removeBranch runs again instead, so the branch is checked again first.
+  gh = (args) => (args.includes("DELETE") ? callGh(args) : retry(() => callGh(args), (result) => result.status !== 0 && isFault(result.stderr)));
   const defaultBranch = JSON.parse(ghOk(gh, ["api", `repos/${repo}`])).default_branch;
   const ctx = { defaultBranch, now: new Date(now).getTime(), minAgeDays, staleDays };
   const before = listBranches(repo, gh);
   const { byHead, targets } = listPulls(repo, gh);
   const tags = before.some((branch) => isRelease(branch.name)) ? listTags(repo, gh) : new Map();
-  const records = before.map((branch) => gather(repo, gh, branch, ctx, byHead.get(branch.name) ?? [], targets.get(branch.name) ?? null, tags.get(branch.sha) ?? null));
+  const records = before.map((branch) => gatherOrKeep(repo, gh, branch, ctx, byHead.get(branch.name) ?? [], targets.get(branch.name) ?? null, tags.get(branch.sha) ?? null));
   const verdicts = decide(records, ctx);
   const doomed = verdicts.filter((entry) => entry.action === "delete");
   const kept = verdicts.filter((entry) => entry.action === "keep");
@@ -237,7 +265,7 @@ export function run({ repo, dryRun = false, minAgeDays = 3, staleDays = 14, gh =
       log(`would delete ${label}`);
       continue;
     }
-    const result = removeBranch(repo, gh, branch);
+    const result = retry(() => removeBranch(repo, gh, branch), (tried) => tried.outcome === "failed" && isFault(tried.stderr));
     if (result.outcome === "deleted") log(`deleted ${label}`);
     else if (result.outcome === "gone") log(`already gone ${label}`);
     else if (result.outcome === "skipped") log(`skipped ${branch.name}: ${result.why}`);
@@ -246,6 +274,7 @@ export function run({ repo, dryRun = false, minAgeDays = 3, staleDays = 14, gh =
       err(`could not delete ${label}: ${result.stderr.trim()}`);
     }
   }
+  for (const branch of kept.filter((entry) => entry.unread)) log(`kept ${branch.name}: ${branch.unread}`);
   log(`kept ${kept.length}:`);
   for (const [kind, count] of [...countBy(kept.map((entry) => kindOf(entry.reason)))].sort((a, b) => b[1] - a[1])) {
     log(`  ${kind}: ${count}`);
