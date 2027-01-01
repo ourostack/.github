@@ -1,10 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { makeGet } from "./red-main.mjs";
-import { every, groupIncidents, limited, overdue, readLines, reconcile, runMonitor, saveLines, searchRelated, searcher, updateSection } from "./slow-steps-report.mjs";
+import { every, groupIncidents, limited, main, overdue, readLines, reconcile, runMonitor, saveLines, searchRelated, searcher, updateSection } from "./slow-steps-report.mjs";
 
 const NOW = Date.parse("2026-12-28T12:00:00Z");
 const event = (run, options = {}) => ({
@@ -214,6 +214,23 @@ test("a scan that runs out of time ends as partial, not failed, and reconciles n
   assert.match(lines.join("\n"), /PARTIAL: Stopped at the time budget/);
 });
 
+test("a scan stops while the repository's other jobs still have requests left, before its first list too", async () => {
+  const read = async (path) => {
+    read.calls.total++;
+    read.calls.remaining -= 1;
+    if (path.startsWith("/orgs/ourostack/")) return [{ full_name: "ourostack/desk", private: false, archived: false, fork: false }];
+    return path.startsWith("/orgs/") ? [] : { total_count: 0, workflow_runs: [] };
+  };
+  for (const [remaining, repos] of [[3004, 1], [2999, 0]]) {
+    read.calls = { total: 0, remaining };
+    const lines = [];
+    const get = limited(read, { maxReads: 6000, until: Infinity, spare: 3000 });
+    const result = await runMonitor({ get, send: async () => assert.fail("wrote to an issue"), search: noSearch, now: NOW, log: (line) => lines.push(line) });
+    assert.deepEqual(result, { partial: true, completed: 0, failed: 0, repos });
+    assert.match(lines.join("\n"), /PARTIAL: Stopped at 2999 reads left this hour/);
+  }
+});
+
 test("a scan starts with the repository where the last one stopped", async () => {
   const state = { next: "ourostack/ouroboros" };
   const listed = [];
@@ -325,4 +342,61 @@ test("what was read comes back the same, past one write's size and with any text
   saveLines(file, cache);
   saveLines(file, cache);
   assert.deepEqual(readLines(file), cache);
+});
+
+test("the slow-check finder goes on over several scans within its share, and only a repository that fails twice makes one red", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "slow-steps-"));
+  const was = { fetch: globalThis.fetch, log: console.log, env: { ...process.env }, exitCode: process.exitCode };
+  Object.assign(process.env, { SLOW_STEPS_CACHE: dir, SLOW_STEPS_READ_LIMIT: "100", WRITE_TOKEN_OUROSTACK: "x", GITHUB_EVENT_NAME: "schedule" });
+  delete process.env.GITHUB_REPOSITORY;
+  delete process.env.GITHUB_STEP_SUMMARY;
+  const names = ["anyhoo", "butler", "desk", "friends", "housesitter", "poopalz", "shepherd"].map((name) => `ourostack/${name}`);
+  let broken = "";
+  let asked = [];
+  let hourLeft = 15000;
+  globalThis.fetch = async (url) => {
+    const path = String(url).replace("https://api.github.com", "");
+    const answer = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { "x-ratelimit-remaining": String(hourLeft), "x-ratelimit-reset": String(Math.floor(Date.now() / 1000) + 900) } });
+    if (path.startsWith("/orgs/ourostack/")) return answer(names.map((full_name) => ({ full_name, private: false, archived: false, fork: false })));
+    if (path.startsWith("/orgs/")) return answer([]);
+    const repo = /^\/repos\/([^/]+\/[^/]+)/.exec(path)[1];
+    if (path.includes("creator=")) asked.push(repo);
+    if (path.includes("creator=") && repo === broken) return answer({}, 403);
+    return answer(path.includes("/actions/runs") ? { total_count: 0, workflow_runs: [] } : []);
+  };
+  console.log = () => {};
+  const scan = async () => {
+    asked = [];
+    process.exitCode = 0;
+    await main();
+    return { asked, red: process.exitCode === 1, state: JSON.parse(readFileSync(join(dir, "state.json"), "utf8")).slowChecks };
+  };
+  const results = [];
+  try {
+    // Seven repositories at 4 reads each don't fit in a quarter of 100. The last one isn't reached in the first scan, fails once in the second, then works.
+    broken = "ourostack/shepherd";
+    results.push(await scan(), await scan());
+    broken = "";
+    results.push(await scan(), await scan());
+    process.env.GITHUB_EVENT_NAME = "workflow_dispatch";
+    broken = "ourostack/anyhoo";
+    results.push(await scan(), await scan());
+    hourLeft = 4000;
+    results.push(await scan());
+  } finally {
+    globalThis.fetch = was.fetch;
+    console.log = was.log;
+    for (const name of Object.keys(process.env)) if (!(name in was.env)) delete process.env[name];
+    Object.assign(process.env, was.env);
+    process.exitCode = was.exitCode;
+    rmSync(dir, { recursive: true });
+  }
+  const [first, second, third, idle, once, twice, low] = results;
+  assert.ok(first.state.left.length && !first.red, "it stops partway, and that's green");
+  assert.ok(!first.asked.includes("ourostack/shepherd") && second.asked.includes("ourostack/shepherd") && !second.red, "waiting for its turn isn't having failed");
+  assert.deepEqual([third.red, third.state.left, third.state.failed], [false, [], []]);
+  assert.deepEqual(new Set([first, second, third].flatMap((r) => r.asked)), new Set(names));
+  assert.deepEqual(idle.asked, [], "nothing to do until the next pass is due");
+  assert.deepEqual([once.red, twice.red], [false, true]);
+  assert.deepEqual([low.asked, low.red], [[], false], "it gives way when little is left of the hour");
 });
