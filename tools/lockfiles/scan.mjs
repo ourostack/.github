@@ -11,7 +11,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { call, updateIssue } from "../red-main/watched.mjs";
-import { repositories } from "../sign-up/scan.mjs";
+import { fetchRepository, repositories } from "../sign-up/scan.mjs";
 import { LOCKFILES, check } from "./check.mjs";
 
 const run = promisify(execFile);
@@ -48,14 +48,14 @@ async function clone(name, folder) {
 const install = (folder) => run("npm", ["ci", "--ignore-scripts", "--no-audit", "--no-fund"], { cwd: folder, timeout: 300_000 });
 
 /** Every repository with something wrong, the ones that couldn't be read, and the installs that failed. */
-export async function scan(get, { fetch = clone, npmCi = install } = {}) {
+export async function scan(get, { fetch = clone, npmCi = install, waitMs } = {}) {
   const found = [], unread = [], failed = [];
   const repos = await repositories(get, { forks: true });
   for (const repo of Object.keys(INSTALLED)) if (!repos.includes(repo)) failed.push(`${repo}: it isn't one of our public repositories any more, so nothing installs it`);
   for (const repo of repos) {
     const folder = mkdtempSync(join(tmpdir(), "lockfiles-scan-"));
     try {
-      await fetch(repo, folder);
+      await fetchRepository(fetch, repo, folder, waitMs);
       const { files, wrong } = check(folder);
       if (files.length) console.log(`${repo}: ${files.join(", ")}`);
       if (wrong.length) found.push({ repo, wrong });

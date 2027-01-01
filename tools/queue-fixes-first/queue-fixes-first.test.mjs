@@ -596,6 +596,24 @@ test("the hour ends with the fix that has been due longest, unless that one is a
   }
 });
 
+test("a fix for the queue goes at once when most of the queue's builds fail, and other fixes don't restart it for that (ouroboros#5981)", async () => {
+  const said = (...states) => states.map((state, i) => { const b = build(i + 1, 30 * 60_000); b.headCommit.statusCheckRollup = { state }; return b; });
+  const moves = async (builds, extra = {}, how = {}) => {
+    const g = github({ fixes: [fix(7, 56, { ...queuedFor(60_000), ...forQueue, ...extra })], builds, ...how });
+    await main([], g.deps);
+    return g;
+  };
+  const g = await moves(said("PENDING", "FAILURE", "FAILURE", "FAILURE", "PENDING"));
+  assert.deepEqual(g.calls, ["out pr7", "front pr7"]);
+  assert.deepEqual((await moves(said("FAILURE", "FAILURE", "PENDING"))).calls, [], "two can be chance");
+  assert.deepEqual((await moves(said("PENDING", "SUCCESS", "PENDING", "FAILURE", "FAILURE", "FAILURE"))).calls, [], "one broken change behind builds that may still land");
+  assert.deepEqual((await moves(said("FAILURE", "FAILURE", "FAILURE"), { labels: { nodes: [] } })).calls, [], "a fix for something else");
+  assert.deepEqual((await moves(said("FAILURE", "FAILURE", "FAILURE"), {}, { history: [[wasMoved(60 * 60_000)]] })).calls, [], "a fix moved an hour ago, and these may be its builds");
+  const own = said("FAILURE", "FAILURE", "FAILURE", "PENDING");
+  own[3].pullRequest.number = 7;
+  assert.deepEqual((await moves(own)).calls, [], "its own build is running");
+});
+
 test("a fix for the queue that is due doesn't wait for younger builds, and takes the other ready fixes along", async () => {
   const fixes = [fix(7, 56, queuedFor(RESTART_MS)), fix(8, 61, { ...queuedFor(60_000), ...forQueue })];
   const g = github({ fixes, builds: [build(1, 70 * 60_000)] });
@@ -938,7 +956,7 @@ test("a run says a fix still waits when it is queued or about to be, and not onc
 test("a fix that isn't queued, isn't green, is on hold or is first stays where it is, and nothing waits for it", async () => {
   const fixes = [
     fix(1, 9, { isInMergeQueue: false, mergeQueueEntry: null }),
-    fix(2, 9, { commits: { nodes: [{ commit: { statusCheckRollup: { state: "FAILURE" } } }] } }),
+    fix(2, 9, { isInMergeQueue: false, mergeQueueEntry: null, commits: { nodes: [{ commit: { statusCheckRollup: { state: "FAILURE" } } }] } }),
     fix(4, 1),
     fix(5, 9, { comments: { totalCount: 100, nodes: [] } }),
     fix(6, 9, { comments: { totalCount: 1, nodes: [{ body: "Waiting on a test, because it is new.", authorAssociation: "OWNER", author: { login: "owner" } }] } }),
@@ -947,6 +965,12 @@ test("a fix that isn't queued, isn't green, is on hold or is first stays where i
   await main(nine, g.deps);
   assert.deepEqual(g.calls, []);
   assert.equal(g.seen.looks, 1);
+});
+
+test("a queued fix goes first with an optional check that failed, because GitHub lands it all the same (ouroboros#5928)", async () => {
+  const g = github({ fixes: [fix(7, 56, { commits: { nodes: [{ commit: { statusCheckRollup: { state: "FAILURE" } } }] } })], builds: [build(1, 60_000)] });
+  await main([], g.deps);
+  assert.deepEqual(g.calls, ["out pr7", "front pr7"]);
 });
 
 test("a fix GitHub won't put first is tried again; if it still won't, it goes to the end once and the run fails", async () => {

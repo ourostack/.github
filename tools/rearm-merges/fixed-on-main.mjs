@@ -8,17 +8,24 @@
 // counted again from the start once it passes or the author pushes. A real failure costs one extra run in its first hours and few
 // after that. When main itself fails the check and is fixed again, the next run doesn't wait.
 //
+// A failed test that the pull request adds and main's passing job doesn't have can't be fixed by main. Its check gets no run, because
+// an unreliable test could pass by luck and then fail on main (#1321), and its owner is told which test it is. That's known only when
+// both jobs' logs name their tests (named-tests.mjs).
+//
 // The comment that explains a run is written before main is merged in, and names the commit it's merged into. So a run that stops
 // halfway is neither lost nor counted twice, and the merge keeper can tell this run from a pull request's turn.
 //
 //   node tools/rearm-merges/fixed-on-main.mjs             # update what needs it
 //   node tools/rearm-merges/fixed-on-main.mjs --dry-run   # only say what it would do
 //
-// REARM_ORG names the organization. Needs GH_TOKEN with write access to its repositories' contents and pull requests.
+// REARM_ORG names the organization. Needs GH_TOKEN with write access to its repositories' contents and pull requests, and READ_TOKEN
+// to read job logs, which the app may not.
 
 import { pathToFileURL } from "node:url";
 import { standingWaits } from "../pr-clock/pr-clock.mjs";
+import { namedTests, notOnMain } from "./named-tests.mjs";
 import { comparePath, hasNewVersion, isWorkflow, versionsQuery } from "./new-workflow.mjs";
+import { jobLog, plain, pullDiff } from "./own-tests.mjs";
 import {
   ALREADY_CURRENT, HEAD_MOVED, HOLD_LABEL, NO_WORKFLOW_SCOPE, ORG, QUOTA_OUT, TRANSIENT,
   errorText, failedRuns, gql, isUnfinished, isUrgent, label, main, passedRuns, rest, unfinishedRuns, withRequiredContexts,
@@ -53,7 +60,7 @@ const DETAIL = `query($id:ID!){node(id:$id){... on PullRequest{id number url sta
   commits(last:1){nodes{commit{committedDate ${COMMIT} statusCheckRollup{state}}}}}}}`;
 
 // Some repositories run a required check on main's commits (or on the merge queue's, which become them), others only on pull requests.
-const SUITES = `checkSuites(first:20){nodes{createdAt checkRuns(first:1,filterBy:{checkName:$check,checkType:LATEST}){nodes{conclusion startedAt}}}} status{context(name:$check){state createdAt}}`;
+const SUITES = `checkSuites(first:20){nodes{createdAt checkRuns(first:1,filterBy:{checkName:$check,checkType:LATEST}){nodes{conclusion startedAt detailsUrl}}}} status{context(name:$check){state createdAt}}`;
 // Ten commits a page: GitHub refuses a larger question in a repository with many checks.
 const PAGES = 20;
 // The workflow stops this job after 9 minutes, and one question can take all those pages. So every pull request first gets a quick
@@ -92,11 +99,11 @@ export function candidates() {
 // What a commit says about a check: whether it ran at all, and its newest finished run. A skipped one says nothing.
 function verdict(commit) {
   const runs = (commit?.checkSuites?.nodes ?? []).flatMap((suite) => (suite?.checkRuns?.nodes ?? [])
-    .map((run) => ({ said: run.conclusion, startedAt: Date.parse(run.startedAt), testedAt: Date.parse(suite.createdAt) })));
+    .map((run) => ({ said: run.conclusion, startedAt: Date.parse(run.startedAt), testedAt: Date.parse(suite.createdAt), url: run.detailsUrl })));
   const status = commit?.status?.context;
   if (status) runs.push({ said: status.state, startedAt: Date.parse(status.createdAt), testedAt: Date.parse(status.createdAt) });
   const ended = runs.filter(({ said }) => said && !["SKIPPED", "NEUTRAL", "STALE", "CANCELLED", "PENDING", "EXPECTED"].includes(said)).sort((a, b) => b.startedAt - a.startedAt)[0];
-  return { going: runs.some(({ said }) => !said || ["PENDING", "EXPECTED"].includes(said)), passed: ended?.said === "SUCCESS", failed: Boolean(ended) && ended.said !== "SUCCESS", testedAt: ended?.testedAt };
+  return { going: runs.some(({ said }) => !said || ["PENDING", "EXPECTED"].includes(said)), passed: ended?.said === "SUCCESS", failed: Boolean(ended) && ended.said !== "SUCCESS", testedAt: ended?.testedAt, url: ended?.url };
 }
 
 const landedAt = (commit) => Date.parse(commit.associatedPullRequests?.nodes?.[0]?.mergedAt ?? commit.committedDate);
@@ -160,10 +167,11 @@ function mainReader(now, look) {
       const { line, end } = readTo((it, i) => i > from && it.passed);
       return line.slice(from, end < 0 ? undefined : end).filter((it) => it.failed).at(-1).landed;
     };
-    // What a commit's pull request said before it merged, where main ran nothing. After main broke, a pass counts only if it was
-    // tested with a main that was broken. Main's own run gets an hour to start, if main runs this check at all.
+    // The run that passed, or null. Where main ran nothing, it's what the commit's pull request said before it merged. After main
+    // broke, a pass counts only if it was tested with a main that was broken. Main's own run gets an hour to start, if main runs this
+    // check at all.
     const passedBefore = (it, mainRuns, broke) => {
-      if (it.passed || it.going || (mainRuns && now - it.landed < MAIN_STARTS_MS)) return it.passed;
+      if (it.passed || it.going || (mainRuns && now - it.landed < MAIN_STARTS_MS)) return it.passed ? it : null;
       if (!merged.has(it.oid)) {
         const page = pages.find(({ nodes }) => nodes.some(({ oid }) => oid === it.oid));
         for (const { oid } of page.nodes) merged.set(oid, undefined);
@@ -171,19 +179,23 @@ function mainReader(now, look) {
         for (const commit of asked) merged.set(commit.oid, commit.associatedPullRequests?.nodes?.[0]?.commits?.nodes?.[0]?.commit);
       }
       const own = verdict(merged.get(it.oid));
-      return own.passed && !(own.testedAt < broke);
+      return own.passed && !(own.testedAt < broke) ? own : null;
     };
     return { readTo, brokeAt, passedBefore };
   };
   return {
-    // Whether the check passes now on a main that is newer than this.
+    // The run in which the check passes now on a main that is newer than this, or null.
     passesSince(repo, base, check, time) {
       const { readTo, brokeAt, passedBefore } = reader(repo, base, check);
       const { line, end } = readTo((it) => it.passed || it.failed);
       const newer = line.slice(0, end < 0 ? undefined : end + 1).filter((it) => it.landed > time && !it.failed);
-      if (!newer.length) return false;
+      if (!newer.length) return null;
       const broke = line[end]?.failed ? brokeAt(end) : NaN;
-      return newer.some((it) => passedBefore(it, end >= 0 || line.some(({ going }) => going), broke));
+      for (const it of newer) {
+        const passed = passedBefore(it, end >= 0 || line.some(({ going }) => going), broke);
+        if (passed) return passed;
+      }
+      return null;
     },
     // Whether main itself failed the check, and a fix came after this.
     fixedSince(repo, base, check, time) {
@@ -255,8 +267,21 @@ function offLimits(pr) {
   return null;
 }
 
+const BROUGHT = "<!-- ourostack:fixed-on-main-own-test -->";
+const MOST_TESTS = 20;
+// Each failed job is read and told once: running it again makes another job.
+const wasTold = (pr, { url }) => (pr.comments?.nodes ?? []).some((c) => RETRIERS.includes(c.author?.login) && c.body?.includes(BROUGHT) && c.body.includes(`](${url})`));
+
+function tellBrought(pr, { dryRun, log }) {
+  const base = `\`${pr.baseRefName}\``;
+  const more = pr.brought.length - MOST_TESTS;
+  const tests = pr.brought.slice(0, MOST_TESTS).map(({ name, url, test }) => `- \`${plain(test)}\`, in [\`${name}\`](${url})`).join("\n") + (more > 0 ? `\n- and ${more} more` : "");
+  if (dryRun) return log(`would tell the owner of ${label(pr)}:\n${tests}`);
+  gql(ADD, { id: pr.id, b: `**This failed a test that it adds itself, so the merge keeper leaves it red:**\n\n${tests}\n\nThe same check passes on ${base}, which doesn't have that test, so merging ${base} in wouldn't fix it, and another run could only pass by luck. Fix the test, or what it tests, and push.\n\n${BROUGHT}` });
+}
+
 // Why this one gets no new run now, or null. Leaves what it found out on the pull request.
-export function whyNot(pr, main, now) {
+export function whyNot(pr, main, now, { testsIn, readDiff, log }) {
   if (offLimits(pr)) return offLimits(pr);
   if (pr.mergeable !== "MERGEABLE") return "GitHub doesn't say yet whether it has a conflict";
   const failed = failedRuns(pr);
@@ -268,17 +293,23 @@ export function whyNot(pr, main, now) {
   const where = [pr.repository.nameWithOwner, pr.baseRefName];
   const names = failed.map(({ name }) => name);
   const testedAt = Object.fromEntries(failed.map((it) => [it.name, it.testedAt]));
-  const unfixed = find(names, (name) => !main.passesSince(...where, name, testedAt[name]));
+  const passed = {};
+  const unfixed = find(names, (name) => !(passed[name] = main.passesSince(...where, name, testedAt[name])));
   if (unfixed) return `${unfixed} hasn't passed on a newer ${pr.baseRefName}`;
   pr.soFar ??= triesSoFar(pr);
   const { tries, at } = pr.soFar;
   const most = Math.max(...names.map((name) => tries[name] ?? 0));
   const next = at + waitAfter(most);
   if (at && most && now < next && !find(names.filter((name) => tries[name]), (name) => main.fixedSince(...where, name, at))) return `it failed again after ${most} new run(s), so the next one is due at ${new Date(next).toISOString().slice(0, 16)}Z`;
+  if (failed.some((it) => wasTold(pr, it))) return "it failed a test of its own, and its owner was told";
   const { told } = lastNote(pr);
   pr.told = told && names.every((name) => told.checks.includes(name)) && !find(names, (name) => main.fixedSince(...where, name, told.at)) ? told : undefined;
   pr.obstacle = obstacle(pr);
-  return pr.obstacle && pr.told ? "this app can't update it, and its owner was told" : null;
+  if (pr.obstacle && pr.told) return "this app can't update it, and its owner was told";
+  let diff;
+  const reading = { testsIn, readDiff: () => (diff ??= readDiff(pr)), log };
+  pr.brought = failed.flatMap((it) => notOnMain(it.url, passed[it.name].url, reading).map((test) => ({ ...it, test })));
+  return pr.brought.length ? `it failed a test that it adds itself: ${plain(pr.brought[0].test)}` : null;
 }
 
 // Our note, while it's about what the author last pushed.
@@ -380,7 +411,7 @@ function isGoing(pr, now) {
   return isExtraRun(pr) && (contexts.length ? age < STUCK_MS && contexts.some(isUnfinished) : age < NEW_RUN_STARTS_MS);
 }
 
-export function run({ dryRun = process.argv.includes("--dry-run"), now = Date.now(), log = console.log, clock = Date.now } = {}) {
+export function run({ dryRun = process.argv.includes("--dry-run"), now = Date.now(), log = console.log, clock = Date.now, readLog = jobLog, readDiff = pullDiff } = {}) {
   const started = clock();
   const look = { clock };
   const { open, red, updated: ours } = candidates();
@@ -397,13 +428,20 @@ export function run({ dryRun = process.argv.includes("--dry-run"), now = Date.no
       const msg = errorText(err).trim().split("\n")[0];
       if (QUOTA_OUT.test(msg) || TRANSIENT.test(msg)) {
         log(`::warning title=infra::${label(pr)}: ${msg}; the next run tries again`);
-        spent = QUOTA_OUT.test(msg);
+        // Logs and diffs are read on the workflow's own allowance, so without it only what needs them waits.
+        spent = QUOTA_OUT.test(msg) && !err.onlyReading;
       } else {
         log(`failed on ${label(pr)}: ${msg}`);
         failed++;
       }
       return null;
     }
+  };
+  // Many may have failed what the same job on main passed.
+  const tests = new Map();
+  const testsIn = (url) => {
+    if (!tests.has(url)) tests.set(url, namedTests(readLog(url)));
+    return tests.get(url);
   };
   const read = new Map();
   const whole = ({ id }) => {
@@ -444,9 +482,10 @@ export function run({ dryRun = process.argv.includes("--dry-run"), now = Date.no
       try {
         each(it, () => {
           const pr = whole(it);
-          const why = pr ? whyNot(pr, passing, now) : "it's gone";
+          const why = pr ? whyNot(pr, passing, now, { testsIn, readDiff, log }) : "it's gone";
           if (why) log(`left ${label(it)} alone: ${why}`);
-          else ready.push(pr);
+          if (pr?.brought?.length) tellBrought(pr, { dryRun, log });
+          if (!why) ready.push(pr);
         });
         return false;
       } catch (err) {

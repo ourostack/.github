@@ -144,8 +144,8 @@ function saysSo(body) {
 }
 
 // Whether an issue shows that a test fails by chance: the recorder saw the same code fail and pass, a person's issue gives the
-// test's whole name and links a failed run, or somebody answers the recorder's record of the test. When an issue has records of
-// more than one test, the answer has to name the one it's about. Many issues only plan a test, and other tests share the short
+// test's whole name and links a failed run, or somebody answers the recorder's record of the test. When the answer came before that
+// record, or the issue has records of more than one test, it has to name the one it's about. Many issues only plan a test, and other tests share the short
 // names, so neither counts. Nor does the recorder's "not known": the builds on top of a change that broke a test get one too, once that change is out.
 export function saysChance(issue, test) {
   const byBot = (t) => t.author?.__typename === "Bot";
@@ -154,7 +154,9 @@ export function saysChance(issue, test) {
   if (recorded.some((r) => r.chance)) return true;
   if (!byBot(issue) && mentions(`${issue.title}\n${issue.body}`, test) && /\/actions\/runs\/\d/.test(issue.body ?? "")) return true;
   const alone = records.every((r) => r.id === testId(test));
-  return recorded.length > 0 && issue.comments.nodes.some((t) => !byBot(t) && saysSo(t.body ?? "") && (alone || [test, plain(test)].some((name) => mentions(asRecorded(t.body), asRecorded(name)))));
+  const first = issue.comments.nodes.findIndex((t) => byBot(t) && [...(t.body ?? "").matchAll(RECORD)].some((m) => m[2] === testId(test)));
+  const inBody = byBot(issue) && [...(issue.body ?? "").matchAll(RECORD)].some((m) => m[2] === testId(test));
+  return recorded.length > 0 && issue.comments.nodes.some((t, at) => !byBot(t) && saysSo(t.body ?? "") && ((alone && (inBody || at > first)) || [test, plain(test)].some((name) => mentions(asRecorded(t.body), asRecorded(name)))));
 }
 
 // A pull request's author writes this text, and it goes into a comment and the run's summary: no Markdown, no mentions, one line.
@@ -163,10 +165,32 @@ const asRecorded = (text) => text.replace(/[^\x20-\x7e]/g, " ").replaceAll("`", 
 export const plain = (text) => asRecorded(text).replaceAll("##[", "[").slice(0, 200);
 
 // The merge keeper's app may not read job logs, but the workflow's own token can read a public repository's.
+const readText = (...args) => execFileSync("gh", ["api", ...args, "--allow-escape-sequences"], { encoding: "utf8", maxBuffer: 256 * 1024 * 1024, env: { ...process.env, ...(process.env.READ_TOKEN && { GH_TOKEN: process.env.READ_TOKEN }) } });
+// A job's page is usually .../actions/runs/<run>/job/<id>, but a check GitHub made for a job that never started is .../runs/<id>
+// (ourostack/ouroboros run 53028426620, 2026-12-31): reading it asks for the log, whose 404 the callers already handle.
+export function jobLogPath(url) {
+  const [, repo, id] = /github\.com\/([^/]+\/[^/]+)\/(?:actions\/runs\/\d+\/job|runs)\/(\d+)/.exec(url ?? "") ?? [];
+  if (!id) throw new Error(`not a job's page: ${url}`);
+  return `repos/${repo}/actions/jobs/${id}/logs`;
+}
 export function jobLog(url) {
-  const [, repo, id] = /github\.com\/([^/]+\/[^/]+)\/actions\/runs\/\d+\/job\/(\d+)/.exec(url);
-  const env = { ...process.env, ...(process.env.READ_TOKEN && { GH_TOKEN: process.env.READ_TOKEN }) };
-  return execFileSync("gh", ["api", `repos/${repo}/actions/jobs/${id}/logs`, "--allow-escape-sequences"], { encoding: "utf8", maxBuffer: 256 * 1024 * 1024, env });
+  return readText(jobLogPath(url));
+}
+export const pullDiff = ({ url }) => readText("-H", "Accept: application/vnd.github.v3.diff", url.replace("https://github.com/", "repos/").replace("/pull/", "/pulls/"));
+
+// Whether a diff brings a Rust test that wasn't there before. The test has to be in a file its module can be in, because others may
+// share its last name. When that file loses a function too, it may be the same test under a new name, so that doesn't count.
+export function addsTest(diff, test) {
+  const [, module, name] = /^(\w+)::(?:\w+::)*(\w+)$/.exec(test) ?? [];
+  if (!name) return false;
+  const functions = (text, sign) => [...text.matchAll(new RegExp(`^\\${sign}.*\\bfn (\\w+)`, "gm"))].map((m) => m[1]);
+  const added = functions(diff, "+");
+  if (functions(diff, "-").includes(name)) return false;
+  return diff.split(/^diff --git /m).some((file) => {
+    const path = /^\+\+\+ b\/(.+)\.rs$/m.exec(file)?.[1].split("/") ?? [];
+    return (path.includes(module) || (module === "tests" && /^(lib|main)$/.test(path.at(-1)))) && functions(file, "+").includes(name)
+      && functions(file, "-").every((gone) => added.includes(gone));
+  });
 }
 
 // In ouroboros a Mac tests only some of the queue's builds, so two on top seldom fail beside the one that broke. It looks for that
@@ -191,7 +215,10 @@ export function blamedByAMac(repository) {
 // change can still be what breaks it. The pass has to be newer than the last removal too. Otherwise a job that starts failing for
 // everybody would take out one PR after another, each blamed by a pass from before the trouble. A test `known` to fail by chance
 // blames nobody: one took out #5150 and #5337, which had done nothing wrong.
-export function failsItsOwnTests(repository, counts, what, removed = () => false, known = () => false) {
+// When the build directly ahead didn't pass the job, but one further ahead did, a test the pull request itself `adds` is still its own.
+// In ouroboros a queue build stops its other jobs at the first failure, so other tests failing by chance hid #5854, whose new test failed
+// every build behind it for hours.
+export function failsItsOwnTests(repository, counts, what, removed = () => false, known = () => false, adds = () => false) {
   const groups = builtGroups(repository);
   const byHead = new Map(groups.map((g) => [g.head, g]));
   const main = repository?.defaultBranchRef?.target;
@@ -201,18 +228,26 @@ export function failsItsOwnTests(repository, counts, what, removed = () => false
     for (let i = 0; at && i < groups.length; i++) if ((at = byHead.get(at.base)) === other) return true;
     return false;
   };
+  // The newest pass at or ahead of the one this was built on, so that a job failing for everybody costs only one its place here too.
+  const passAhead = (group, key) => {
+    for (let at = group, i = 0; at && i <= groups.length; at = byHead.get(at.base), i++) {
+      const job = before(at).get(key);
+      if (job?.conclusion === "SUCCESS") return job;
+    }
+  };
   for (const group of groups) {
     const onTop = groups.filter((g) => contains(g, group));
     for (const [key, job] of group.jobs) {
       if (job.conclusion !== "FAILURE" || !counts.test(job.name)) continue;
-      const passed = before(group).get(key);
-      if (passed?.conclusion !== "SUCCESS") continue;
+      const passedAhead = before(group).get(key)?.conclusion === "SUCCESS", passed = passAhead(group, key);
+      if (!passed) continue;
       if (onTop.some((g) => g.jobs.get(key)?.conclusion === "SUCCESS")) continue;
       const again = onTop.filter((g) => g.jobs.get(key)?.conclusion === "FAILURE");
       if (again.length < FAILURES_ON_TOP || removed(passed.at)) continue;
       for (const failed of what(job)) {
+        if (!passedAhead && !adds(group.pullRequest, failed)) continue;
         const same = again.filter((g) => what(g.jobs.get(key)).has(failed)).map((g) => g.pullRequest.number);
-        if (same.length >= FAILURES_ON_TOP && !known(failed)) return { pullRequest: group.pullRequest, head: group.head, job: job.name, url: job.detailsUrl, what: failed, again: same };
+        if (same.length >= FAILURES_ON_TOP && !known(failed)) return { pullRequest: group.pullRequest, head: group.head, job: job.name, url: job.detailsUrl, what: failed, again: same, own: !passedAhead };
       }
     }
   }
@@ -225,8 +260,10 @@ const STILL_IN = `query($id:ID!){node(id:$id){... on PullRequest{isInMergeQueue}
 const COMMENT = `mutation($id:ID!,$b:String!){addComment(input:{subjectId:$id,body:$b}){commentEdge{node{id}}}}`;
 export const UNSAY = `mutation($id:ID!){deleteIssueComment(input:{id:$id}){clientMutationId}}`;
 
-export function whyItLeft({ pullRequest, job, url, what, again }) {
-  const how = again.length
+export function whyItLeft({ pullRequest, job, url, what, again, own }) {
+  const how = own
+    ? `This change adds that test, and it failed again in ${again.length} builds on top of this one (${again.map((n) => `#${n}`).join(", ")}). None of those could merge while this stayed. The change may clash with something that has landed since.`
+    : again.length
     ? `The job passed in the build just before this one, failed here, and failed again on the same thing in ${again.length} builds on top of this one (${again.map((n) => `#${n}`).join(", ")}). None of those could merge while this stayed.`
     : "The tests passed without it, and failed twice with it. Nothing behind it could merge while it stayed.";
   return `Taken out of the merge queue: [\`${job}\`](${url}) fails with this change, on \`${plain(what)}\`. ${how}\n\nFix it and push, then queue it again with \`gh ouro-pr merge ${pullRequest.url}\`. If the failure isn't this change's, that command queues it again as it is.\n\n${MARKER}`;
@@ -251,7 +288,7 @@ export function takeOut(gql, { repo, number, id }, body, sleep = sleepSync) {
 }
 
 // At most one a queue each run: taking it out rebuilds every group behind it, so what they said no longer counts.
-export function removeOwnFailures(gql, { dryRun = false, log = console.log, queues = OWN_TESTS_QUEUES, sleep = sleepSync, readLog = jobLog } = {}) {
+export function removeOwnFailures(gql, { dryRun = false, log = console.log, queues = OWN_TESTS_QUEUES, sleep = sleepSync, readLog = jobLog, readDiff = pullDiff } = {}) {
   let removed = 0;
   for (const [repo, counts] of Object.entries(queues)) {
     const [owner, name] = repo.split("/");
@@ -283,7 +320,17 @@ export function removeOwnFailures(gql, { dryRun = false, log = console.log, queu
       if (issue) log(`${repo}: \`${plain(failed)}\` fails in the queue, but open issue #${issue.number} shows it fails by chance, so it blames nobody`);
       return !issues || Boolean(issue);
     };
-    const found = blamedByAMac(repository) ?? failsItsOwnTests(repository, counts, what, removals(gql, owner, name), known);
+    const diffs = new Map();
+    const adds = (pr, failed) => {
+      try {
+        if (!diffs.has(pr.url)) diffs.set(pr.url, readDiff(pr));
+      } catch (err) {
+        diffs.set(pr.url, "");
+        log(`::warning title=own tests::couldn't read what ${pr.url} changes, so a test it adds blames nobody: ${String(err.stderr || err.message).trim().split("\n")[0]}`);
+      }
+      return addsTest(diffs.get(pr.url), failed);
+    };
+    const found = blamedByAMac(repository) ?? failsItsOwnTests(repository, counts, what, removals(gql, owner, name), known, adds);
     if (!found) {
       // The counts show whether the token could read the jobs: with none read, nothing would ever be found.
       const groups = builtGroups(repository);

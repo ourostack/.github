@@ -1,7 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { makeGet } from "./red-main.mjs";
-import { every, groupIncidents, limited, reconcile, runMonitor, searchRelated, searcher, updateSection } from "./slow-steps-report.mjs";
+import { every, groupIncidents, limited, overdue, readLines, reconcile, runMonitor, saveLines, searchRelated, searcher, updateSection } from "./slow-steps-report.mjs";
 
 const NOW = Date.parse("2026-12-28T12:00:00Z");
 const event = (run, options = {}) => ({
@@ -212,7 +215,7 @@ test("a scan that runs out of time ends as partial, not failed, and reconciles n
 });
 
 test("a scan starts with the repository where the last one stopped", async () => {
-  const cache = { next: "ourostack/ouroboros" };
+  const state = { next: "ourostack/ouroboros" };
   const listed = [];
   const get = async (path) => {
     if (path.startsWith("/orgs/ourostack/")) return ["desk", "ouroboros"].map((name) => ({ full_name: `ourostack/${name}`, private: false, archived: false, fork: false }));
@@ -222,10 +225,10 @@ test("a scan starts with the repository where the last one stopped", async () =>
     if (!listed.includes(repo)) listed.push(repo);
     return { total_count: 0, workflow_runs: [] };
   };
-  const result = await runMonitor({ get, send: async () => ({}), search: noSearch, cache, now: NOW, log: () => {} });
+  const result = await runMonitor({ get, send: async () => ({}), search: noSearch, state, now: NOW, log: () => {} });
   assert.deepEqual(listed, ["ouroboros"]);
   assert.equal(result.completed, 1);
-  assert.equal(cache.next, "ourostack/desk");
+  assert.equal(state.next, "ourostack/desk");
 });
 
 // The real reader took the search limit's "29 left" for the shared allowance and stopped every scan before its first report.
@@ -275,4 +278,51 @@ test("names, and doesn't read, a repository it couldn't write to", async () => {
   const result = await runMonitor({ get, send: async () => ({}), search: noSearch, now: NOW, log: (line) => lines.push(line), canWrite: (repo) => repo.startsWith("ourostack/") });
   assert.equal(result.repos, 1);
   assert.match(lines[0], /can't write there: spoonjoy\/spoonjoy-v2/);
+});
+
+test("keeps what it read of each repository apart, also of the one it stopped in", async () => {
+  const kept = {};
+  const get = async (path) => {
+    if (path.startsWith("/orgs/ourostack/")) return ["desk", "ouroboros"].map((name) => ({ full_name: `ourostack/${name}`, private: false, archived: false, fork: false }));
+    if (path.startsWith("/orgs/") || path.includes("/issues?")) return [];
+    if (path.includes("/ouroboros/") && path.includes("2026-12-20")) throw new Error("Stopped at the time budget");
+    return { total_count: 0, workflow_runs: [] };
+  };
+  const old = { "ourostack/desk/1/1": [] };
+  await runMonitor({
+    get, send: async () => ({}), search: noSearch, now: NOW, log: () => {},
+    open: (repo) => (repo === "ourostack/desk" ? old : {}), keep: (repo, cache) => { kept[repo] = structuredClone(cache); },
+  });
+  assert.ok(!("ourostack/desk/1/1" in kept["ourostack/desk"]), "the kept reads were opened and pruned");
+  assert.ok(kept["ourostack/desk"].lists["ourostack/desk"]["2026-12-26"]);
+  assert.deepEqual(Object.keys(kept["ourostack/ouroboros"].lists["ourostack/ouroboros"]), ["2026-12-17", "2026-12-18", "2026-12-19"]);
+});
+
+test("names a repository no scan finished for five days, however many scans started on it", async () => {
+  const DAY = 86400000;
+  const state = {};
+  const get = async (path) => {
+    if (path.startsWith("/orgs/ourostack/")) return ["desk", "ouroboros"].map((name) => ({ full_name: `ourostack/${name}`, private: false, archived: false, fork: false }));
+    if (path.startsWith("/orgs/") || path.includes("/issues?")) return [];
+    if (path.includes("/ouroboros/")) throw new Error("Stopped at read cap (6000)");
+    return { total_count: 0, workflow_runs: [] };
+  };
+  const scan = (now) => runMonitor({ get, send: async () => ({}), search: noSearch, state, now, log: () => {} });
+  await scan(NOW);
+  assert.deepEqual(overdue(state, NOW + 4 * DAY), []);
+  state.next = undefined; // as if the scan after it started elsewhere
+  await scan(NOW + 6 * DAY);
+  assert.deepEqual(overdue(state, NOW + 6 * DAY), [{ repo: "ourostack/ouroboros", since: "2026-12-28" }]);
+});
+
+test("what was read comes back the same, past one write's size and with any text in a step's name", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "slow-steps-"));
+  t.after(() => rmSync(dir, { recursive: true }));
+  const file = join(dir, "desk.jsonl");
+  const cache = { lists: { version: 2 } };
+  for (let i = 0; i < 12; i++) cache[`ourostack/desk/${i}/1`] = [{ job: { name: `build\n🐍 ${"x".repeat(1e6)}` } }];
+  assert.deepEqual(readLines(file), {});
+  saveLines(file, cache);
+  saveLines(file, cache);
+  assert.deepEqual(readLines(file), cache);
 });

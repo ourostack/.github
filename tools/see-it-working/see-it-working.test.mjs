@@ -1,6 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { ALONE, BODY, FIXES, PULLS, names, pin, run } from "./see-it-working.mjs";
+import { spawnSync } from "node:child_process";
+import { copyFileSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { ALONE, BODY, FIXES, PULLS, main, names, pin, run } from "./see-it-working.mjs";
 
 const at = (hour) => new Date(Date.UTC(2026, 11, 25, hour)).toISOString();
 const release = (tag_name, hour, over = {}) => ({ tag_name, created_at: at(hour), published_at: at(hour), draft: false, ...over });
@@ -619,4 +623,69 @@ test("a pull request past the first 1,000 of GitHub's search is still listed", (
   for (const got of [few, many]) assert.deepEqual(got.wrote.flatMap((w) => w.fixes), ["- pull request #11 in v2"]);
   assert.equal(searches(few), 10);
   assert.equal(searches(many), 12);
+});
+
+test("CLI help and unknown arguments stop before running; supported invocations keep their behavior", () => {
+  const calls = [], output = [], errors = [];
+  const options = { run: (values) => calls.push(values), log: (line) => output.push(line), error: (line) => errors.push(line), env: { GITHUB_REPOSITORY: "o/r", SHIPS: "tags:v", FROM: "2026-12-25" } };
+
+  assert.equal(main(["--help"], options), 0);
+  assert.equal(output[0], "Usage: node tools/see-it-working/see-it-working.mjs [--dry-run] [--help]");
+  assert.equal(main(["--dry-rnu"], options), 2);
+  assert.match(errors[0], /--dry-rnu/);
+  assert.deepEqual(calls, []);
+
+  assert.equal(main(["--dry-run"], options), 0);
+  assert.equal(main([], options), 0);
+  assert.deepEqual(calls, [
+    { repo: "o/r", ships: "tags:v", from: "2026-12-25", dryRun: true },
+    { repo: "o/r", ships: "tags:v", from: "2026-12-25", dryRun: false },
+  ]);
+});
+
+test("the command runs from a path containing URL special characters", () => {
+  const dir = mkdtempSync(join(tmpdir(), "see-it-working-#"));
+  try {
+    const script = join(dir, "see-it-working.mjs");
+    copyFileSync(new URL("./see-it-working.mjs", import.meta.url), script);
+    const cli = (...args) => spawnSync(process.execPath, [script, ...args], {
+      encoding: "utf8", env: { ...process.env, GITHUB_REPOSITORY: "o/r", FROM: "not-a-time" },
+    });
+
+    const help = cli("--help");
+    assert.equal(help.status, 0);
+    assert.match(help.stdout, /Usage:/);
+    const unknown = cli("--dry-rnu");
+    assert.equal(unknown.status, 2);
+    assert.match(unknown.stderr, /--dry-rnu/);
+    for (const args of [[], ["--dry-run"]]) {
+      const run = cli(...args);
+      assert.notEqual(run.status, 0);
+      assert.match(run.stderr, /not-a-time/);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("the command runs through a symbolic link", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "see-it-working-"));
+  try {
+    const script = join(dir, "see-it-working.mjs"), link = join(dir, "link.mjs");
+    copyFileSync(new URL("./see-it-working.mjs", import.meta.url), script);
+    try {
+      symlinkSync(script, link, "file");
+    } catch (error) {
+      if (["EPERM", "EACCES", "ENOTSUP"].includes(error.code)) return t.skip("symbolic links are unavailable");
+      throw error;
+    }
+    const help = spawnSync(process.execPath, [link, "--help"], { encoding: "utf8" });
+    assert.equal(help.status, 0);
+    assert.match(help.stdout, /Usage:/);
+    const unknown = spawnSync(process.execPath, [link, "--dry-rnu"], { encoding: "utf8" });
+    assert.equal(unknown.status, 2);
+    assert.match(unknown.stderr, /--dry-rnu/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

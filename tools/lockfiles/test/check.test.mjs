@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -90,6 +90,14 @@ test("a checkout: every committed lockfile is read, and one that can't be parsed
   assert.match(wrong[1], /^`half\/package-lock.json` can't be read/);
 });
 
+test("the command reports a missing folder without a stack trace", () => {
+  const root = join(mkdtempSync(join(tmpdir(), "lockfiles-test-")), "missing");
+  const result = spawnSync(process.execPath, [new URL("../check.mjs", import.meta.url).pathname, root], { encoding: "utf8" });
+  assert.equal(result.status, 1);
+  assert.equal(result.stdout, "");
+  assert.equal(result.stderr, `No such folder: ${root}\n`);
+});
+
 const DIST = { tarball: PUBLIC, shasum: "00ff", integrity: "sha512-public" };
 test("the fix changes the address and checksum, keeps the rest, and stops at a different file", async () => {
   const looked = [];
@@ -104,11 +112,16 @@ test("the fix changes the address and checksum, keeps the rest, and stops at a d
   await assert.rejects(fix(npm(FEED), lookUp), /may be a different package/);
 });
 
-test("the scan names a wrong lockfile, and fails on what it can't read or install", async () => {
+test("the scan names a wrong lockfile, tries a failed clone again, and fails on what it can't read or install", async () => {
   const repos = { "ourostack/bad": { "package-lock.json": npm(FEED) }, "ourostack/good": { "package-lock.json": npm(PUBLIC) }, "ourostack/gone": null, "ourostack/my-agent": { "package-lock.json": npm(PUBLIC) } };
   const list = (names) => async (path) => (path.startsWith("/orgs/ourostack/") ? names.map((full_name) => ({ full_name, archived: false, fork: full_name.endsWith("/bad"), size: 1 })) : []);
-  const fetch = (name, root) => { if (!repos[name]) throw new Error("no answer"); put(root, repos[name]); };
-  const { found, unread, failed } = await scan(list(Object.keys(repos)), { fetch, npmCi: async () => { throw new Error("npm ci timed out"); } });
+  let dropped = false;
+  const fetch = (name, root) => {
+    if (!repos[name]) throw new Error("no answer");
+    if (name === "ourostack/bad" && !dropped) { dropped = true; throw new Error("HTTP 502"); }
+    put(root, repos[name]);
+  };
+  const { found, unread, failed } = await scan(list(Object.keys(repos)), { fetch, npmCi: async () => { throw new Error("npm ci timed out"); }, waitMs: 0 });
   assert.deepEqual(found.map(({ repo }) => repo), ["ourostack/bad"]);
   assert.deepEqual(unread, ["ourostack/gone: no answer"]);
   assert.deepEqual(failed, ["ourostack/my-agent: npm ci failed: npm ci timed out"]);

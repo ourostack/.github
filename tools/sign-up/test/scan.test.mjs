@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { ISSUE, scan } from "../scan.mjs";
@@ -34,6 +34,25 @@ test("it names a repository with accounts and no file, and one whose CI never ch
 });
 
 test("one it can't read is reported, never passed", async () => {
-  const { unread } = await scan(get, { fetch: (name, root) => { if (name.endsWith("covered")) throw new Error("no answer"); fetch(name, root); } });
+  const { unread } = await scan(get, { fetch: (name, root) => { if (name.endsWith("covered")) throw new Error("no answer"); fetch(name, root); }, waitMs: 0 });
   assert.deepEqual(unread, ["ourostack/covered: no answer"]);
+});
+
+test("a clone that fails is tried again in an empty folder", async () => {
+  let failed = false;
+  const once = (name, root) => {
+    if (name.endsWith("unprotected")) {
+      assert.ok(!existsSync(join(root, "half")));
+      if (!failed) {
+        failed = true;
+        writeFileSync(join(root, "half"), "");
+        throw new Error("HTTP 502");
+      }
+    }
+    fetch(name, root);
+  };
+  const { found, unread } = await scan(get, { fetch: once, waitMs: 0 });
+  assert.ok(failed);
+  assert.deepEqual(unread, []);
+  assert.deepEqual(found.map(({ repo }) => repo), ["ourostack/unchecked", "ourostack/unprotected"]);
 });

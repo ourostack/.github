@@ -4190,7 +4190,7 @@ export function parseLog1e(out) {
 // --- Acting ----------------------------------------------------------------------------------------------------------
 
 // A confirmed culprit is reported, never reverted: one fixes-main issue labelled with its pull request's lane labels and
-// assigned to its author (unassigned when GitHub won't assign them: HTTP 422), and one comment on it linking the issue. The
+// assigned to its author (unassigned for a bot or when GitHub won't assign them), and one comment on it linking the issue. The
 // lane labels go on either way: agents' pull requests can share one author, so the lane is what says whose it is. An open
 // report issue for the culprit, whatever workflow it broke, means it was reported, and neither is said again: a failure it
 // doesn't list yet is added to it, once (#1041).
@@ -4308,12 +4308,24 @@ async function closedReport(repo, c, run, { a, src }) {
 // (or send it) every tick.
 // Found by its title and marker, never by label: GitHub drops the labels of an issue whose author can't set them, and each
 // tick then opened another (ouro-ui-apple, 2026-12: 19 reports of two failures).
-export async function report(repo, c, { run, minutes, apply, a = api, log = console.log, src = null, lists = null, cache = null, now = Date.now() }) {
+export async function report(repo, c, { run, minutes, apply, a = api, log = console.log, src = null, lists = null, cache = null, all = c.failures, now = Date.now() }) {
   const title = reportTitle(c.pr, run);
   log(`  ${apply ? "" : "would "}report #${c.pr}: the issue "${title}" and a comment on it`);
   if (!apply) return null;
   const open = await openList(a, `/repos/${repo}/issues?state=open&per_page=100`, lists);
   let had = open.find((i) => !i.pull_request && String(i.body ?? "").includes(REPORT_MARKER) && i.title.startsWith(`Main red: #${c.pr} broke `));
+  // A guess adds nothing to an issue somebody filed by hand, and sends a second worker to the wrong pull request.
+  const guesses = c.failures.filter((x) => x.unproven);
+  const news = had ? unnamed(guesses, String(had.body ?? ""), run.name) : guesses;
+  if (news.length) {
+    const left = await notByHand(repo, news, { run, all, open, a, src, cache, now });
+    const taken = news.filter((x) => !left.includes(x));
+    if (taken.length) {
+      log(`  not blaming #${c.pr}, unproven, for what an issue filed by hand has: ${taken.map((x) => x.failure.key).join(", ")}`);
+      c = { ...c, failures: c.failures.filter((x) => !taken.includes(x)) };
+      if (!c.failures.length) return null;
+    }
+  }
   // Filed before its cause was known (unknownIssue): the pull request's comment names that issue, which
   // gains the culprit's other failures, and no second one opens. A culprit with none of its failures there gets its own.
   const nameless = had ? null : openUnknown(open, run.name);
@@ -4388,7 +4400,7 @@ export async function report(repo, c, { run, minutes, apply, a = api, log = cons
     return log(`  not reported again: #${c.pr}'s report ${shut.html_url} was closed, for this run or by a fix that landed after it`);
   }
   const pr = (await a.get(`/repos/${repo}/pulls/${c.pr}`)) ?? {};
-  const author = pr.user?.login;
+  const author = pr.user?.type === "Bot" ? undefined : pr.user?.login;
   const labels = ["fixes-main", ...(pr.labels ?? []).map((l) => l.name).filter((n) => LANE.test(n))];
   const sessions = labels.length > 1 || !src?.message ? [] : [...new Set([...String(await src.message(c.sha).catch(() => "")).matchAll(/^Session:[ \t]*(\S+)[ \t]*$/gim)].map((m) => m[1]))];
   const lane = sessions.length ? ["", `#${c.pr} has no \`lane:\` label; its commits name session${sessions.length > 1 ? "s" : ""} ${sessions.map((x) => `\`${x}\``).join(", ")}.`] : [];
@@ -4399,7 +4411,7 @@ export async function report(repo, c, { run, minutes, apply, a = api, log = cons
   try {
     made = await a.post(`/repos/${repo}/issues`, { title, body, labels, ...(author ? { assignees: [author] } : {}) }, found);
   } catch (e) {
-    if (!/HTTP 422\b/.test(e.message)) throw e;
+    if (!/HTTP 422\b/.test(e.message) && !(/HTTP 403\b/.test(e.message) && /Assigning agents is not supported with GitHub App installation tokens/i.test(e.message) && !isRateLimit(e))) throw e;
     log(`  ${author ?? "its author"} can't be assigned (${e.message.slice(0, 80)}); opened for its lane only: ${labels.slice(1).join(", ") || "none"}`);
     made = await a.post(`/repos/${repo}/issues`, { title, body, labels }, found);
   }
@@ -4500,6 +4512,25 @@ const byHand = (i, x, all, ids) => {
   const text = `${i.title}\n${i.body ?? ""}`;
   return (i.labels ?? []).some((l) => (l.name ?? l) === "fixes-main") && ![REPORT_MARKER, UNKNOWN_MARKER].some((m) => text.includes(m)) && ids.some((id) => linksRun(text, id)) && covers(text, x, all);
 };
+// Whether issue `i` was closed after `run` began, by a person or by a fix `run` doesn't have. A merge closes its issue within
+// moments of starting its own run on main, and that run judges the fix.
+const closedAfter = (repo, i, run, later) => !(ms(i.closed_at) - ms(run.created_at) <= CLOSED_WITH_MS) || later.some((m) => fixesIssue(repo, i.number).test(`${m.subject}\n${m.body ?? ""}`));
+// Those of `xs` that no issue somebody else filed has: one of `open`, or one closed since `run` began. What a closed one has is
+// kept (--cache), so a main that stays red doesn't read for it again each tick.
+async function notByHand(repo, xs, { run, all, open, a, src, cache = null, now = Date.now() }) {
+  const without = (left, issues) => left.filter((x) => !issues.some((i) => !i.pull_request && byHand(i, x, all, x.failedIn ?? [x.first?.id, run.id])));
+  const key = (x) => `${repo}|byhand|${run.id}|${x.failure.key}`;
+  const unheld = without(xs, open).filter((x) => !cache?.handled?.[key(x)]);
+  const from = unheld.map((x) => x.first?.created_at).filter(Boolean).sort()[0];
+  if (!from) return unheld;
+  const path = `/repos/${repo}/issues?state=closed&since=${from}&per_page=100`;
+  const closed = await wholeList((p) => a.get(p), path, isIssue);
+  if (!closed) throw unlisted(`${repo}'s closed issues`, path);
+  const later = closed.length ? ((await src?.later?.(run.head_sha)) ?? []) : [];
+  const left = without(unheld, closed.filter((i) => closedAfter(repo, i, run, later)));
+  if (cache) for (const x of unheld) if (!left.includes(x)) (cache.handled ??= {})[key(x)] = now;
+  return left;
+}
 // Those of `xs` that an issue naming a pull request for `run`'s workflow (a report, or a suspect issue) never told anybody of.
 // One closed since main passed still told them, of the runs it links or of any that passed since.
 async function untold(repo, i, xs, run, a) {
@@ -4546,8 +4577,7 @@ export async function unknownIssue(repo, xs, { run, all = xs, apply, a = api, lo
   const later = closed.length ? ((await src?.later?.(run.head_sha)) ?? []) : [];
   for (const i of closed.filter((c) => !c.pull_request)) {
     if (!left.length) break;
-    // A merge closes its issue within moments of starting its own run on main, and that run judges the fix.
-    if (ms(i.closed_at) - ms(run.created_at) <= CLOSED_WITH_MS && !later.some((m) => fixesIssue(repo, i.number).test(`${m.subject}\n${m.body ?? ""}`))) continue;
+    if (!closedAfter(repo, i, run, later)) continue;
     if (String(i.body ?? "").includes(REPORT_MARKER) || String(i.body ?? "").includes(SUSPECT_MARKER)) {
       left = await untold(repo, i, left, run, a);
       continue;
@@ -5500,7 +5530,7 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
                 clear(x, "it passed when its workflow ran again at the same commit");
               }
               for (const x of once) log(`  not in #${c.pr}'s report, failed once so far: ${x.failure.key}`);
-              if (earned.length) await report(repo, { ...culpritNow, failures: earned }, { run: r.newest, minutes, apply: apply && !asOf, a, log, src: s, lists: issueLists, cache, now });
+              if (earned.length) await report(repo, { ...culpritNow, failures: earned }, { run: r.newest, minutes, apply: apply && !asOf, a, log, src: s, lists: issueLists, cache, all: r.results, now });
             };
             // A cause check that only asks whether a failure nothing #N changed reaches is its own, refused (issueCauses): two
             // red runs confirm the failure, not who caused it, so it is reported as unproven rather than never (#1027).

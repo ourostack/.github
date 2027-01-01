@@ -5,7 +5,7 @@
 //   node tools/sign-up/scan.mjs                 # print them
 //   node tools/sign-up/scan.mjs --update-issue  # keep one open issue in $GITHUB_REPOSITORY, closed when there are none
 import { execFile } from "node:child_process";
-import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -67,13 +67,29 @@ async function clone(name, folder) {
   await promisify(execFile)("git", ["clone", "-q", "--depth", "1", `https://github.com/${name}`, folder], { env: { ...process.env, GIT_LFS_SKIP_SMUDGE: "1" }, timeout: 300_000 });
 }
 
+/** Clones with `fetch`, up to three times, because one server error or dropped connection would fail the day's scan. */
+export async function fetchRepository(fetch, repo, folder, waitMs = 2000) {
+  for (let tries = 3; ; tries--) {
+    try {
+      return await fetch(repo, folder);
+    } catch (error) {
+      if (tries === 1) throw error;
+      console.log(`${repo}: trying again after: ${error.message.trim()}`);
+    }
+    // git won't clone into what a failed clone left behind.
+    rmSync(folder, { recursive: true, force: true });
+    mkdirSync(folder);
+    await new Promise((done) => setTimeout(done, waitMs));
+  }
+}
+
 /** Every repository with something wrong. One that can't be read fails the run once the others are done. */
-export async function scan(get, { fetch = clone, state } = {}) {
+export async function scan(get, { fetch = clone, state, waitMs } = {}) {
   const found = [], unread = [];
   for (const repo of await repositories(get)) {
     const folder = mkdtempSync(join(tmpdir(), "sign-up-scan-"));
     try {
-      await fetch(repo, folder);
+      await fetchRepository(fetch, repo, folder, waitMs);
       const wrong = await problems(folder, state);
       if (wrong.length) found.push({ repo, wrong });
     } catch (error) {

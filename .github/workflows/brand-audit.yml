@@ -146,6 +146,7 @@ jobs:
           sparse-checkout: |
             agents
             brand/tools
+            profile
             tools
       - name: The checkout failed or hung, so move it aside and try once more
         if: steps.checkout.outcome != 'success'
@@ -157,6 +158,7 @@ jobs:
           sparse-checkout: |
             agents
             brand/tools
+            profile
             tools
       - name: Open, update or close the staleness issue
         env:
@@ -231,7 +233,7 @@ jobs:
   # Always runs on every pull request (no path filter), so it can be a required check.
   red-main-tests:
     runs-on: ubuntu-latest
-    timeout-minutes: 12 # about 1, and 4 more when gh ouro-pr changes
+    timeout-minutes: 18 # about 1, and 9 more when gh ouro-pr changes
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         id: checkout
@@ -260,7 +262,7 @@ jobs:
         run: node --test tools/rearm-merges/*.test.mjs
       # They can't test themselves: a failing test would stop the queue tools or the PR clock for everybody (#1263).
       - name: Test the other scheduled jobs
-        run: node --test tools/queue-fixes-first/*.test.mjs tools/queue-compiles/*.test.mjs tools/queue-flakes/*.test.mjs tools/pr-clock/*.test.mjs tools/infra/*.test.mjs tools/github-browser/*.test.mjs tools/waiting/*.test.mjs tools/weekly-use/*.test.mjs tools/npm-advisories/*.test.mjs tools/cargo-advisories/*.test.mjs tools/escape-rollup/test/*.test.mjs tools/branch-prune/test/*.test.mjs tools/lockfiles/test/*.test.mjs tools/sign-up/test/*.test.mjs
+        run: node --test tools/queue-fixes-first/*.test.mjs tools/queue-compiles/*.test.mjs tools/queue-flakes/*.test.mjs tools/pr-clock/*.test.mjs tools/infra/*.test.mjs tools/github-browser/*.test.mjs tools/waiting/*.test.mjs tools/waiting-label/*.test.mjs tools/weekly-use/*.test.mjs tools/npm-advisories/*.test.mjs tools/cargo-advisories/*.test.mjs tools/escape-rollup/test/*.test.mjs tools/branch-prune/test/*.test.mjs tools/lockfiles/test/*.test.mjs tools/sign-up/test/*.test.mjs
       # Required: every repository merges with gh ouro-pr. ouro-pr-test.yml runs only for some pull requests, so it can't be
       # required itself, and #1293 merged with it red. This runs for the same paths, read from there, and for a change to this file.
       - name: Test gh ouro-pr, when what its tests read changes
@@ -270,8 +272,9 @@ jobs:
           [ -n "$paths" ]
           mapfile -t paths <<<"$paths"
           git diff --quiet --no-renames HEAD^1 HEAD -- "${paths[@]}" .github/workflows/brand-audit.yml && exit 0
-          bash tools/ouro-pr/test/run.sh
-          bash tools/ouro-pr/test/claims.sh
+          # Together, because one after the other they take 12 minutes.
+          set -o pipefail
+          printf '%s\n' tools/ouro-pr/test/run.sh tools/ouro-pr/test/claims.sh | xargs -n 1 -P 2 bash
       - name: Test the AI credit guard
         run: bash tools/no-ai-trailer/test/run.sh
       - name: Test which repositories pin an older version of a shared tool
