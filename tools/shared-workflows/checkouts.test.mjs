@@ -164,3 +164,27 @@ test("the report on this repository's main starts from every workflow that runs 
   assert.ok(onMain.length > 20, `found only ${onMain.length}`);
   assert.deepEqual(named.sort(), onMain.sort());
 });
+
+// This repository's own token has one hourly allowance, 15,000 calls, for all its workflows. These read every repository with it,
+// and a run of each cost about this many (#1364). A pull request runs none of them: pushed a few times an hour to a branch that
+// touches their tools, their dry runs used the allowance up and failed the other workflows here.
+const readsEverything = {
+  "tools/waiting/waiting.mjs": 1500,
+  "tools/pr-clock/pr-clock.mjs": 400,
+  "tools/queue-flakes/queue-flakes.mjs": 700,
+  "tools/red-main/slow-steps-report.mjs": 7500,
+  "tools/no-ai-trailer/check.sh --sweep": 110,
+};
+const header = (job) => job.split(/\n {4}steps:\n/)[0];
+const skipsPullRequests = (cond) => Boolean(cond) && (/github\.event_name != 'pull_request'/.test(cond) || /github\.event\.schedule ==/.test(cond)
+  || (/github\.event_name == '(?!pull_request)/.test(cond) && !/github\.event_name == 'pull_request'/.test(cond)));
+const onPullRequest = (file) => ["pull_request", "pull_request_target"].some((name) => trigger(file, name) !== undefined);
+const stepsOnPullRequests = (file) => jobs(file).filter((job) => !skipsPullRequests(line(header(job), "if")))
+  .flatMap((job) => steps(job).filter((s) => !skipsPullRequests(line(s, "if"))));
+
+test("a pull request runs nothing that reads every repository on this repository's shared hourly allowance", () => {
+  const found = files.filter(onPullRequest).flatMap((f) => stepsOnPullRequests(f).flatMap((s) => Object.keys(readsEverything).filter((tool) => s.includes(tool)).map((tool) => `${f}: ${tool}`)));
+  assert.deepEqual(found, []);
+  // A tool that moved would no longer be found anywhere, and this would pass without looking.
+  for (const tool of Object.keys(readsEverything)) assert.ok(files.some((f) => jobs(f).some((job) => steps(job).some((s) => s.includes(tool)))), `no workflow runs ${tool}`);
+});
