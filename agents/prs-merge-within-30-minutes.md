@@ -56,12 +56,16 @@ If the queue merges with `MERGE` or `SQUASH`, or there is no queue, merge the ta
 
 "Yourself" means your own clone pushed it: the newest `update by push` in `git reflog show refs/remotes/origin/<branch>`, which `git reflog show <branch>` lists too. A commit you only fetched may be another agent's, even under our shared account's name.
 
+**If you claimed it after the merge keeper offered it, settle the conflict on its branch too.** The offer means nobody was on it, and the claim keeps others off. Right after you claim, read which commit the branch is at (`git ls-remote origin <branch>`), start from that one and name it in step 3. Never name a commit you fetched later: if somebody has pushed since, GitHub has to refuse your push.
+
 1. Run `git fetch origin`. If the branch merged its target, or one commit undoes another, make it one commit first, which keeps the files as they are: `git reset --soft "$(git merge-base HEAD origin/<target>)" && git commit`.
 2. Run `git rebase origin/<target>`, resolve the conflict and finish with `git rebase --continue`. Check `git diff origin/<target>...HEAD` against the intended change, and retest.
-3. Once it's out of the queue, run `git push --force-with-lease=<branch>:<the commit you last pushed> origin <branch>`. If you settled it on another branch, push that one there: `origin <other>:<branch>`.
+3. Once it's out of the queue, run `git push --force-with-lease=<branch>:<the commit you last pushed, or the one it was at when you claimed it> origin <branch>`. If you settled it on another branch, push that one there: `origin <other>:<branch>`.
 4. Run `gh ouro-pr status <pr>`. If nothing is set to merge it, run `gh ouro-pr merge <pr>`.
 
-**Open a replacement only when** you didn't push the last commit, somebody else is still working on the branch, or the lease is refused as stale. Start a fresh branch from the latest target, run `git merge --squash <PR-head>` with the fetched PR head, resolve the conflict, check `git diff --cached`, make one commit, retest and publish with `gh ouro-pr --base <target>`. The original branch stays as it is.
+**Open a replacement only when** the last commit isn't yours and you don't hold the claim on an offer, somebody else is still working on the branch, or the lease is refused as stale because somebody else has pushed. Start a fresh branch from the latest target, run `git merge --squash <PR-head>` with the fetched PR head, resolve the conflict, check `git diff --cached`, make one commit, retest and publish with `gh ouro-pr --base <target>`. The original branch stays as it is.
+
+**If that was whoever claimed it, rebasing your branch,** keep the pull request: the conflict is settled and your commits are still in your clone. Run `git fetch origin`, then `git rebase --onto origin/<branch> <the commit you last pushed>`, which brings over only what you hadn't pushed. Then push normally. To keep others off while you work, claim the pull request.
 
 **Link a replacement in its description, not in comments.** Write `Replaces #<old>` and the issues it's for. GitHub then shows it on the old pull request and on each issue, so close the old one without a comment and post none on the issues. (On 31 December 2026 GitHub stopped our shared account from posting for half an hour, and about a third of its comments in ouroboros just before that, claims aside, only said that one pull request replaced another.) A comment that says something the link can't, such as a warning or what is left to do, is still worth posting.
 
