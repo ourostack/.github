@@ -7,9 +7,12 @@
 #   gh ouro-pr                       # title and body from the commits
 #   gh ouro-pr --title "..." --body-file - <<'EOF'   # your own text on the lines after it, then EOF
 #   gh ouro-pr --dry-run             # print what it would do
-# Text piped in like that never sits at a path another session might choose, as /tmp/body.md does; gh pr edit and
+# Text piped in like that never sits at a path another session might choose, as /tmp/body.md does; gh ouro-pr edit and
 # gh issue comment take --body-file - too. If you need a file, make its folder with mktemp -d. It ends with the title and
 # first line GitHub now has, so you can spot another session's text.
+#
+# Change the title or description of an open pull request, such as to name its reader, with the checks a new one gets:
+#   gh ouro-pr edit <number-or-url> [--title "..."] [--body-file - <<'EOF']   # gh pr edit checks nothing, so CI fails later
 #
 # Any other flag of gh pr create, such as --label bug, is passed on. A word or flag that neither it nor this script knows is
 # refused before anything is pushed (#1208). gh ouro-pr help prints this, and gh ouro-pr help <command> that command's help.
@@ -180,14 +183,14 @@ say_published() {
   [ -n "$now" ] ||
     { say "couldn't read the title and description back, so check that they're yours: gh pr view $url"; return 0; }
   [ -z "${text_unused:-}" ] || kept=" It was already open, so the title or description you gave wasn't used."
-  say "on GitHub it's $now.$kept If that isn't what you meant to publish, replace it: gh pr edit $url --title \"...\" --body-file - <<'EOF'"
+  say "on GitHub it's $now.$kept If that isn't what you meant to publish, replace it: gh ouro-pr edit $url --title \"...\" --body-file - <<'EOF'"
 }
 # The last lines, just above the address that ends the output: writers often keep only the last few (#754).
 say_unread() {
   tell_claimants "$name" "$session" "$url"
   say_published
   if [ -n "${unread:-}" ] && [ "$dry" != 1 ]; then
-    say "nobody but its writer has read this, by its \"Read by:\" line. If somebody has, name them there. If not, get a reader now, however small the change is and whatever tests pass: run gh ouro-pr wait $url \"a reader, because nobody else has read it\", have a fresh agent read the issue and the diff, fix what it finds, put \"Read by: <who, and what they found>\" in the body, then run gh ouro-pr merge $url --done-waiting \"<what they found>\". If it has merged by then, what the reader finds goes in a new pull request."
+    say "nobody but its writer has read this, by its \"Read by:\" line. If somebody has, name them there. If not, get a reader now, however small the change is and whatever tests pass: run gh ouro-pr wait $url \"a reader, because nobody else has read it\", have a fresh agent read the issue and the diff, fix what it finds, put \"Read by: <who, and what they found>\" in the body with gh ouro-pr edit, then run gh ouro-pr merge $url --done-waiting \"<what they found>\". If it has merged by then, what the reader finds goes in a new pull request."
     unread=""
   fi
   say_same_files || true
@@ -2557,6 +2560,13 @@ gh ouro-pr merge <pr-or-url> --done-waiting "<what came of it>" [--hold <comment
   says which, when more than one holds it.
 HELP
       ;;
+    edit) cat <<'HELP'
+gh ouro-pr edit <pr-or-url> [--title "..."] [--body-file <file, or - for piped text>] [-R owner/repo]
+  Changes an open pull request's title or description, and leaves what you don't give as it is. First it runs the checks a
+  new pull request's text gets: the repository's claims lint, when this folder is a clone of it with its packages installed,
+  and the one for internal names. Text that fails is not published. gh pr edit checks nothing, so CI fails minutes later.
+HELP
+      ;;
     wait) cat <<'HELP'
 gh ouro-pr wait <pr-or-url> "<what>, because <why>" [-R owner/repo] [--hold <comment>]
   Turns auto-merge off, takes it out of a merge queue and comments that it waits. Back in the queue later, it starts from
@@ -2620,6 +2630,7 @@ usage() {
   echo "       gh ouro-pr claim <issue> [--as name] [--handing-out] [--renew | --says \"<notes>\" | --take-over \"<reason>\" --from holder] | release|unclaim <issue> [\"<what is left>\"] [--as name] [--to name]"
   echo "       gh ouro-pr watch <pr, run or url>... [--all] [--for <minutes>] [--checks] [--comments | --since <time>] [--skip <app or link>] [--hear <pr>]"
   echo "       gh ouro-pr status <issue-or-pr>"
+  echo "       gh ouro-pr edit <pr-or-url> [--title T] [--body-file F]"
   echo "       gh ouro-pr merge <pr-or-url> [[--hold <comment>] --done-waiting \"<what came of it>\"] | wait <pr-or-url> \"<what>, because <why>\" [--hold <comment>]"
   echo "       gh ouro-pr help [<command>]"
 }
@@ -2627,7 +2638,7 @@ whole_help() {
   sed -n '2,/^set -euo/{/^set -euo/!p;}' "${BASH_SOURCE[0]:-/dev/null}" 2>/dev/null || true
   usage
 }
-COMMANDS="merge wait claim release unclaim watch status help"
+COMMANDS="merge edit wait claim release unclaim watch status help"
 OWN_FLAGS="--title --body-file --base --dry-run --as --take-over --probe --help"
 # The one of $2... that $1 is at most two slips from: a letter missing, added, changed or swapped with the next.
 nearest() {
@@ -2747,6 +2758,81 @@ pull_status() {
   [ "$merges" != 0 ] || merges=$claims
   return "$merges"
 }
+# A repository whose package.json has a claims:lint script (ouro-ui) runs that lint on a pull request's title and body in CI.
+# This runs the one in folder $1 on title $2 and body file $3, so that no text its Claims check fails is published. It
+# succeeds where there is no such lint.
+claims_lint() {
+  local lint
+  [ -f "$1/package.json" ] && (cd "$1" && node -e 'process.exit(require("./package.json").scripts?.["claims:lint"] ? 0 : 1)') 2>/dev/null || return 0
+  if [ -f "$1/pnpm-lock.yaml" ]; then lint=(pnpm -s claims:lint); else lint=(npm run -s claims:lint --); fi
+  (cd "$1" && "${lint[@]}" --pr --title "$2" --body-file "$3")
+}
+# Fetches main's check for internal names and its list into $names. Fails when it can't be run here.
+names_checker() {
+  local f got=1
+  names=$(cd "$(mktemp -d "${TMPDIR:-/tmp}/ouro-pr-names.XXXXXX")" && pwd -P) # node runs the check only by its real path
+  for f in check.mjs hashes.txt; do
+    gh api -H "Accept: application/vnd.github.raw" "repos/ourostack/.github/contents/tools/internal-names/$f" >"$names/$f" 2>/dev/null || got=0
+  done
+  [ "$got" = 1 ] && grep -qE '^[0-9a-f]{64}' "$names/hashes.txt" && command -v node >/dev/null
+}
+# Sets named to where title $1 or body file $2 holds an internal name, and to nothing when neither does. Needs names_checker first.
+names_in_text() {
+  local in_body
+  named=""
+  printf '%s\n' "$1" | node "$names/check.mjs" --text >/dev/null 2>&1 || named="the title"
+  in_body=$(node "$names/check.mjs" --text <"$2" 2>&1) || named="${named:+$named and }the body (line ${in_body#* on line }"
+  case $named in *"(line "*) named="${named%%. In a public*})" ;; esac
+}
+# gh ouro-pr edit: changes an open pull request's title or description once the new text passes the checks a new one's gets.
+edit_text() {
+  local target=$1 repo=() changes=() new_title="" new_body="" now top names="" named=""; shift
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --title | --body-file | -R | --repo) needs_value "$@" ;;
+      *) say "edit takes a pull request, then --title, --body-file or -R, not \"$1\". Nothing was changed."; exit 2 ;;
+    esac
+    case $1 in
+      --title) new_title=$2; changes+=(--title "$2") ;;
+      --body-file)
+        new_body=$(mktemp "${TMPDIR:-/tmp}/ouro-pr-body.XXXXXX"); changes+=(--body-file "$new_body")
+        cat -- "$2" >"$new_body" || { say "could not read $2. Nothing was changed."; exit 2; } ;;
+      *) repo=(-R "$2") ;;
+    esac
+    shift 2
+  done
+  [ "${#changes[@]}" -gt 0 ] || { say "edit needs --title or --body-file."; exit 2; }
+  [ -z "$new_body" ] || grep -q '[^[:space:]]' "$new_body" || { say "that description is empty. Nothing was changed."; exit 2; }
+  now=$(gh pr view "$target" "${repo[@]+"${repo[@]}"}" --json url,title,body) || { say "could not read $target. Nothing was changed."; exit 1; }
+  url=$(jq -r .url <<<"$now"); name=${url#https://github.com/}; name=${name%/pull/*}
+  [ -n "$new_title" ] || new_title=$(jq -r .title <<<"$now")
+  [ -n "$new_body" ] || { new_body=$(mktemp "${TMPDIR:-/tmp}/ouro-pr-body.XXXXXX"); jq -r '.body // ""' <<<"$now" >"$new_body"; }
+
+  # The lint is the repository's own, so it runs only in a clone of it.
+  top=$(git rev-parse --show-toplevel 2>/dev/null) || top=""
+  if [ -n "$top" ] && git -C "$top" remote -v | tr '[:upper:]' '[:lower:]' | grep -E "[:/]$(tr '[:upper:]' '[:lower:]' <<<"${name//./\\.}")(\.git)?[[:space:]]" >/dev/null; then
+    claims_lint "$top" "$new_title" "$new_body" || { say "the claims lint fails this title or body, so nothing was changed. Fix the text and rerun."; exit 1; }
+  else
+    say "this folder isn't a clone of $name, so its claims lint, if it has one, didn't run on this text."
+  fi
+  if [[ "$name" == ourostack/* ]] && [ "$(gh api "repos/$name" --jq .private 2>/dev/null)" = false ]; then
+    if names_checker; then
+      names_in_text "$new_title" "$new_body"
+      [ -z "$named" ] || { say "an internal app, repository or organization is named in $named. $name is public, so nothing was changed. Write \"an app\" instead, then rerun."; exit 1; }
+    else
+      say "couldn't check the text for internal names here, so read it once more yourself: $name is public."
+    fi
+  fi
+  # Only what was given, so another session's change to the rest meanwhile stays.
+  gh pr edit "$url" "${changes[@]}" >/dev/null || { say "GitHub didn't take the new text."; exit 1; }
+  say_published
+  say "if a check had already failed on the old text, rerun it: an edit alone may not start it again."
+  echo "$url"
+}
+if [ "${1:-}" = edit ]; then
+  [ $# -ge 2 ] && [ -n "$2" ] && [[ $2 != -* ]] || { say "edit needs a pull request number or URL before its options"; exit 2; }
+  shift; edit_text "$@"; exit 0
+fi
 if [ "${1:-}" = same-files ]; then
   [ $# -eq 2 ] && [[ $2 =~ ^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/pull/[0-9]+$ ]] ||
     { say "same-files needs a pull request URL"; exit 2; }
@@ -3678,35 +3764,21 @@ if [ -z "$url" ] && [ "$probe" != 1 ]; then
   fi
 fi
 
-# A repository whose package.json has a claims:lint script (ouro-ui) runs that lint on a pull
-# request's title and body in CI. Run it here first, before anything is pushed, so a new PR never
-# opens with text its Claims check fails.
+# A new pull request's title and body pass the claims lint before anything is pushed, where the repository has one.
 top=$(git rev-parse --show-toplevel)
 case $body_file in /*) ;; *) body_file="$PWD/$body_file" ;; esac
-if [ -z "$url" ] && [ -f "$top/package.json" ] && (cd "$top" && node -e 'process.exit(require("./package.json").scripts?.["claims:lint"] ? 0 : 1)') 2>/dev/null; then
-  if [ -f "$top/pnpm-lock.yaml" ]; then lint=(pnpm -s claims:lint --pr --title "$title" --body-file "$body_file"); else lint=(npm run -s claims:lint -- --pr --title "$title" --body-file "$body_file"); fi
-  if ! (cd "$top" && "${lint[@]}"); then
-    say "the claims lint fails this title or body; nothing was pushed or opened. Fix the text (--title, --body-file) and rerun."
-    exit 1
-  fi
+if [ -z "$url" ] && ! claims_lint "$top" "$title" "$body_file"; then
+  say "the claims lint fails this title or body; nothing was pushed or opened. Fix the text (--title, --body-file) and rerun."
+  exit 1
 fi
 
 # A public ourostack repository names no internal app, repository or organization, and its CI says so only once the
 # text is public. So read the title, body and commit messages here first, with main's copy of the same check and list
 # (.github#528). An open pull request's title and body are already public, so only its commits are read.
 if [[ "$name" == ourostack/* ]] && [ "$(gh api "repos/$name" --jq .private 2>/dev/null)" = false ]; then
-  names=$(cd "$(mktemp -d "${TMPDIR:-/tmp}/ouro-pr-names.XXXXXX")" && pwd -P) # node runs the check only by its real path
-  got=1
-  for f in check.mjs hashes.txt; do
-    gh api -H "Accept: application/vnd.github.raw" "repos/ourostack/.github/contents/tools/internal-names/$f" >"$names/$f" 2>/dev/null || got=0
-  done
-  if [ "$got" = 1 ] && grep -qE '^[0-9a-f]{64}' "$names/hashes.txt" && command -v node >/dev/null; then
+  if names_checker; then
     named=""
-    if [ -z "$url" ]; then
-      in_title=$(printf '%s\n' "$title" | node "$names/check.mjs" --text 2>&1) || named="the title"
-      in_body=$(node "$names/check.mjs" --text <"$body_file" 2>&1) || named="${named:+$named and }the body (line ${in_body#* on line }"
-      case $named in *"(line "*) named="${named%%. In a public*})" ;; esac
-    fi
+    [ -n "$url" ] || names_in_text "$title" "$body_file"
     in_commits=$(node "$names/check.mjs" "$range" 2>&1) || named="${named:+$named and }the message of commit $(printf '%s\n' "$in_commits" | sed -nE 's/.*Commit ([0-9a-f]+).*/\1/p' | paste -sd ' ' -)"
     if [ -n "$named" ]; then
       say "an internal app, repository or organization is named in $named. $name is public, so nothing was pushed or opened."
