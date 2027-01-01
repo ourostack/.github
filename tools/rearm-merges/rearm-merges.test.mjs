@@ -1648,7 +1648,7 @@ test("reads what putting a PR back needs, on every page (ouro-ui#7606)", () => {
     setTransport(null);
   }
   const [prs, ...queues] = asked;
-  for (const field of ["joined:timelineItems(last:1,itemTypes:[ADDED_TO_MERGE_QUEUE_EVENT])", "lastMove:timelineItems(last:1", "ADDED_TO_MERGE_QUEUE_EVENT", "AUTO_MERGE_ENABLED_EVENT", "AUTO_MERGE_DISABLED_EVENT", "{createdAt actor{login}}", "{createdAt reason actor{login}}", "nodes{id body", "author{login} url createdAt", "AddedToMergeQueueEvent{createdAt}", "isCrossRepository", "comments(last:100){totalCount", "files(first:100){totalCount", "assignees(first:1){totalCount}", "createdAt updatedAt}", "LabeledEvent{createdAt actor{login} label{name}}", "HeadRefForcePushedEvent{createdAt}", "UnlabeledEvent{createdAt actor{login} label{name}}", "checkSuites(first:1){nodes{createdAt}}"]) assert.ok(prs.includes(field), field);
+  for (const field of ["joined:timelineItems(last:1,itemTypes:[ADDED_TO_MERGE_QUEUE_EVENT])", "lastMove:timelineItems(last:1", "ADDED_TO_MERGE_QUEUE_EVENT", "AUTO_MERGE_ENABLED_EVENT", "AUTO_MERGE_DISABLED_EVENT", "{createdAt actor{login}}", "{createdAt reason actor{login} beforeCommit{oid}}", "nodes{id body", "author{login} url createdAt", "AddedToMergeQueueEvent{createdAt}", "isCrossRepository", "comments(last:100){totalCount", "files(first:100){totalCount", "assignees(first:1){totalCount}", "createdAt updatedAt}", "LabeledEvent{createdAt actor{login} label{name}}", "HeadRefForcePushedEvent{createdAt}", "UnlabeledEvent{createdAt actor{login} label{name}}", "checkSuites(first:1){nodes{createdAt}}"]) assert.ok(prs.includes(field), field);
   assert.equal(queues.length, 2);
   for (const query of queues) for (const field of ["title url ", "isCrossRepository", "comments{totalCount}", "files(first:100){totalCount nodes{path changeType}}"]) assert.ok(query.includes(field), field);
 });
@@ -1766,6 +1766,55 @@ test("one that GitHub's own queue dropped over a conflict is put back once it's 
     ["labelled on hold", { ...byGitHub("merge_conflict"), labels: { nodes: [{ name: "hold: legal" }] } }],
     ["it failed its own tests", { ...byGitHub("merge_conflict"), ...and(keeperSaid("<!-- ourostack:rearm-merges:own-tests -->", "2026-12-29T01:59:58Z")) }],
   ]) assert.deepEqual(offers(t, dropped(over)), [], why);
+});
+
+// As ourostack/ouro-ui#7991 left the queue: one browser job ran out of time while its tests were passing, and two jobs repeated that.
+test("one that the queue dropped only because a job ran out of time is put back once (#1438)", (t) => {
+  const job = (name, conclusion, ...messages) => ({ id: name, name, conclusion, detailsUrl: name, annotations: { nodes: messages.map((message) => ({ message })) } });
+  const slow = job("browser (6/18)", "FAILURE", "The action 'Browser tests' has timed out after 15 minutes.");
+  const ci = job("ci", "FAILURE", "Process completed with exit code 1.", "The browser jobs did not pass (failure): see them above this run's ci check.");
+  const budget = job("ci-budget", "CANCELLED", "The operation was canceled.");
+  const passing = "2026-12-29T01:20:00.1Z  \u001b[32m✓\u001b[39m src/a.test.ts (3 tests) 40ms\n##[error]The action 'Browser tests' has timed out after 15 minutes.";
+  const dropped = (over = {}) => {
+    const { lastMove } = byGitHub("failed_checks");
+    lastMove.nodes[0].beforeCommit = { oid: "build" };
+    return takenOut({ commits: { nodes: [{ commit: { oid: "new", committedDate: "2026-12-28T20:00:00Z", statusCheckRollup: { state: "SUCCESS", contexts: { totalCount: 3 } } } }] }, lastMove, ...over });
+  };
+  const owed = ({ jobs = [slow, ci, budget], repo = "ourostack/ouro-ui", logs = {}, over, at = "2026-12-29T02:10:00Z" } = {}) => {
+    const pageInfo = { hasNextPage: false };
+    recordMutations(t, (query, { oid, ids }) => {
+      if (ids) return { nodes: jobs.filter(({ id }) => ids.includes(id)) };
+      assert.equal(oid, "build");
+      const asked = /conclusions:\[([\w,]+)\]/.exec(query)[1].split(",");
+      return { repository: { object: { checkSuites: { pageInfo, nodes: jobs.filter((j) => asked.includes(j.conclusion)).map((j) => ({ checkRuns: { pageInfo, nodes: [j] } })) } } } };
+    });
+    return owedAutoMerge(dropped({ repository: { nameWithOwner: repo }, ...over }), Date.parse(at), (url) => {
+      if (logs[url] === null) throw new Error("gone");
+      return logs[url] ?? passing;
+    });
+  };
+  assert.equal(owed(), true);
+  const atJobLimit = (name) => job(name, "CANCELLED", "The job has exceeded the maximum execution time of 18m0s");
+  assert.equal(owed({ jobs: [atJobLimit("browser (7/18)"), ci] }), true, "GitHub calls a job that reached its own limit cancelled");
+  const failing = (line) => ({ logs: { [slow.name]: `${passing}\n2026-12-29T01:21:00.1Z ${line}` } });
+  for (const [why, over] of Object.entries({
+    "a test failed before the time was up": failing("   \u001b[31m×\u001b[39m adds a row 12ms"),
+    "a file had a failed test": failing(" \u001b[31m❯\u001b[39m src/b.test.ts (4 tests | 1 failed) 90ms"),
+    "a test failed in a file that hadn't ended": failing("[ouro-ui] Vitest: src/b.test.ts > adds a row failed after 40 ms: AssertionError"),
+    "a file didn't load": failing(" \u001b[31m❯\u001b[39m src/b.test.ts (0 test) 50ms"),
+    "a file's set-up failed": failing(" \u001b[31m❯\u001b[39m src/b.test.ts (2 tests | 2 skipped) 50ms"),
+    "only a checkout ran out of time": { jobs: [job("browser (6/18)", "FAILURE", "The action 'Checkout' has timed out after 1 minutes.", "Process completed with exit code 1."), ci] },
+    "nothing ran out of time": { jobs: [ci] },
+    "another browser job failed": { jobs: [slow, job("browser (7/18)", "FAILURE", "Process completed with exit code 1."), ci] },
+    "a browser job was stopped for another reason": { jobs: [slow, job("browser (7/18)", "CANCELLED", "The operation was canceled."), ci] },
+    "a job of another kind failed": { jobs: [slow, job("checks", "FAILURE"), ci] },
+    "a job of another kind ran out of time too": { jobs: [slow, atJobLimit("checks"), ci] },
+    "a queue whose jobs it doesn't know": { repo: "ourostack/ouro-md" },
+    "a log can't be read": { logs: { [slow.name]: null } },
+    "it was hours ago": { at: "2026-12-29T05:01:00Z" },
+    "the queue dropped this commit twice": { over: { timelineItems: { nodes: [{ createdAt: "2026-12-28T23:00:00Z" }, { createdAt: "2026-12-29T02:00:00Z" }] } } },
+    "a person holds it": { over: and(writer("Waiting on a look, because it's new", "2026-12-29T02:05:00Z")) },
+  })) assert.equal(owed(over), false, why);
 });
 
 test("a dropped PR isn't offered while somebody is on it, it's on hold, or a box couldn't take it (#1155)", (t) => {
@@ -2537,6 +2586,7 @@ test("the PR pass leaves queued REBASE entries alone and repairs queued MERGE br
 });
 
 test("ghArgs sends a number as a typed -F value and a string as -f (an Int! PR number failed as a string and crashed every pass)", () => {
+  assert.deepEqual(ghArgs("q", { ids: ["a", "b"] }).slice(-4), ["-f", "ids[]=a", "-f", "ids[]=b"], "a list stays a list");
   const args = ghArgs("q", { n: 491, id: "PR_1", b: "@body" });
   assert.ok(args.join(" ").includes("-F n=491"));
   assert.ok(args.join(" ").includes("-f id=PR_1"));

@@ -27,7 +27,7 @@ import { standingWaits } from "../pr-clock/pr-clock.mjs";
 import { COMMITS_PAGE, UNSTARTED_MS, aboutRedMain, claimOn, claimsPath, inOrder, keptClaims, mayDecide, waitOn } from "../pr-clock/red-owner.mjs";
 import { BUILDING, baseConflictChecker, isKnownClean } from "./base-conflicts.mjs";
 import { queueClashes } from "./queue-clashes.mjs";
-import { MARKER as OWN_TESTS_MARKER, UNSAY, removeOwnFailures } from "./own-tests.mjs";
+import { MARKER as OWN_TESTS_MARKER, UNSAY, onlyRanOutOfTime, removeOwnFailures } from "./own-tests.mjs";
 import { comparePath, hasNewVersion, isWorkflow, versionsQuery } from "./new-workflow.mjs";
 import { isExtraRun } from "./retry-note.mjs";
 
@@ -204,7 +204,8 @@ function passedEverything(pr, now) {
 }
 
 // GitHub's own queue drops a PR whose merge with those ahead fails. That one may be clean on its base, as ourostack/ouroboros#5887 was, so
-// the keeper puts it back like its own. After failed checks it does so only once somebody has pushed, because the change itself may be what fails.
+// the keeper puts it back like its own. After failed checks it does so only once somebody has pushed, because the change itself may be what fails,
+// or, in the queues of SLOW_QUEUES, when a slow machine ran out of time and no test failed (#1438).
 const QUEUE_CONFLICT = ["merge_conflict", "invalid_merge_commit"];
 const QUEUE_DROP = [...QUEUE_CONFLICT, "failed_checks", "checks_timed_out"];
 const droppedBy = (pr, ...reasons) => {
@@ -234,9 +235,24 @@ const keeperSaid = (pr, marker) => (pr.comments?.nodes ?? []).filter((c) => c.au
 // A commit can be older than its push, so its first checks and a force push count as well.
 const pushedAt = (pr) => Math.max(...[headCommit(pr)?.committedDate, headCommit(pr)?.checkSuites?.nodes?.[0]?.createdAt, pr.forcePushed?.nodes?.[0]?.createdAt].filter(Boolean).map((at) => Date.parse(at)));
 
-export function owedAutoMerge(pr, now = Date.now()) {
+// Its author may be gone, and its own checks are green, so nobody would look (ourostack/ouro-ui#7991). queueGaveUp stops this after one more
+// try of the same commit. Each look reads the build's checks again, so it ends after three hours.
+const SLOW_BUILD_MS = 3 * 60 * 60 * 1000;
+function hadASlowBuild(pr, now, readLog) {
+  const last = pr.lastMove?.nodes?.[0];
+  if (last?.reason !== "failed_checks" || !last.beforeCommit || now - Date.parse(last.createdAt) > SLOW_BUILD_MS || !leftToKeeper(pr, now, ["failed_checks"])) return false;
+  try {
+    return onlyRanOutOfTime(gql, pr.repository.nameWithOwner, last.beforeCommit.oid, { readLog }).length > 0;
+  } catch (err) {
+    if (passes(err)) throw err;
+    console.log(`::warning title=slow build::couldn't read why the queue dropped ${label(pr)}: ${errorText(err).trim().split("\n")[0]}`);
+    return false;
+  }
+}
+
+export function owedAutoMerge(pr, now = Date.now(), readLog = undefined) {
   const method = pr.mergeQueue?.configuration?.mergeMethod;
-  return pr.mergeable === "MERGEABLE" && Boolean(method) && leftToKeeper(pr, now) && !queueGaveUp(pr) && !whyNotKeeper(pr, method)
+  return pr.mergeable === "MERGEABLE" && Boolean(method) && !queueGaveUp(pr) && (leftToKeeper(pr, now) || hadASlowBuild(pr, now, readLog)) && !whyNotKeeper(pr, method)
     // Auto-merge waits only for required checks, so an update gets it back once the others have passed too. Not by isUpdate:
     // Ouro Current takes the keeper's removal for somebody's choice, and rewrites the description to say so (ourostack/ouroboros#5506).
     && (pr.author?.login !== "ouro-current" || passedEverything(pr, now));
@@ -331,7 +347,7 @@ const QUERY = `query($q:String!,$first:Int!,$after:String){search(query:$q,type:
     autoMergeRequest{mergeMethod commitHeadline commitBody}
     timelineItems(last:2,itemTypes:[REMOVED_FROM_MERGE_QUEUE_EVENT]){nodes{... on RemovedFromMergeQueueEvent{createdAt}}}
     joined:timelineItems(last:1,itemTypes:[ADDED_TO_MERGE_QUEUE_EVENT]){nodes{... on AddedToMergeQueueEvent{createdAt}}}
-    lastMove:timelineItems(last:1,itemTypes:[REMOVED_FROM_MERGE_QUEUE_EVENT,ADDED_TO_MERGE_QUEUE_EVENT,AUTO_MERGE_ENABLED_EVENT,AUTO_MERGE_DISABLED_EVENT]){nodes{__typename ... on RemovedFromMergeQueueEvent{createdAt reason actor{login}} ... on AddedToMergeQueueEvent{createdAt} ... on AutoMergeEnabledEvent{createdAt} ... on AutoMergeDisabledEvent{createdAt reasonCode}}}
+    lastMove:timelineItems(last:1,itemTypes:[REMOVED_FROM_MERGE_QUEUE_EVENT,ADDED_TO_MERGE_QUEUE_EVENT,AUTO_MERGE_ENABLED_EVENT,AUTO_MERGE_DISABLED_EVENT]){nodes{__typename ... on RemovedFromMergeQueueEvent{createdAt reason actor{login} beforeCommit{oid}} ... on AddedToMergeQueueEvent{createdAt} ... on AutoMergeEnabledEvent{createdAt} ... on AutoMergeDisabledEvent{createdAt reasonCode}}}
     lastArmed:timelineItems(last:20,itemTypes:[AUTO_MERGE_ENABLED_EVENT]){nodes{... on AutoMergeEnabledEvent{createdAt actor{login}}}}
     forcePushed:timelineItems(last:1,itemTypes:[HEAD_REF_FORCE_PUSHED_EVENT]){nodes{... on HeadRefForcePushedEvent{createdAt}}}
     unlabelled:timelineItems(last:20,itemTypes:[UNLABELED_EVENT]){nodes{... on UnlabeledEvent{createdAt actor{login} label{name}}}}
@@ -370,7 +386,10 @@ export function setTransport(fn) {
 // gh sends -f as a string and -F as a typed value; an Int! variable (the PR number) fails as a string.
 export function ghArgs(query, vars) {
   const args = ["api", "graphql", "-f", `query=${query}`];
-  for (const [k, v] of Object.entries(vars)) args.push(typeof v === "number" ? "-F" : "-f", `${k}=${v}`);
+  for (const [k, v] of Object.entries(vars)) {
+    if (Array.isArray(v)) args.push(...v.flatMap((one) => ["-f", `${k}[]=${one}`]));
+    else args.push(typeof v === "number" ? "-F" : "-f", `${k}=${v}`);
+  }
   return args;
 }
 
