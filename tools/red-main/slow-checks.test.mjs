@@ -458,6 +458,27 @@ test("where a repository looks for itself, its own token's issues are ours, and 
   assert.equal(g.issues[0].state, "closed");
 });
 
+test("a step that waits while others have no machine isn't counted, and the job's own work still is", async () => {
+  const g = github();
+  const waited = runs(12, { yield: 20, tests: 32, slow: 20, shared: 20 });
+  const wait = (job, name, minutes) => {
+    const from = Date.parse(job.steps[0].started_at);
+    job.steps = [{ name: "Set up job", started_at: iso(from), completed_at: iso(from) }, { name, started_at: iso(from), completed_at: iso(from + minutes * 60000) }];
+  };
+  for (const run of waited) {
+    const [only, mixed, other, shared] = run.jobs;
+    wait(only, "Yield to the default branch", 19);
+    wait(mixed, "Yield to the merge queue", 20);
+    wait(other, "Wait for the server", 19);
+    wait(shared, "Wait while default-branch jobs have no runner", 19);
+  }
+  await g.scan(waited);
+  const { body } = g.issues[0];
+  assert.deepEqual(named(g.issues[0]).sort(), ["slow", "tests"]);
+  assert.match(body, /`tests` in the merge queue: usually 12\.0 min/);
+  assert.match(body, /`slow` in the merge queue: usually 20\.0 min/);
+});
+
 // Merged merge queue builds, three a day, newest first. `chain` is [wait, work] in minutes for jobs that each need the one before; the last
 // is the check `name`. `posted` are checks that no job of the build is: [name, began, ended, external_id], in minutes.
 const COVERAGE = ".github/workflows/coverage.yml";
