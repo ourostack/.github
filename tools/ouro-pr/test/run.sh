@@ -55,7 +55,7 @@ for (const command of [process.env.ALIAS_COMMAND, `bash "$CLONE_COPY" "$@"`, `ba
 
 # Pure functions: run in their own shell, so the script's set -e never reaches this one.
 lib() { OURO_PR_LIB=1 OURO_PR_MAIN=1 bash -c 'source "$1"; shift; "$@"' _ "$script" "$@"; }
-ev() { printf '%s|%s|%s|%s|%s|%s\n' "$@"; } # ev <kind> <session> <login> <epoch> <created_at> <url>
+ev() { if [ "$1" = branch ]; then printf '%s|%s|%s|%s|%s|%s|alice\n' "$@"; else printf '%s|%s|%s|%s|%s|%s\n' "$@"; fi; } # ev <kind> <session> <login> <epoch> <created_at> <url>
 status() { lib claim_status "$@"; }         # status <now> <lapse seconds>, with issue events on stdin
 LAPSE=7200
 B=1000 # the claim's epoch in the pure tests
@@ -243,6 +243,7 @@ check "the claim still stands at the two-hour boundary" outputs "claimed session
 stub "$({ claim7 session-a; ev branch feature/work ourostack/example "$RECENT" "$RECENT_ISO" https://example.test/note; })"
 expect 0 "status reads a fresh claim with a branch link" ouro "$work/c1/clone" "" status 7
 check "a fresh claim makes no branch activity request" lacks "/activity"
+check "a fresh claim makes no permission request" lacks "/permission"
 stub "$({ claim7 session-a "$OLD" "$OLD_ISO"; ev branch feature/work contributor/example "$RECENT" "$RECENT_ISO" https://example.test/note; ev branch feature/work ourostack/other "$RECENT" "$RECENT_ISO" https://example.test/note; ev branch old ourostack/example "$((OLD-1))" "$OLD_ISO" https://example.test/old; })"
 pushed_at "$RECENT|$RECENT_ISO"
 expect 0 "status ignores branches outside the repository and links before the claim" ouro "$work/c1/clone" "" status 7
@@ -271,7 +272,7 @@ same "one activity request covers the PR and linked branch" 1 "$(grep -c '/activ
 link_note() { # link_note <comment> [author's association] [posted at]
   jq -n --arg claim "$OLD_ISO" --arg note "${3:-$RECENT_ISO}" --arg says "$1" --arg by "${2:-MEMBER}" '[
     {body:"Claimed by session-a.\n<!-- ouro-claim: session-a -->", created_at:$claim, html_url:"https://example.test/c1", author_association:"MEMBER", user:{login:"alice"}},
-    {body:$says, created_at:$note, html_url:"https://example.test/note", author_association:$by, user:{login:"mallory"}}]' >"$work/stub/comments"
+    {body:$says, created_at:$note, html_url:"https://example.test/note", author_association:$by, user:{login:(if $by == "NONE" or $by == "COLLABORATOR" then "mallory" else "alice" end)}}]' >"$work/stub/comments"
 }
 activity() { printf '%s %s\n' "$@" | jq -Rn '[inputs | split(" ") | {activity_type: .[0], timestamp: .[1]}]' >"$work/stub/activity"; }
 tree=https://github.com/ourostack/example/tree
@@ -279,6 +280,16 @@ stub ""; link_note "$tree/lane/a" NONE; pushed_at "$RECENT|$RECENT_ISO"
 expect 0 "status with a branch linked by somebody who can't write here" ouro "$work/c1/clone" "" status 7
 check "their link keeps nobody's claim live" outputs "lapsed session-a"
 check "and costs no request" lacks "/activity"
+stub ""; link_note "$tree/lane/a" COLLABORATOR; pushed_at "$RECENT|$RECENT_ISO"
+expect 0 "status checks a read-only collaborator's link" ouro "$work/c1/clone" "" status 7
+check "a collaborator without write access cannot renew the claim" outputs "lapsed session-a"
+check "their branch activity is not requested" lacks "/activity"
+stub ""; link_note "$tree/lane/a" MEMBER; pushed_at "$RECENT|$RECENT_ISO"
+jq '.[1].author_association = "CONTRIBUTOR"' "$work/stub/comments" >"$work/stub/comment-new" && mv "$work/stub/comment-new" "$work/stub/comments"
+expect 0 "status checks a writer whose association hides their access" ouro "$work/c1/clone" "" status 7
+check "their branch push keeps the claim live" outputs "claimed session-a"
+stub ""; link_note "$tree/lane/a" MEMBER; pushed_at "$RECENT|$RECENT_ISO"; refuse '/permission'
+expect 1 "status does not assume write access when permissions cannot be read" ouro "$work/c1/clone" "" status 7
 # How a link is written, what else its name may mean and which reads fail: the same cases as the red-main board's.
 cases="$here/linked-branches.json"
 for ((i = 0; i < $(jq '.cases | length' "$cases"); i++)); do
@@ -406,6 +417,12 @@ for says in "Part of #70" "Apart of #7" "Part of ourostack/other#7"; do
   expect 0 "a push to a pull request that says $says" ouro "$work/c1/clone" "" status 7
   check "leaves the claim lapsed" outputs "lapsed session-a"
 done
+stub "$(claim7 session-a "$OLD" "$OLD_ISO")"
+open_pull 4 "Fixes #7" | jq '[.head.repo.full_name = "visitor/example"]' >"$work/stub/open-pulls"
+pushed_at "$RECENT|$RECENT_ISO"
+expect 0 "status ignores a referencing pull request from a fork" ouro "$work/c1/clone" "" status 7
+check "a passer-by's fork push does not renew the claim" outputs "lapsed session-a"
+check "the fork's activity is not requested" lacks "repos/visitor/example/activity"
 rm -f "$work/stub/open-pulls"
 listed() { open_pull 4 "$2" | jq -s . >"$work/stub/open-pulls"; STUB_DIR="$work/stub" PATH="$work/bin:$PATH" lib open_pr_pushes ourostack/example "$1"; }
 stub ""; pushed_at "$RECENT|$RECENT_ISO"

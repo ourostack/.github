@@ -54,12 +54,12 @@
 #                                                         # a branch or commit, and unassigns you
 #   gh ouro-pr release <issue> --to <name> "<why>"       # hands the claim to that session without releasing it
 # Your session's name is $OURO_SESSION, or --as. A claim stands until its session releases it, or until it lapses: no sign
-# of life for claim_lapse_seconds (two hours). A sign of life is a push to an open PR that references the issue, a push to a
+# of life for claim_lapse_seconds (two hours). A sign of life is a push to a same-repository branch of an open PR that references the issue, a push to a
 # branch of the same repository (never its default one) that somebody who can write to it linked on the issue since the
 # session took it, or an explicit renewal. Other comments and edits do not renew it.
 # A claim never stops a pull request: opening one for an open issue with a live claim by another
 # session says who has it and tells them on the issue, with the link. --take-over "<reason>" takes the claim over instead.
-# On an open pull request, a push to it counts too. A lapsed claim is said, and nobody is told. OURO_PR_NOW (epoch seconds) replaces the clock; the tests use it.
+# On an open pull request, a push to its same-repository branch counts too. A lapsed claim is said, and nobody is told. OURO_PR_NOW (epoch seconds) replaces the clock; the tests use it.
 # A probe, opened only to read a CI result, is a branch named probe/... or --probe: it gets the probe label and no
 # auto-merge, and is never merged.
 #
@@ -629,9 +629,9 @@ comment_jq='
         if .i < ($handed | length) and ([$l | handed] | length) > 0 then .at = $handed[.i].at | .i += 1 else . end | .out += [{l: $l, at}]) | .out) as $dated
     | ([($c.body // "") | capture("^Taken over by \\S+ from (?<f>[A-Za-z0-9._-]+): ").f] | first) as $from
     | (["OWNER", "MEMBER", "COLLABORATOR"] | index($c.author_association // "") != null or $who == "arimendelow") as $writer
-    | (if $writer then
-        ($dated[] | .at as $said | .l | split("https://github.com/")[1:][] | capture("^(?<repo>[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/tree/(?<ref>(?:[^()\($ends)]|\\([^()\($ends)]*\\))+)")
-          | ["branch", (.ref | names | join(" ")), .repo, ($said | fromdateiso8601), $said, $c.html_url] | join("|")),
+    | ($dated[] | .at as $said | .l | split("https://github.com/")[1:][] | capture("^(?<repo>[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/tree/(?<ref>(?:[^()\($ends)]|\\([^()\($ends)]*\\))+)")
+          | ["branch", (.ref | names | join(" ")), .repo, ($said | fromdateiso8601), $said, $c.html_url, (if $c.sha then "@git" else $who end)] | join("|")),
+      (if $writer then
         ([$lines[] | capture("^\\s*Ready for review: https://github\\.com/(?<r>[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/commit/(?<sha>[0-9a-f]{40})\\s*$")?] | last // empty
           | ["ready", .r, (if $lines | waits then "held" else "" end), (($c.updated_at // $c.created_at) | fromdateiso8601), .sha, $c.html_url] | join("|"))
       else empty end),
@@ -720,20 +720,20 @@ claim_events() {
   comment_events "$1" "$2" | awk -F'|' '$1 == "handed" { later = later $0 "\n"; next } { print } END { printf "%s", later }' | sort -s -t'|' -k4,4n
 }
 
-# The open PRs that reference issue $2 (they close, fix or resolve it, or refs, relate to or say they are part of it), and $2 itself when it's an open PR, as
+# The open PRs with heads in this repository that reference issue $2 (they close, fix or resolve it, or refs, relate to or say they are part of it), and $2 itself when it's such an open PR, as
 # "push|how||epoch|date|url" lines, where how is "fixes" for one that closes, fixes or resolves it, "own" for $2 itself, and empty for the
 # others. Publishing doesn't count "part of" (closing_issues): a larger issue's holder keeps it, and hears nothing of each piece.
 # A body can name the issue by number, as owner/repo#number or by its link, as GitHub allows. They're dated by GitHub's
 # own record of the last push to each PR's branch. A push since a claim is a sign of life. A commit's date isn't used: it can
 # be any time its writer's clock said (#532). Everything claiming reads or writes goes over REST, because GraphQL's allowance
 # runs out on its own (#744). A PR whose pushes can't be read gives an "unread" line of the same form, because a claim that looks old
-# may still be live, and one with no push on record a "quiet" line. A PR from a deleted fork gives nothing.
+# may still be live, and one with no push on record a "quiet" line. A fork's pushes cannot keep another repository's claim live.
 open_pr_pushes() {
   local name=$1 n=$2 refs url head_repo ref how dated issue
   issue="(:[ \\t]*|[ \\t]+)((${name//./[.]})?#|https://github[.]com/${name//./[.]}/issues/)$n([^0-9]|\$)"
   # shellcheck disable=SC2016 # jq variables, not shell ones
   refs=$(gh api --paginate "repos/$name/pulls?state=open&per_page=100" --jq '
-    .[] | (.html_url | endswith("/pull/'"$n"'")) as $own | select($own or ((.body // "") | test("(?i)\\b(close[sd]?|fix(e[sd])?|resolve[sd]?|refs|relates[ \\t]+to|part[ \\t]+of)'"$issue"'"))) | [.html_url, (.head.repo.full_name // empty), .head.ref,
+    .[] | select((.head.repo.full_name // "" | ascii_downcase) == ("'"$name"'" | ascii_downcase)) | (.html_url | endswith("/pull/'"$n"'")) as $own | select($own or ((.body // "") | test("(?i)\\b(close[sd]?|fix(e[sd])?|resolve[sd]?|refs|relates[ \\t]+to|part[ \\t]+of)'"$issue"'"))) | [.html_url, (.head.repo.full_name // empty), .head.ref,
       (if $own then "own" elif (.body | test("(?i)\\b(close[sd]?|fix(e[sd])?|resolve[sd]?)'"$issue"'")) then "fixes" else "" end)] | select(length == 4) | @tsv') || return 1
   while IFS=$'\t' read -r url head_repo ref how; do
     [ -n "$url" ] || continue
@@ -761,22 +761,23 @@ branch_called() {
 # request is open. Anybody who can write here may link one: every agent has the same login, so nothing shows whose branch it is.
 # When they aren't read, a "linked" line says so, because the claim's last sign of life may then be later than the one given.
 issue_events() {
-  local name=$1 n=$2 pushes events status now links names raw ref dated held main known seen
+  local name=$1 n=$2 pushes events status now links names raw ref dated held main known seen author permission permissions="" eligible=""
   events=$(claim_events "$name" "$n") || return 1
   printf '%s\n' "$events"
   pushes=$(open_pr_pushes "$name" "$n" checked 2>/dev/null) || pushes="unread|||0||"
   case "$pushes" in *"unread|"*) say "could not read every push to the open PRs that reference #$n." ;; esac
   [ -z "$pushes" ] || printf '%s\n' "$pushes"
+  case $'\n'"$events" in *$'\nbranch|'*) ;; *) return 0 ;; esac
   now=$(now_epoch)
   held=$(printf '%s\n' "$events" | claim_status "$now" "$claim_lapse_seconds" "" held)
-  links=$(awk -F'|' -v repo="$name" -v held="$held" '$1 == "branch" && tolower($3) == tolower(repo) && $4 >= held && !had[$2]++ { print $2 }' <<<"$events")
+  links=$(awk -F'|' -v repo="$name" -v held="$held" '$1 == "branch" && tolower($3) == tolower(repo) && $4 >= held && !had[$2 FS $7]++ { print $2 "|" $7 }' <<<"$events")
   [ -n "$held" ] && [ -n "$links" ] || return 0
   status=$(printf '%s\n%s\n' "$events" "$pushes" | claim_status "$now" "$claim_lapse_seconds")
   # The branches of open pull requests here, whose pushes were just read.
   known=$(awk -F'|' -v repo="$name" '$1 == "checked" && tolower($3) == tolower(repo) { print $2 }' <<<"$pushes")
   # One made for a worker still to start is anybody's once nobody has begun (unstarted_since), so its links are looked up while it's live.
   case "$(printf '%s\n' "$events" | claim_status "$now" "$claim_lapse_seconds" "" worker)/$status" in "1||"*) ;; *"/live|"*)
-    while IFS= read -r names; do
+    while IFS='|' read -r names author; do
       for raw in $names; do
         ref=$(branch_called "$raw") && grep -qxF -- "$ref" <<<"$known" && continue 2
       done
@@ -784,6 +785,23 @@ issue_events() {
     done <<<"$links"
     return 0 ;;
   esac
+  while IFS='|' read -r names author; do
+    [ -n "$names" ] || continue
+    if [ "$author" = @git ]; then permission=write
+    elif [[ ! "$author" =~ ^[A-Za-z0-9][A-Za-z0-9-]*(\[bot\])?$ ]]; then
+      printf 'unread|||0||\n'; continue
+    else
+      permission=$(awk -F'|' -v author="$author" '$1 == author { print $2; exit }' <<<"$permissions")
+      if [ -z "$permission" ]; then
+        permission=$(gh api "repos/$name/collaborators/$author/permission" --jq .permission 2>/dev/null) || permission=unread
+        case "$permission" in admin|maintain|write|read|triage|none) ;; *) permission=unread ;; esac
+        permissions+="$author|$permission"$'\n'
+      fi
+    fi
+    case "$permission" in admin|maintain|write) eligible+="$names"$'\n' ;; unread) printf 'unread|||0||\n' ;; esac
+  done <<<"$links"
+  [ -n "$eligible" ] || return 0
+  links=$eligible
   main=$(gh api "repos/$name" --jq .default_branch 2>/dev/null) && [ -n "$main" ] || { printf 'unread|||0||\n'; return 0; }
   # The names already looked up: "live" for one with a push recent enough, and "old" for any other. An open pull request's
   # branch exists, so no folder of its name is a branch.
@@ -2641,7 +2659,7 @@ gh ouro-pr claim <issue> [-R owner/repo] [--as <name>] [--handing-out] [--renew 
   When two sessions claim together, the first has it: the second is told so, and has nothing to take back.
   When the issue says "Ready for review: <commit>", it says what to do with that commit, so nobody builds it again.
   Claiming again renews your own claim once it has lapsed: two hours after the claim or the last push to a referencing open
-  pull request or to a branch of the same repository, other than its default one, linked in a comment on the issue since you
+  pull request's same-repository branch or to a branch of the same repository, other than its default one, linked in a comment on the issue since you
   first claimed it. Only links from people who can write to the repository count. Linked branches are read only once the claim
   would otherwise have lapsed, or while nobody has started on it. Where they aren't read, the time this gives, and the last activity
   from status, can be too early. A push to either since the issue was handed out counts as a start, so nobody takes it for that reason.

@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { aboutRedMain, claimOn, findOwners, inOrder, keptClaims, waitOn, whoHas } from "./red-owner.mjs";
 
 const NOW = "2026-12-27T04:00:00Z";
-const said = (body, createdAt = "2026-12-26T03:18:04Z", edits = []) => ({ body, createdAt, authorAssociation: "MEMBER", userContentEdits: { nodes: edits.map((diff) => ({ diff })) } });
+const said = (body, createdAt = "2026-12-26T03:18:04Z", edits = []) => ({ body, createdAt, authorAssociation: "MEMBER", author: { login: "alice" }, userContentEdits: { nodes: edits.map((diff) => ({ diff })) } });
 const issue = (comments = [], over = {}) => ({ number: 26, title: "main is red: the deploy needs a secret", url: "https://github.com/ourostack/x/issues/26", labels: { nodes: [] }, ...said("What fails"), comments: { nodes: comments }, ...over });
 const claim = (session, at) => said(`Claimed by ${session}: building this now.\n\n<!-- ouro-claim: ${session} -->`, at);
 const wait = (until) => `**This one is mine.** From Slugger, an agent.\n\nUntil then, no merge goes live.\n\nLook again by: ${until}\nWhat it waits for: a token for this Worker only. Making one needs a dashboard.\nWho looks: Slugger. It ends when a deploy on main is green.\n\nMore words.`;
@@ -78,7 +78,9 @@ const noRef = async (path) => { throw new Error(`GET ${path}: 404 "Not Found"`);
 // Answers the pages of a ref that holds these commits, and anything else with `other`.
 const inRef = (list, other = noRef) => async (path) => {
   const page = /^\/repos\/ourostack\/(?:x|example)\/commits\?sha=refs\/ouro-claims\/26&per_page=100&page=(\d+)$/.exec(path)?.[1];
-  return page ? list.slice((page - 1) * 100, page * 100) : other(path);
+  if (page) return list.slice((page - 1) * 100, page * 100);
+  if (/\/collaborators\/(?:alice|mallory)\/permission$/.test(path)) return { permission: path.includes("/mallory/") ? "read" : "write" };
+  return other(path);
 };
 
 test("claims kept as commits count beside the comments, in the order they were made (#963)", () => {
@@ -117,7 +119,7 @@ test("it reads the issue and the pushes to its pull requests", async () => {
   const m = main();
   const asked = [];
   const rest = inRef([], async (path) => { asked.push(path); return [{ timestamp: "2026-12-27T03:30:00Z" }]; });
-  await findOwners([m], [{ repository: { nameWithOwner: "ourostack/x" }, headRefName: "fix/a", body: "Fixes #26" }, { repository: { nameWithOwner: "ourostack/x" }, headRefName: "b", body: "Fixes #267" }], NOW, answers, rest);
+  await findOwners([m], [{ repository: { nameWithOwner: "ourostack/x" }, headRepository: { nameWithOwner: "ourostack/x" }, headRefName: "fix/a", body: "Fixes #26" }, { repository: { nameWithOwner: "ourostack/x" }, headRepository: { nameWithOwner: "ourostack/x" }, headRefName: "b", body: "Fixes #267" }], NOW, answers, rest);
   assert.equal(m.who, `\`drain-1\` has it: ${LINK}`);
   assert.deepEqual(asked, ["/repos/ourostack/x/activity?ref=refs%2Fheads%2Ffix%2Fa&per_page=1"]);
 });
@@ -151,11 +153,19 @@ test("a push to a pull request that is part of the issue, or relates to it, in a
   const rest = inRef([], async () => [{ timestamp: "2026-12-27T03:30:00Z" }]);
   const who = async (body) => {
     const m = main();
-    await findOwners([m], [{ repository: { nameWithOwner: "ourostack/x" }, headRefName: "b", body }], NOW, answers, rest);
+    await findOwners([m], [{ repository: { nameWithOwner: "ourostack/x" }, headRepository: { nameWithOwner: "ourostack/x" }, headRefName: "b", body }], NOW, answers, rest);
     return m.who;
   };
   for (const body of ["Part of #26.", "Part of:#26", "Part\tof #26", "part of: ourostack/x#26", "Part of https://github.com/ourostack/x/issues/26", "Relates to ourostack/x#26"]) assert.equal(await who(body), `\`drain-1\` has it: ${LINK}`, body);
   for (const body of ["Part of #260", "Apart of #26", "Part of ourostack/y#26"]) assert.match(await who(body), /stopped/, body);
+});
+
+test("a passer-by's fork push does not keep a claim", async () => {
+  const m = main(), asked = [];
+  await findOwners([m], [{ repository: { nameWithOwner: "ourostack/x" }, headRepository: { nameWithOwner: "visitor/x" }, headRefName: "b", body: "Fixes #26" }],
+    NOW, answers, inRef([], async (path) => { asked.push(path); return [{ timestamp: "2026-12-27T03:30:00Z" }]; }));
+  assert.match(m.who, /stopped/);
+  assert.deepEqual(asked, []);
 });
 
 test("a push to a branch linked since the claim keeps it, as gh ouro-pr reads it", async () => {
@@ -170,7 +180,9 @@ test("a push to a branch linked since the claim keeps it, as gh ouro-pr reads it
     return { who: m.who, asked: asked.length };
   };
   const stopped = async (comments) => assert.match((await who(comments)).who, /stopped/);
-  await stopped([old, note(`${tree}/lane/a`, { authorAssociation: "NONE" })]);
+  await stopped([old, note(`${tree}/lane/a`, { authorAssociation: "NONE", author: { login: "mallory" } })]);
+  await stopped([old, note(`${tree}/lane/a`, { authorAssociation: "COLLABORATOR", author: { login: "mallory" } })]);
+  assert.equal((await who([old, note(`${tree}/lane/a`, { authorAssociation: "CONTRIBUTOR" })])).who, has, "actual write access counts even when association hides it");
   await stopped([note(`${tree}/lane/a`, { createdAt: "2026-12-27T00:30:00Z" }), old]);
   const renewed = [claim("drain-1", "2026-12-27T00:00:00Z"), note(`${tree}/lane/a`, { createdAt: "2026-12-27T00:30:00Z" }), claim("drain-1", "2026-12-27T01:45:00Z")];
   assert.equal((await who(renewed)).who, has, "a renewal keeps the link");

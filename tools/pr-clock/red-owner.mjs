@@ -136,7 +136,7 @@ const isBranch = (name) => !/^$|^\/|\/$|\/\/|(^|\/)\.|\.(lock)?$|\.lock\/|\.\.|@
 // tools/ouro-pr/test/linked-branches.json.
 export function linkedBranches(comments, since, repository) {
   const links = new Map();
-  for (const comment of comments.filter(mayDecide)) {
+  for (const comment of comments) {
     for (const rest of datedLines(comment).filter(({ at }) => at >= since).flatMap(({ line }) => line.split("https://github.com/").slice(1))) {
       const [, repo, linked] = TREE.exec(rest) ?? [];
       if (repo?.toLowerCase() !== repository.toLowerCase() || links.has(linked)) continue;
@@ -239,14 +239,32 @@ export async function findOwners(mains, prs, now, run, rest, log = console.error
         const repo = full.replaceAll(".", "\\.");
         // The words and forms gh ouro-pr counts (open_pr_pushes in tools/ouro-pr/ouro-pr.sh).
         const names = new RegExp(`\\b(close[sd]?|fix(e[sd])?|resolve[sd]?|refs|relates[ \\t]+to|part[ \\t]+of)(:[ \\t]*|[ \\t]+)((${repo})?#|https://github\\.com/${repo}/issues/)${number}(?!\\d)`, "i");
-        for (const pr of prs.filter((p) => p.repository?.nameWithOwner === full && names.test(p.body ?? ""))) {
-          await active(number, pr.headRepository?.nameWithOwner ?? full, pr.headRefName, 1, () => true);
+        for (const pr of prs.filter((p) => p.repository?.nameWithOwner === full && p.headRepository?.nameWithOwner?.toLowerCase() === full.toLowerCase() && names.test(p.body ?? ""))) {
+          await active(number, pr.headRepository.nameWithOwner, pr.headRefName, 1, () => true);
         }
         // Linked branches are read only for a claim that would otherwise have lapsed.
         const claim = claimOn([issue, ...comments].filter(mayDecide).map((c) => ({ ...c, body: c.body ?? "" })));
         if (!claim || Date.parse(now) - Math.max(claim.at, claim.wait?.until ?? 0, Date.parse(pushes.get(number) ?? 0)) <= LAPSE) continue;
-        const seen = new Map();
-        for (const names of linkedBranches(comments, claim.since, full)) {
+        const seen = new Map(), permissions = new Map(), links = [];
+        for (const comment of comments) {
+          const found = linkedBranches([comment], claim.since, full);
+          if (!found.length) continue;
+          if (comment.sha) { links.push(...found); continue; }
+          const login = comment.author?.login;
+          if (!login) { unread.add(number); continue; }
+          if (!permissions.has(login)) {
+            try {
+              permissions.set(login, (await rest(`/repos/${full}/collaborators/${encodeURIComponent(login)}/permission`)).permission);
+            } catch (err) {
+              log(`could not read ${login}'s permission for ${full}: ${err.message}`);
+              permissions.set(login, null);
+            }
+          }
+          const permission = permissions.get(login);
+          if (["admin", "maintain", "write"].includes(permission)) links.push(...found);
+          else if (!["read", "triage", "none"].includes(permission)) unread.add(number);
+        }
+        for (const names of links) {
           // The first name with a push recent enough is the link's branch. An older push doesn't settle which name was meant:
           // that branch may be gone, and a shorter name may be the branch now.
           // Git allows no branch under another's name, so a folder of the default branch is none, nor is a part of its name.

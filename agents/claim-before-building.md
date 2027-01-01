@@ -56,6 +56,8 @@ A claim lapses when nothing has happened on it for two hours. Something has happ
 ouro-pr: the claim on #<issue> by <session> lapsed (no activity since <last activity>).
 ```
 
+PR pushes count only when the PR's branch is in the same repository; a fork's pushes do not renew its claim or an issue's claim. Linked-branch checks read the commenter's current repository permission; if that cannot be read, a claim that otherwise looks lapsed is unknown, not free.
+
 Its session can still release a lapsed claim. `gh ouro-pr claim` replaces it, and renews it when it was your own. While your claim is live, the same command changes nothing and says until when it lasts, unless the claim says you have yet to start: then it makes one that says you're building it. After checking that your worker is still working, run `gh ouro-pr claim <issue> --renew` as the same session in the last hour before lapse (or after lapse). It starts another two hours; an earlier run or immediate repeat changes nothing, unless the claim says you have yet to start. Editing a claim or its notes does not renew it, unless it says what the claim waits for, as below, and a timer alone must never renew it. `--renew` cannot renew another session's claim.
 
 **A claim you must keep while nobody can work on it** says so on two lines of their own, outside any code block, in its notes (`--says`), or above the marker in one of the claim comments its holder has posted since taking the issue:

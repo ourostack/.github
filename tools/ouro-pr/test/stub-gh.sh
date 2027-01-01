@@ -120,6 +120,7 @@ case "$*" in
     else echo "ourostack/example main"; fi ;;
   "repo view "*"nameWithOwner"*) echo "ourostack/example" ;;
   "api repos/ourostack/example --jq .default_branch") cat "$STUB_DIR/default-branch" 2>/dev/null || echo main ;; # main, unless the file names another
+  "api repos/ourostack/example/collaborators/"*"/permission --jq .permission") if [[ "$*" == *"/mallory/"* ]]; then echo read; else echo write; fi ;;
   "api repos/ourostack/example --jq .full_name") echo "ourostack/example" ;;
   "api repos/ourostack/example --jq "*.default_branch*) echo "ourostack/example main false" ;;
   # The branch's own pull request over REST, from $STUB_DIR/rest-own.
