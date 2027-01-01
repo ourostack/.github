@@ -2783,9 +2783,13 @@ echo '{"data":{"repository":{"pullRequest":null}}}' >"$work/stub/merge-status"
 expect 1 "status refuses an incomplete response" ouro "$clone" s status 5
 rm -f "$work/stub/refuse" "$work/stub/merge-status"
 stub ""; waiting_pr
-expect 2 "a wait says why" ouro "$clone" s wait 5 "ten runs in a row"
+expect 2 "a wait says what it's for" ouro "$clone" s wait 5 " "
+expect 0 "one without its reason is written all the same" ouro "$clone" s wait 5 "#9 to merge"
+check "as it is" logged "Waiting for #9 to merge"
+check "and its writer is asked why" outputs "Say why it waits"
+stub ""; waiting_pr
 expect 0 "a wait is put on the pull request" ouro "$clone" s wait 5 "ten runs in a row, because it failed once"
-check "it comments what and why" logged "Waiting on ten runs in a row, because it failed once"
+check "it comments what and why" logged "Waiting for ten runs in a row, because it failed once"
 check "it writes a machine-readable review time" logged "Look again by: 2027-01-15T09:00Z"
 check "it says the time was set" outputs "Look again by: 2027-01-15T09:00Z"
 check "it asks who starts the run" outputs "who starts"
@@ -2873,7 +2877,7 @@ stub ""; waiting_pr; entry OPEN true >"$work/stub/merge-status"
 expect 0 "a dry run of a wait" wait_wrong --dry-run
 check "says what it would do" outputs "This would take it out of the merge queue, which restarts every build behind it"
 check "doesn't say it left the queue" lacks_out "It is out of the merge queue"
-check "or that it waits" lacks_out "now waits on"
+check "or that it waits" lacks_out "now waits for"
 check "and takes nothing out" lacks "dequeuePullRequest"
 rm -f "$work/stub/merge-status"
 stub ""; waiting_pr
@@ -2899,7 +2903,7 @@ check "and is taken out of the sentence" lacks "it failed. Look again"
 check "no other time is set" silent "set Look again by:"
 stub ""; waiting_pr
 expect 0 "words after a time are kept" ouro "$clone" s wait 5 $'Look again by: 2027-01-16T08:00:30Z, ten runs, because it failed once\n**Look again by:** 2027-01-17T08:00Z. Who starts: a baker, with `make bread`'
-check "with the first line's reason" logged "Waiting on ten runs, because it failed once"
+check "with the first line's reason" logged "Waiting for ten runs, because it failed once"
 check "and the second line's starter" logged "Who starts: a baker, with"
 check "at the last time given" logged "Look again by: 2027-01-17T08:00Z"
 check "and no other" lacks "2027-01-16"
@@ -2916,7 +2920,8 @@ expect 0 "a time it can't read is recorded with one it sets" ouro "$clone" s wai
 check "and said, with the way to write one" outputs "Its time could not be read"
 stub ""; waiting_pr
 expect 0 "a wait is written again from its own comment" ouro "$clone" s wait 5 $'Waiting on a run, because it failed\n\nLook again by: 2027-01-16T08:00Z\nWho looks: Slugger for macOS\nWho looks: Ari for Ubuntu\n\nOnce that has happened, or if nobody is on it any more, anyone can end the wait: `gh ouro-pr merge 5`'
-check "without its own first words twice" lacks "Waiting on Waiting on"
+check "without its own first words twice" lacks "Waiting for Waiting"
+check "and in the words programs read" logged "Waiting for a run, because it failed"
 check "with everyone who looks" logged "Who looks: Ari for Ubuntu"
 check "and who looks isn't who starts it" outputs "Say who starts it"
 stub ""; waiting_pr
@@ -2931,12 +2936,42 @@ for one in "#9" "#9 closing" "pull request #9 to merge first" "https://github.co
   expect 0 "a wait for one thing ($one)" ouro "$clone" s wait 5 "$one, because this needs its change"
   check "ends when that closes, merged or not" logged "9 closing, merged or not."
   check "and says to look for what took its place" logged "look first for what took its place"
-  check "with no word on naming one thing" silent "A wait names one thing"
+  check "with no word on how to say it" silent "may not count"
 done
-for one in "https://github.com/ourostack/example/actions/runs/7 to pass" "a reader"; do
+for one in "https://github.com/ourostack/example/actions/runs/7 to pass" "a release: .NET 10" "a person: a reader" "a release: the next one of ourostack/other, with #9" \
+  "a date: the offer ends on 20 January" "something outside GitHub: a parcel"; do
   stub ""; waiting_pr
   expect 0 "a wait for $one" ouro "$clone" s wait 5 "$one, because nobody has looked"
-  check "isn't asked to name one thing" silent "A wait names one thing"
+  check "is in words that count" silent "may not count"
+  check "and is written as given ($one)" logged "Waiting for $one, because nobody has looked"
+done
+for one in "run #7" "#5 to merge" "OuroStack/Example#5" "https://github.com/ourostack/example/issues/5" "a person: Because" "a reader" "the next release" "a release, soon" "a person:" "a person: " "https://github.com/ourostack/example/pull/9#issuecomment-4"; do
+  stub ""; waiting_pr
+  expect 0 "a wait for '$one' is written all the same" ouro "$clone" s wait 5 "$one, because nobody has looked"
+  check "on the pull request ($one)" logged "pr comment https://github.com/ourostack/example/pull/5"
+  check "and its writer hears how to say it ($one)" outputs "may not count"
+done
+stub ""; waiting_pr
+for one in "a date: the offer ends on 20 January" "A date: the offer ends on 20 January" "**Waiting for:** a date: the offer ends on 20 January" "Waiting on a date: the offer ends on 20 January"; do
+  stub ""; waiting_pr
+  expect 0 "a date gives its reason by itself ($one)" ouro "$clone" s wait 5 "$one"
+  check "in the words programs read ($one)" logged "Waiting for a date: the offer ends on 20 January"
+  check "and isn't asked for another ($one)" silent "Say why it waits"
+  check "nor told that it may not count ($one)" silent "may not count"
+done
+stub ""; waiting_pr
+expect 0 "a person and no more says too little" ouro "$clone" s wait 5 "a person: because nobody has looked"
+check "and its writer hears it" outputs "may not count"
+# A number is an issue's or a pull request's, so a run's number has to stay one.
+for pair in "the run #7|the run #7" "run #7 to pass|run #7 to pass" "the pull request #7|#7" "PR ourostack/other#7|ourostack/other#7" "issue https://github.com/o/r/issues/7|https://github.com/o/r/issues/7" "the run https://github.com/o/r/actions/runs/7|https://github.com/o/r/actions/runs/7" "Waiting for: #7|#7" \
+  "the #12 run to pass|the #12 run to pass" "the issue #12 reporter to answer|the issue #12 reporter to answer"; do
+  stub ""; waiting_pr
+  expect 0 "a wait for ${pair%|*}" ouro "$clone" s wait 5 "${pair%|*}, because it failed"
+  check "says ${pair#*|}" logged "Waiting for ${pair#*|}, because it failed"
+done
+for kind in "a date: the offer ends" "a release: the next one" "something outside GitHub: a parcel"; do
+  expect 0 "a wait with nothing to run ($kind)" ouro "$clone" s wait 5 "$kind, because it needs that"
+  check "is not asked for a command ($kind)" silent "Add the command"
 done
 stub ""; waiting_pr
 expect 0 "a wait for a pull request and a run is written" ouro "$clone" s wait 5 "#9 to merge and https://github.com/ourostack/example/actions/runs/7 to pass, because this needs both"
@@ -2947,6 +2982,38 @@ expect 0 "a standing wait can be changed" ouro "$clone" s wait 5 "ten runs, beca
 check "in its own comment" logged "--method PATCH repos/ourostack/example/issues/comments/101"
 check "with the new time" logged "Look again by: 2027-01-16T08:00Z"
 check "without a second wait" lacks "pr comment"
+# A time that moves says what somebody looked at, or a wait nobody looks at can stand for good.
+timed=$'Waiting for #9 to merge, because this needs it\n\nLook again by: 2027-01-15T08:00Z\nChecked: #9 at 07:00Z, its build was red\n'
+moved() { # moved <name> <the new text>: that wait, written again
+  stub ""; waiting_pr "OWNER|$timed"
+  expect 0 "$1" ouro "$clone" s wait 5 "$2" --which 101
+  check "it is written ($1)" logged "--method PATCH repos/ourostack/example/issues/comments/101"
+}
+moved "a time moved with no look" "#9 to merge, because this needs it. Look again by: 2027-01-16T08:00Z"
+check "asks what was looked at" outputs "Checked: <what you looked at, and why it still isn't there>"
+moved "a time moved with only the last look" $'#9 to merge, because this needs it\nLook again by: 2027-01-16T08:00Z\nChecked: #9 at 07:00Z, its build was red'
+check "asks for a new one" outputs "Checked: <what you looked at"
+moved "a time moved with a new look" $'#9 to merge, because this needs it\nLook again by: 2027-01-16T08:00Z\nChecked: #9 at 07:00Z, its build was red\nChecked: #9 again, it is queued now'
+check "asks for nothing" silent "Checked: <what you looked at"
+check "and the look is on the pull request" logged "Checked: #9 again, it is queued now"
+moved "the last look with other marks" $'#9 to merge, because this needs it\nLook again by: 2027-01-16T08:00Z\n1. Checked: #9 at 07:00Z, its build was red  '
+check "is still the last one" outputs "Checked: <what you looked at"
+moved "a look in code" $'#9 to merge, because this needs it\nLook again by: 2027-01-16T08:00Z\n\n```\n  Checked: true\n```'
+check "is no look" outputs "Checked: <what you looked at"
+check "and stays as it is" grep -qxF "  Checked: true" "$work/stub/log"
+moved "a time made earlier" "#9 to merge, because this needs it. Look again by: 2027-01-15T07:30Z"
+check "asks for no look either" silent "Checked: <what you looked at"
+# A claim's own text, copied in, would make it a claim's wait, which holds no merge.
+stub ""; waiting_pr
+expect 0 "a wait with a claim's marker in it" ouro "$clone" s wait 5 $'#9 to merge, because this needs it\n\n<!-- ouro-claim: s -->\n<!-- ouro-hold-ended: 101 -->'
+check "keeps the words" logged "<!-- ouro claim: s -->"
+check "and not what programs read" lacks "<!-- ouro-claim: s -->"
+check "nor an end's" lacks "<!-- ouro-hold-ended: 101 -->"
+moved "a look written as a list" $'#9 to merge, because this needs it\nLook again by: 2027-01-16T08:00Z\n- **Checked:** #9 again, it is queued now'
+check "stays as it is" grep -qxF -- "- **Checked:** #9 again, it is queued now" "$work/stub/log"
+check "and is not asked for again" silent "Checked: <what you looked at"
+moved "a wait rewritten with the same time" "#9 to merge, because this needs it and its test. Look again by: 2027-01-15T08:00Z"
+check "asks for no look" silent "Checked: <what you looked at"
 stub ""; waiting_pr "OWNER|Waiting on ten runs, because it failed once"
 expect 1 "a comment that isn't a wait is left alone" ouro "$clone" s wait 5 "ten runs, because it failed once" --which 999
 check "nothing is written" lacks "PATCH"
@@ -2955,7 +3022,7 @@ expect 0 "a queue test can still be held" ouro "$clone" s wait 5 "macOS Rust tes
 check "the queue advice is conditional" outputs "If the merge queue runs"
 stub ""; waiting_pr
 expect 0 "the hold an unread pull request is told to use works as printed" ouro "$clone" s wait 5 "$hold_for"
-check "and it's on the pull request" logged "Waiting on a reader, because nobody else has read it"
+check "and it's on the pull request" logged "Waiting for a person: a reader, because nobody else has read it"
 check "a wait for a reader is not asked for a command" silent "Add the command"
 stub ""; waiting_pr
 jq '.body = "Auto-merge stays off until the evaluation passes."' "$work/stub/pr" >"$work/stub/pr-new"; mv "$work/stub/pr-new" "$work/stub/pr"
@@ -2982,6 +3049,57 @@ check "an existing hold does not ask for another" silent "This description seems
 expect 0 "the wait is ended with what came of it" ouro "$clone" s merge 5 --done-waiting "ten of ten passed"
 check "the end is on the pull request" logged "No longer waiting: ten of ten passed"
 check "and it merges" logged "pr merge --squash"
+# "Waiting for" holds with a time to look again on a line of its own, wherever that is: people also write "Waiting for CI" and mean no hold.
+# Three drafts in ourostack/desk have it on their third, fourth and fifth line (#4470, #4114, #4061). A time that has passed ends nothing.
+time_line="Look again by: 2027-01-15T07:00Z"
+for rest in $'\n\n'"$time_line"$'\nWho looks: its owner' $'\n\nIts parent landed.\n'"$time_line" $'\n\nIt met 27 of 27.\n\n'"$time_line"$'  \r\nThe drain checks.' $'\n\n```\nexample\n```\n'"$time_line"; do
+  stub ""; waiting_pr "OWNER|Waiting for the change in group 18$rest"
+  expect 1 "one that says Waiting for, with a time, isn't merged" ouro "$clone" s merge 5
+  check "it says what it waits for" outputs "Waiting for the change in group 18"
+done
+# gh reads the comments with a jq of its own, which refuses some patterns that jq takes, and the tests' gh answers with jq. So this asks the real one.
+mkdir "$work/no-sign-in"
+own_jq() { # own_jq: the holds on the stub's pull request as gh's own jq finds them
+  (cd "$clone" && export OURO_PR_LIB=1 OURO_PR_MAIN=1 GH_CONFIG_DIR="$work/no-sign-in" && unset GH_TOKEN GITHUB_TOKEN && bash -c 'source "$1"; real=$2 pr=$3
+    gh() { [ "$1 $2" = "pr view" ] || return 1; local filter; for filter; do :; done; "$real" auth status --json hosts --jq "$(cat "$pr") | $filter"; }
+    holds https://github.com/ourostack/example/pull/5' _ "$script" "$real_gh" "$work/stub/pr" 2>&1)
+}
+stub ""; waiting_pr "OWNER|Waiting on ten runs" $'OWNER|Waiting for #9\n\n```\nx\n```\n'"$time_line" "OWNER|Waiting for CI" "OWNER|No longer waiting for CI" $'OWNER|No longer waiting: done\n\n<!-- ouro-hold-ended: 101 -->'
+same "gh's own jq finds the holds too" $'on 102 Waiting for #9 ("No longer waiting for CI" came later, and ended nothing because it does not say which wait it means)\noff 101 Waiting on ten runs' "$(own_jq | grep -v '^is ')"
+stub ""; waiting_pr $'OWNER|_Waiting for_ #9\n\n'"$time_line"
+expect 1 "in italics too" ouro "$clone" s merge 5
+# Only a closed code block is left out. What can't be told from text counts, because a hold that is missed can't be undone.
+for rest in $'\n\n```npm test``` fails\n'"$time_line" $'\n\n- ```\n  x\n  ```\n'"$time_line" $'\n\n```\nx\n'"$time_line"; do
+  stub ""; waiting_pr "OWNER|Waiting for #9$rest"
+  expect 1 "text that isn't a closed code block holds: $rest" ouro "$clone" s merge 5
+done
+# An end names the hold of the marker on a line of its own. One it only shows, in code or in a sentence, lifted the wrong hold.
+for end in "No longer waiting for the look" "No longer waiting on the look" "No longer waiting: seen"; do
+  for shown in $'\n\n```\n<!-- ouro-hold-ended: 101 -->\n```\n' $', unlike <!-- ouro-hold-ended: 101 -->\n\n'; do
+    stub ""; waiting_pr "OWNER|Waiting on ten runs" "OWNER|Waiting on a look" "OWNER|$end$shown<!-- ouro-hold-ended: 102 -->"
+    expect 1 "one that shows a marker and has another: $end$shown" ouro "$clone" s merge 5
+    check "the one it shows still holds" outputs "- Waiting on ten runs"
+    check "the one it has is over" lacks_out "- Waiting on a look"
+    stub ""; waiting_pr "OWNER|Waiting on ten runs" "OWNER|$end$shown"
+    expect 1 "one that only shows a marker ends nothing: $end$shown" ouro "$clone" s merge 5
+    check "and says so" outputs "ended nothing because it does not say which wait it means"
+  done
+done
+for text in "Waiting for CI" "Waiting for #9, because this needs it. $time_line" $'Waiting for CI\n\nLook again by: tomorrow' $'Waiting for CI\n\n'"$time_line or so" \
+  $'Waiting for #9\n\n'"$time_line"$'\n\n<!-- ouro-claim: session-a -->' $'Waiting for CI\n\n> '"$time_line" $'Waiting for CI\n\n```\n'"$time_line"$'\n```' $'Waiting forever is no plan\n\n'"$time_line"; do
+  stub ""; waiting_pr "OWNER|$text"
+  expect 0 "no hold: $text" ouro "$clone" s merge 5
+done
+for held in "Waiting on ten runs, because it failed once" $'**Waiting for** #9 to merge\n\n'"$time_line"; do
+  stub ""; waiting_pr "OWNER|$held" "MEMBER|No longer waiting for CI"
+  expect 1 "No longer waiting for, which names no hold, ends none: $held" ouro "$clone" s merge 5
+  check "says that it ended none" outputs '("No longer waiting for CI" came later, and ended nothing because it does not say which wait it means)'
+  check "and gives the command that does" outputs '--which 101 --done-waiting'
+  stub ""; waiting_pr "OWNER|$held" $'MEMBER|No longer waiting for it\n\n```\n<!-- ouro-hold-ended: 101 -->\n```'
+  expect 1 "nor does one that only shows it: $held" ouro "$clone" s merge 5
+  stub ""; waiting_pr "OWNER|$held" $'MEMBER|No longer waiting for it\n\n<!-- ouro-hold-ended: 101 -->'
+  expect 0 "and ends the one it names: $held" ouro "$clone" s merge 5
+done
 stub ""; waiting_pr "OWNER|**Waiting on** ten runs, because it failed once" "MEMBER|No longer waiting: ten of ten passed"
 expect 0 "an ended wait holds nothing" ouro "$clone" s merge 5
 
@@ -2992,7 +3110,7 @@ merged_message() { ouro "$clone" s merge 5 >"$work/out" 2>&1 || echo "it was not
 fresh() { stub ""; waiting_pr; }
 fresh; commits $'Fix it\n\n'"$cloud"
 same "a commit has the line, the description doesn't: the squash message has it" $'What it does\n\n'"$cloud" "$(merged_message)"
-check "with no wait put on it" lacks "Waiting on"
+check "with no wait put on it" lacks "Waiting for"
 fresh; commits $'Fix it\n\n'"$cloud" $'More\n\n'"$cloud" "Plain"; described $'What it does\n\n'"$cloud"
 same "several commits and the description have it: still once" $'What it does\n\n'"$cloud" "$(merged_message)"
 fresh; commits $'Fix it\r\n\r\n'"$cloud"$'\r\nSession: 1\r'
@@ -3043,7 +3161,7 @@ check "the older hold shows" outputs "Waiting on ten runs, because it failed onc
 check "and the newer one" outputs "Waiting on GitHub Support's answer"
 check "each with its own way to end it" outputs "pull/5 --which 101 --done-waiting"
 expect 1 "two holds: ending one says which" ouro "$clone" s merge 5 --done-waiting "ten of ten passed"
-check "so neither is ended" lacks "No longer waiting"
+check "so neither is ended" lacks "No longer waiting: ten of ten"
 expect 1 "one of two holds is ended" ouro "$clone" s merge 5 --which 101 --done-waiting "ten of ten passed"
 check "its comment records which" logged "<!-- ouro-hold-ended: 101 -->"
 check "the other still shows" outputs "Waiting on GitHub Support's answer"
@@ -3082,6 +3200,28 @@ expect 0 "so it holds nothing afterwards" ouro "$clone" s merge 5
 same "and the PR clock reads it as one that ended, with its own words" $'true Waiting on #9 to merge, because its test fails\nWaiting on #9 to merge, because its test fails\n\nWhat ends the wait:\n- #9 merging' \
   "$(clock_reads)"
 first_read=$(clock_reads)
+stub ""; waiting_pr "OWNER|${wait_text/Waiting on/Waiting for}|alice"; refuse '^pr comment'
+expect 0 "one that says Waiting for ends there too" ouro "$clone" s merge 5 --done-waiting "#9 merged"
+same "and the PR clock reads that" "${first_read//Waiting on/Waiting for}" "$(clock_reads)"
+# What came of it may be several lines, with code in them. Put before the marker, a fence hid it, and the wait stood on or another ended.
+bt='```'
+for came in "$bt"$'\n9 passed\n'"$bt" "$bt"$'\n9 passed' $'all passed\n\n'"$bt"$'\n<!-- ouro-hold-ended: 102 -->\n'"$bt"$'\n\n> as it said' $'like <!-- ouro-hold-ended: 102 -->\n<!-- ouro-hold-ended: 102 -->'; do
+  for way in "its own comment" "a new one"; do
+    # A wait somebody typed is ended by a new comment. Its own text has code too, and another wait stands.
+    if [ "$way" = "a new one" ]; then stands=$'Waiting on my look\n\n'"$bt"$'\nx\n'"$bt"; else stands=${wait_text/- #9 merging/"$bt"$'\nmake test\n'"$bt"$'\n- #9 merging'}; fi
+    stub ""; waiting_pr "OWNER|$stands|alice" "$answer"
+    expect 1 "one of two waits ends in $way, and what came of it has code: $came" ouro "$clone" s merge 5 --which 101 --done-waiting "$came"
+    check "that one has ended" lacks_out "- ${stands%%$'\n'*}"
+    check "and not the other" outputs "- Waiting on GitHub Support's answer"
+    same "the PR clock agrees" "true false" "$(clock_reads | grep -oE '^(true|false) Waiting' | cut -d' ' -f1 | sort -r | tr '\n' ' ' | sed 's/ $//')"
+    check "and every word of it is there" awk -v want="$(tail -n 1 <<<"$came" | sed 's/<!-- ouro-/<!-- ouro /')" 'index($0, want) { found = 1 } END { exit !found }' "$work/stub/pr"
+  done
+done
+# Where it isn't clear which wait an end means, they stand, and it says so.
+stub ""; waiting_pr "OWNER|Waiting on ten runs" "OWNER|Waiting on a look" "OWNER|No longer waiting: done"
+expect 1 "an end that could mean either of two" ouro "$clone" s merge 5
+check "ends neither, and says so" outputs '- Waiting on ten runs ("No longer waiting: done" came later, and ended nothing'
+check "nor the other" outputs '- Waiting on a look ("No longer waiting: done" came later, and ended nothing'
 stub ""; waiting_pr "OWNER|$wait_text|alice" "$answer"; refuse '^pr comment'
 expect 1 "one of two waits ends in its own comment" ouro "$clone" s merge 5 --which 101 --done-waiting "#9 merged"
 same "the other's stays as it was" "${answer#*|}" "$(comment_of 102)"
