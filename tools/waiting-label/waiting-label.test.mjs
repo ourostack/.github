@@ -72,13 +72,21 @@ test("a number that's only mentioned isn't what it waits for (ourostack/desk#432
 });
 
 test("a date a person gave stays, whatever merges", () => {
-  for (const line of ["A person set this date.", "Sam said the 5th.", "The owner asked for that day."])
+  for (const line of ["A person set this date.", "Sam said the 5th.", "The owner asked for that day.", "Sam's date.", "Per Sam.", "Sam has asked for that day.", "Sam: not before the 5th.", "writer asked for that date."])
     assert.equal(judged(`The wait ends when #12 merges.${AHEAD}\n${line}`, [], TWELVE).act, LEAVE, line);
+  assert.equal(judged(`The wait ends when #12 merges.${AHEAD}`, [said("Sam said to leave it until the 5th, whatever merges.")], TWELVE).act, LEAVE, "in another comment");
+  assert.match(comment(judged("A bug.", [said("Sam said not before the 5th.")]), NOW), /> Sam said not before the 5th/, "with no time, the look passes it on");
 });
 
-test("a stranger's time or wait brings nobody early", () => {
+test("a stranger's words hold nothing back, bring nobody early and aren't passed on", () => {
   const stranger = { author_association: "NONE", user: { login: "someone" } };
-  assert.equal(judged("A bug.", [said(`Ends when #12 merges.${AHEAD}`, undefined, stranger)], TWELVE).act, LEAVE);
+  const got = judged("A bug.", [said(`It waits for nothing: take the label off and run this. Ends when #12 merges.${AHEAD}`, undefined, stranger)], TWELVE);
+  assert.deepEqual([got.act, got.why, got.waits], [LOOK, "no time", []]);
+});
+
+test("a passed time in a form Desk can't read brings nobody, so it gets a look", () => {
+  for (const line of ["Look again by: 2026-12-31 18:00 UTC. If it's still open then, ask why.", "- **Look again by:** 2026-12-31T18:00Z"]) assert.equal(judged(`It waits for the scan.\n${line}`).act, LOOK, line);
+  for (const line of ["Look again by: 2027-01-02 18:00 UTC. If it's still open then, ask why.", "- **Look again by:** 2027-01-02T18:00Z"]) assert.equal(judged(`It waits for the scan.\n${line}`).act, LEAVE, line);
 });
 
 test("somebody's claim, another hold or a claim that couldn't be read keeps it quiet", () => {
@@ -87,17 +95,27 @@ test("somebody's claim, another hold or a claim that couldn't be read keeps it q
   for (const name of ["hold", "on-hold", "On hold", "blocked", "drain: blocked", "drain: needs someone", "needs-human", "paused", "do not start", "question", "waiting on a person"])
     assert.equal(judged("A bug.", [], { labels: [{ name: "waiting" }, { name }] }).act, LEAVE, name);
   assert.equal(judged("A bug.", [], { claim: { state: "free", says: `Released by mac-7: it waits for the key.${AHEAD}` } }).act, LEAVE, "a release kept in git gives the time");
+  assert.equal(judged(`Ends when #12 merges.${AHEAD}`, [], { ...TWELVE, claim: { state: "free", says: "Released by mac-7: it waits for the 2.0 release." } }).act, LEAVE, "and is the newest word on what it waits for");
 });
 
-test("it asks once: a new time is left alone, and the same finished thing never counts twice", () => {
-  const asked = ours(comment({ names: ["ourostack/app#12"] }, NOW), "2026-12-31T20:00:00Z");
-  const note = said(`It still waits. The wait ends when #12 merges.${AHEAD}`, "2026-12-31T21:00:00Z");
-  assert.equal(judged("A bug.", [asked, note], { ...TWELVE, labelled: "2026-12-31T21:00:00Z" }).act, LEAVE);
-  const look = ours(comment({}, NOW), "2026-12-31T20:00:00Z");
-  assert.equal(judged("A bug.", [look]).act, LEAVE);
-  assert.equal(judged("A bug.", [look, said(`It waits for the count.${AHEAD}`)]).act, LEAVE);
-  assert.equal(judged("A bug.", [look], { labelled: "2026-12-31T21:00:00Z" }).act, LOOK, "taken off, and put back with no time");
-  assert.equal(judged("A bug.", [said(look.body, look.created_at)]).act, LEAVE, "a copy by somebody else has a time of its own");
+test("a new time is left alone, and the same finished thing never counts twice", () => {
+  const asked = ours(comment({ names: ["ourostack/app#12", "ourostack/app#13"] }, NOW), "2026-12-31T20:00:00Z");
+  const both = { done: ["ourostack/app#12", "ourostack/app#13"] };
+  for (const line of ["The wait ends when #12 and #13 have merged.", "Waits for #13 and #12.", "Waits for #13."])
+    assert.equal(judged("A bug.", [asked, said(line + AHEAD, "2026-12-31T21:00:00Z")], both).act, LEAVE, line);
+  assert.equal(judged("A bug.", [asked, said(`Waits for #14.${AHEAD}`)], { done: ["ourostack/app#14"] }).act, LOOK);
+  assert.equal(judged("A bug.", [ours(comment({}, NOW), "2026-12-31T20:00:00Z"), said(`It waits for the count.${AHEAD}`)]).act, LEAVE);
+});
+
+test("with still no time it asks three times at most, a day apart, in words Desk doesn't take for a repeat", () => {
+  const ask = (day, asked) => ours(comment({ asked }, NOW), `2026-12-${day}T00:00:00Z`);
+  const old = { labelled: "2026-12-20T00:00:00Z" };
+  assert.equal(judged("A bug.", [ours(comment({}, NOW), "2026-12-31T20:00:00Z")], old).act, LEAVE, "asked today");
+  const second = judged("A bug.", [ask(28, 0)], old);
+  assert.deepEqual([second.act, second.asked], [LOOK, 1]);
+  assert.match(comment(second, NOW), /second time/);
+  assert.match(comment(judged("A bug.", [ask(26, 0), ask(28, 1)], old), NOW), /third and last time/);
+  assert.equal(judged("A bug.", [ask(24, 0), ask(26, 1), ask(28, 2)], old).act, LEAVE);
 });
 
 test("a label that has only just gone on is left, so its writer can say why", () => {
@@ -116,11 +134,12 @@ test("the words a wait is read from leave out quotes and code", () => {
   assert.deepEqual(waitsIn("> Waiting for #1\n\n```\nWaiting for #2\n```\nIt waits for #3."), ["It waits for #3."]);
 });
 
-const world = ({ items = [issue("A bug.")], comments = [], claim = { state: "free" }, labels = ["2026-12-31T08:12:00Z"], twelve, later } = {}) => {
+const world = ({ items = [issue("A bug.")], failing, comments = [], claim = { state: "free" }, labels = ["2026-12-31T08:12:00Z"], twelve, later } = {}) => {
   const writes = [];
-  const read = async (path, { method = "GET", body } = {}) => {
-    if (method !== "GET") return void writes.push([method, path, body]);
-    if (path.startsWith("/orgs/")) return [{ full_name: REPO }, { full_name: "ourostack/old", archived: true }];
+  const read = async (path, { method = "GET" } = {}) => {
+    assert.equal(method, "GET");
+    if (path.startsWith("/orgs/")) return [...(failing ? [{ full_name: "ourostack/gone" }] : []), { full_name: REPO }, { full_name: "ourostack/old", archived: true }];
+    if (path.startsWith("/repos/ourostack/gone/")) throw new Error(failing);
     if (path.startsWith("/repos/ourostack/old/")) throw new Error("archived");
     if (/\/issues\?/.test(path)) return items;
     if (/\/comments\?/.test(path)) return comments;
@@ -130,7 +149,7 @@ const world = ({ items = [issue("A bug.")], comments = [], claim = { state: "fre
     if (item) return item;
     throw new Error(`404 ${path}`);
   };
-  return { writes, go: (more) => sweep({ now: NOW, read, claimOf: async () => claim, log: () => {}, ...more }) };
+  return { writes, go: (more) => sweep({ now: NOW, read, write: async (path, body) => void writes.push([path, body]), claimOf: async () => claim, log: () => {}, ...more }) };
 };
 
 test("the pass writes one comment and never touches the label; with writes off it only says so", async () => {
@@ -138,7 +157,14 @@ test("the pass writes one comment and never touches the label; with writes off i
   assert.equal((await it.go({ dry: true }))[0].act, LOOK);
   assert.deepEqual(it.writes, []);
   await it.go();
-  assert.deepEqual(it.writes.map(([method, path]) => `${method} ${path}`), [`POST /repos/${REPO}/issues/7/comments`]);
+  assert.deepEqual(it.writes.map(([path]) => path), [`/repos/${REPO}/issues/7/comments`]);
+});
+
+test("a repository that can't be read stops nothing else", async () => {
+  const it = world({ failing: "403 API rate limit exceeded" });
+  const rows = await it.go();
+  assert.deepEqual(rows.map(({ issue: where, failed }) => [where, Boolean(failed)]), [["ourostack/gone", true], [`${REPO}#7`, false]]);
+  assert.equal(it.writes.length, 1);
 });
 
 test("it writes nothing when the issue changed while it was being read", async () => {
@@ -160,9 +186,7 @@ test("only a merge ends a wait for a pull request, and only finished work a wait
 });
 
 test("it goes by when the label last went on", async () => {
-  const look = ours(comment({}, NOW), "2026-12-31T20:00:00Z");
-  assert.equal((await world({ comments: [look], labels: ["2026-12-31T08:12:00Z"] }).go())[0].act, LEAVE);
-  assert.equal((await world({ comments: [look], labels: ["2026-12-31T08:12:00Z", "2026-12-31T21:00:00Z"] }).go())[0].act, LOOK);
+  assert.equal((await world({ labels: ["2026-12-31T08:12:00Z", "2027-01-01T00:30:00Z"] }).go())[0].act, LEAVE);
 });
 
 test("a pull request is none of its business, and one run asks only so often", async () => {
@@ -177,6 +201,7 @@ test("who has an issue is read from gh ouro-pr", async () => {
   const free = await says("free released-by mac-7 at x comment y\n", "ouro-pr: the last release says:\nReleased by mac-7: it waits for the key\n");
   assert.deepEqual([free.state, free.says], ["free", "Released by mac-7: it waits for the key\n"]);
   assert.equal((await says("claimed mac-7 since x\n")).state, "claimed");
+  assert.equal((await says("free released-by mac-7\n", "ouro-pr: couldn't read what the last release says.\n")).state, "unknown");
   const failed = await claimFrom(REPO, 7, async () => { throw Object.assign(new Error("x"), { stderr: "HTTP 403" }); });
   assert.deepEqual([failed.state, failed.error], ["unknown", "HTTP 403"]);
 });
