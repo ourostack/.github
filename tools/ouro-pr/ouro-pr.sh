@@ -27,7 +27,7 @@
 #   gh ouro-pr wait <number-or-url> "<what>, because <why>"          # turns auto-merge off, takes it out of the merge
 #                                                                    # queue and comments "Waiting on ..."
 #   gh ouro-pr merge <number-or-url> --done-waiting "<what came of it>"  # ends the wait and merges
-# It stands through later pushes until somebody ends it. With several, --hold <comment> says which one ended, and it merges
+# It stands through later pushes until somebody ends it. With several, --which <comment> says which one ended, and it merges
 # once they all have. One that is right as it is, and whose queue build failed on something a pull request behind it fixes, can
 # stay in the queue with --stay-for <that one>, so the fix's build isn't restarted. --take-out says it has to come out.
 #
@@ -93,8 +93,8 @@
 # unless its body has a "Caught by: <check>" line, or "Caught by: none, <why no check can>". Probes skip it.
 #
 # A new PR says who read it before it was published: a "Read by: <who, and what they found>" line in its body. Without one it
-# adds "Read by: nobody but its writer." and publishes all the same. Either way, a PR nobody else read is told how to hold
-# it and get a reader. Probes skip it.
+# adds "Read by: nobody but its writer." and publishes all the same. Either way, a PR nobody else read is told how to make
+# it wait and get a reader. Probes skip it.
 #
 # Every merge it asks for carries an explicit message: "<PR title> (#n)" and the PR body with any AI or bot
 # credit line (Co-authored-by, Assisted-by, ...) removed. One exact line is the exception: Copilot's cloud requires it on every
@@ -1790,7 +1790,7 @@ holds() {
         else . end)
     | (.on[] | "on \(.id) \(.said)"), (.off[] | "off \(.id) \(.said)"), (.on[] | "is \(.id) \(.node) \(.body | tojson)")'
   if ! found=$(gh pr view "$1" --json comments --jq "$pick" 2>/dev/null) && ! found=$(rest_comments "$1" | jq -r "$pick" 2>/dev/null); then
-    say "could not read the comments on $1, so a hold on it can't be seen. Try again."
+    say "could not read the comments on $1, so a wait on it can't be seen. Try again."
     return 1
   fi
   printf '%s' "$found"
@@ -1845,7 +1845,7 @@ wait_now() {
         if $c.viewerDidAuthor and ([$c.userContentEdits.nodes[].editor.login] | all(. == $me)) and ($c.body | contains("\r") | not)
           and ($lines[0] | startswith("Waiting on ")) and $lines[1] == "" and (($lines[2] // "") | test("^Look again by: [0-9T:-]+Z$"))
           and ($lines[-2:][0] | startswith("Once that has happened, or if nobody is on it any more") and endswith(", anyone can end the wait: `gh ouro-pr merge \($url) --done-waiting \"<what came of it>\"`"))
-          and ($lines[-1:][0] | sub(" --stay-for [0-9,]+`$"; "`")) == "To set a new time or change what it says: `gh ouro-pr wait \($url) \"<all of it again>\" --hold <the link of this comment>`"
+          and ($lines[-1:][0] | sub(" --stay-for [0-9,]+`$"; "`") | sub(" --hold (?=<the link of this comment>`$)"; " --which ")) == "To set a new time or change what it says: `gh ouro-pr wait \($url) \"<all of it again>\" --which <the link of this comment>`"
         then "ours" else "same" end
       elif $new != "" and $is == $new then
         (if ($texts | length) < 2 or $texts[1] == $was or $texts[1] == $new then "renewed" else "lost\n" + $texts[1] end)
@@ -1897,7 +1897,7 @@ end_wait() {
         return 1
       fi ;;
   esac
-  if posted=$(run gh pr comment "$url" --body "$(printf 'No longer waiting: %s\n\nThat ends [this hold](%s).\n\n%s' "$came" "$link" "$marker")" 2>&1); then
+  if posted=$(run gh pr comment "$url" --body "$(printf 'No longer waiting: %s\n\nThat ends [this wait](%s).\n\n%s' "$came" "$link" "$marker")" 2>&1); then
     printf '%s\n' "$posted"
     [ "$dry" = 0 ] || return 0
     now=$(wait_now "$node" "$was" "$url")
@@ -1934,7 +1934,7 @@ say_holds() {
   fi
   while read -r id text; do
     say "- $text"
-    say "  When that has ended, run: gh ouro-pr merge $1 --hold $id --done-waiting \"<what came of it>\""
+    say "  When that has ended, run: gh ouro-pr merge $1 --which $id --done-waiting \"<what came of it>\""
   done <<<"$2"
 }
 
@@ -2141,7 +2141,7 @@ merge_status() {
   fi
 }
 
-# gh ouro-pr wait <pr> "<what>, because <why>". With --hold, it rewrites that wait instead of adding one, unless it ended or changed
+# gh ouro-pr wait <pr> "<what>, because <why>". With --which, it rewrites that wait instead of adding one, unless it ended or changed
 # since this began.
 do_wait() {
   local url held n behind="" text
@@ -2161,7 +2161,7 @@ do_wait() {
   stay_for=$behind
   if [ -n "$hold" ]; then
     held=$(holds "$url") || {
-      say "So nothing was changed.$([ "$take_out" = 0 ] || printf ' If it is in the merge queue, it is STILL THERE. To take it out now, run this without --hold.')"; exit 1
+      say "So nothing was changed.$([ "$take_out" = 0 ] || printf ' If it is in the merge queue, it is STILL THERE. To take it out now, run this without --which.')"; exit 1
     }
     grep -q "^on $hold " <<<"$held" || { say "comment $hold is no standing wait on $url, so nothing was changed."; exit 1; }
   fi
@@ -2263,7 +2263,7 @@ stop_merging() {
         else why=${why:-"its comments couldn't be read, and something else may hold it"}; fi
         if [ "$take_out" = 0 ] && [ "$already" = 1 ] && [ -n "$others" ]; then
           say "NOTHING WAS CHANGED: something else holds $url too, and it is STILL IN THE MERGE QUEUE, so it can merge before that ends: $others"
-          say "If that has ended, end it there first: gh ouro-pr merge $url --hold <that link> --done-waiting \"<what came of it>\""
+          say "If that has ended, end it there first: gh ouro-pr merge $url --which <that link> --done-waiting \"<what came of it>\""
           say "If it still holds, take it out: run this again with --take-out instead. That $(builds_restart "$builds")."
           return 4
         elif [ -n "$stay_for" ]; then
@@ -2314,7 +2314,7 @@ unstay() {
   done <<<"$(staying "$held")"
 }
 post_wait() {
-  local url=$1 text=$2 body given="" deadline="" first rest="" lines="" posted id=$hold stopped=0 is held node was now stays="" keep="" merges="Nothing merges it now."
+  local url=$1 text=$2 body given="" deadline="" first rest="" lines="" posted id=$hold stopped=0 is held node was now stays="" keep="" one ends merges="Nothing merges it now."
   local again='[*_`]*look again by[*_`]*:?[*_`[:space:]]*' marker='^[[:space:]]*([-+*][[:space:]]+)?'
   local time='[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}(:[0-9]{2}([.][0-9]+)?)? ?(Z|UTC|[+]00:00)[*_`]*'
   # A wait written again from its own comment brings that comment's first words and last lines with it.
@@ -2339,8 +2339,11 @@ post_wait() {
     sed '/[^[:space:]]/,$!d' | sed -E -e "1s/$marker//" -e '1s/^[*_]*waiting on[*_]*[[:space:]]+//I' -e '1s/^[*_]*what ends the wait[*_]*:[*_]*[[:space:]]*//I')
   first=${text%%$'\n'*}
   if [[ "$text" == *$'\n'* ]]; then rest=$(sed '/[^[:space:]]/,$!d' <<<"${text#*$'\n'}"); fi
+  # A wait for one pull request or issue ends when that closes, merged or not. An issue once waited on three that had closed unmerged.
+  one=$(sed -nE 's/^(the )?((pull request|pr|issue) )?(([[:alnum:]_.-]+\/[[:alnum:]_.-]+)?#[0-9]+|https:\/\/github\.com\/[^[:space:]]+\/(pull|issues)\/[0-9]+)( to (merge|land|close|be merged)| (merging|landing|closing))?( first)?([.,;]?[[:space:]]+because[[:space:]].*)?[.]?$/\4/Ip' <<<"$first")
+  ends=${one:+$one closing, merged or not. If it is a pull request that closed without merging, look first for what took its place.}; ends=${ends:-$first}
   # The writer's own lines for these stay where they are, however many there are.
-  grep -qiE 'what ends the wait[*_`]*:' <<<"$text" || lines="What ends the wait: $first"$'\n'
+  grep -qiE 'what ends the wait[*_`]*:' <<<"$text" || lines="What ends the wait: $ends"$'\n'
   grep -qiE 'who looks[*_`]*:' <<<"$text" || lines+="Who looks: anyone who finds it due; start what it needs, end the wait, or set a new time and say what changed."$'\n'
   # Before the comment, which GitHub may refuse: a change that would hurt someone must not merge meanwhile.
   stop_merging "$url" "$text" "$3" || stopped=$?
@@ -2359,7 +2362,7 @@ post_wait() {
     stays=$(printf 'It was left in the merge queue, %s. If it turns out to be wrong, take it out: `gh ouro-pr wait %s "<the fix>, because <why>" --take-out` <!-- ouro-stays -->' "$stays" "$url")
   fi
   # shellcheck disable=SC2016 # the backticks are Markdown
-  body=$(printf 'Waiting on %s\n\nLook again by: %s\n%s%s\n\nOnce that has happened, or if nobody is on it any more%s, anyone can end the wait: `gh ouro-pr merge %s --done-waiting "<what came of it>"`\nTo set a new time or change what it says: `gh ouro-pr wait %s "<all of it again>" --hold <the link of this comment>%s`' \
+  body=$(printf 'Waiting on %s\n\nLook again by: %s\n%s%s\n\nOnce that has happened, or if nobody is on it any more%s, anyone can end the wait: `gh ouro-pr merge %s --done-waiting "<what came of it>"`\nTo set a new time or change what it says: `gh ouro-pr wait %s "<all of it again>" --which <the link of this comment>%s`' \
     "$first" "$deadline" "$lines" "$rest${stays:+$'\n\n'$stays}" "${session:+ (it was $session)}" "$url" "$url" "$keep")
   if [ -n "$hold" ]; then
     # Taking it out of the queue takes a while, and somebody may have ended the wait meanwhile.
@@ -2367,7 +2370,7 @@ post_wait() {
     held=$(holds "$url") || { say "so the wait was not changed."; return 1; }
     if ! grep -qxF -- "$is" <<<"$held"; then
       say "somebody ended or changed that wait while this ran, so it was not changed: $url#issuecomment-$hold"
-      say "$merges If it still has to wait, run this again, without --hold if that wait has ended. If not: gh ouro-pr merge $url"
+      say "$merges If it still has to wait, run this again, without --which if that wait has ended. If not: gh ouro-pr merge $url"
       return 1
     fi
     run gh api --method PATCH "repos/$GH_REPO/issues/comments/$hold" --jq .html_url -f body="$body"
@@ -2377,7 +2380,7 @@ post_wait() {
       case ${now%%$'\n'*} in
         lost)
           put_back "$url" "$hold" "${now#*$'\n'}"
-          say "So this wait was not written. $merges If it still has to wait, run this again, without --hold if that wait has ended. If not: gh ouro-pr merge $url"
+          say "So this wait was not written. $merges If it still has to wait, run this again, without --which if that wait has ended. If not: gh ouro-pr merge $url"
           return 1 ;;
         unread) say "The comment can't be read back, so look whether somebody ended or changed it in the same moment: $url#issuecomment-$hold" ;;
       esac
@@ -2400,12 +2403,15 @@ post_wait() {
     say "Say who starts it, so a later reader knows who will."
   fi
   # A wait for a person has no command, and the reason after "because" may name one without waiting for them.
-  # shellcheck disable=SC2016 # the backticks are Markdown
-  if ! sed -E 's/because.*//I' <<<"$first" | grep -qiE '(^|[^[:alnum:]_])(reader|reviewer|review|answer|reply|decision|somebody|someone|person)([^[:alnum:]_]|$)' &&
-    ! { grep -qiE 'command:[[:space:]]*[^[:space:]]' <<<"$text" || grep -oE '`[^`]+`' <<<"$text" | grep -E '[[:space:]]|^`[.]?/' >/dev/null; }; then
-    say "Add the command to run, if there is one."
+  if ! sed -E 's/because.*//I' <<<"$first" | grep -qiE '(^|[^[:alnum:]_])(reader|reviewer|review|answer|reply|decision|somebody|someone|person)([^[:alnum:]_]|$)'; then
+    if [ -z "$one" ] && ! grep -qiE '^((the|a) )?(run )?https://github\.com/[^[:space:]]+/actions/runs/[0-9]+[^[:space:]]*( to (pass|finish|end))?([.,;]?[[:space:]]+because[[:space:]].*)?[.]?$' <<<"$first"; then
+      say "A wait names one thing that can close or finish: a pull request, an issue, a run or a named person's answer. Give several things a wait each, and say what is true now, such as \"#12 isn't merged yet, and this needs it\"."
+    fi
+    # shellcheck disable=SC2016 # the backticks are Markdown
+    { grep -qiE 'command:[[:space:]]*[^[:space:]]' <<<"$text" || grep -oE '`[^`]+`' <<<"$text" | grep -E '[[:space:]]|^`[.]?/' >/dev/null; } ||
+      say "Add the command to run, if there is one."
   fi
-  say "To change the time or add to it, run this, which rewrites the wait instead of adding one: gh ouro-pr wait $url \"<all of it again>\" --hold ${id:-<the link of the comment>}$keep"
+  say "To change the time or add to it, run this, which rewrites the wait instead of adding one: gh ouro-pr wait $url \"<all of it again>\" --which ${id:-<the link of the comment>}$keep"
   if printf '%s\n' "$text" | grep -qiE '(^|[^[:alnum:]_])(tests?|checks?|runs?|ci)([^[:alnum:]_]|$)'; then
     say "If the merge queue runs this test and a required check enforces it, queue the pull request instead of waiting for a separate run."
   fi
@@ -2906,8 +2912,8 @@ gh ouro-pr merge <pr-or-url> [-R owner/repo] [--dry-run]
   On a checkless merge, a check nobody requires can still arrive after the merge.
   GitHub has no auto-merge for a pull request in a stack, so this waits for its checks and then merges it, or adds it to the
   merge queue where there is one. Open pull requests below it must be merged first.
-gh ouro-pr merge <pr-or-url> --done-waiting "<what came of it>" [--hold <comment>]
-  Ends the wait on it first: a wait that gh ouro-pr wrote in its own comment, and one a person wrote in a new comment. --hold
+gh ouro-pr merge <pr-or-url> --done-waiting "<what came of it>" [--which <comment>]
+  Ends the wait on it first: a wait that gh ouro-pr wrote in its own comment, and one a person wrote in a new comment. --which
   says which, when more than one holds it.
 HELP
       ;;
@@ -2919,7 +2925,7 @@ gh ouro-pr edit <pr-or-url> [--title "..."] [--body-file <file, or - for piped t
 HELP
       ;;
     wait) cat <<'HELP'
-gh ouro-pr wait <pr-or-url> "<what>, because <why>" [-R owner/repo] [--hold <comment>] [--stay-for <pr> | --take-out]
+gh ouro-pr wait <pr-or-url> "<what>, because <why>" [-R owner/repo] [--which <comment>] [--stay-for <pr> | --take-out]
   Turns auto-merge off, takes it out of a merge queue and comments that it waits. Back in the queue later, it starts from
   the end, so for an extra to a change that's right, open a second pull request instead (gh ouro-pr --help says how).
   Taking it out restarts every build behind it, and it says how many. When its own build failed, and your reason names a pull request
@@ -2927,7 +2933,7 @@ gh ouro-pr wait <pr-or-url> "<what>, because <why>" [-R owner/repo] [--hold <com
   --stay-for <pr>  leaves it in the queue. Only for a change that is right as it is and may merge with any green build behind it, as in
                    "#12 to merge, because #12 fixes the test that failed here" --stay-for 12. Give more than one with commas. Where its own
                    build could still merge it first, or something else holds it, it comes out all the same, and it says why.
-                   Writing a wait that already stays again, with --hold, never takes it out for that.
+                   Writing a wait that already stays again, with --which, never takes it out for that.
   --take-out       takes it out: it is wrong, needs something merged first, or waits for anything else too.
   Otherwise it fails if the pull request may still merge or has merged already. gh ouro-pr merge refuses until somebody ends the wait with --done-waiting.
   If a pull request it names has a wait that names this one, it says so and still writes the wait.
@@ -2935,7 +2941,7 @@ gh ouro-pr wait <pr-or-url> "<what>, because <why>" [-R owner/repo] [--hold <com
   Only for what can happen before it merges, such as a test of a build of the branch. What needs a release made after the merge
   goes on the issue, which stays open.
   Put "Look again by: 2026-12-26T22:00Z" in the text to say when somebody should look; without one it's an hour from now.
-  --hold rewrites that wait, with a new time or more to say, instead of adding another.
+  --which rewrites that wait, with a new time or more to say, instead of adding another.
 HELP
       ;;
     claim) cat <<'HELP'
@@ -2997,7 +3003,7 @@ usage() {
   echo "       gh ouro-pr watch <pr, run or url>... [--all] [--for <minutes>] [--checks] [--comments | --since <time>] [--skip <app or link>] [--hear <pr>]"
   echo "       gh ouro-pr status <issue-or-pr> [--claim]"
   echo "       gh ouro-pr edit <pr-or-url> [--title T] [--body-file F]"
-  echo "       gh ouro-pr merge <pr-or-url> [[--hold <comment>] --done-waiting \"<what came of it>\"] | wait <pr-or-url> \"<what>, because <why>\" [--hold <comment>] [--stay-for <pr> | --take-out]"
+  echo "       gh ouro-pr merge <pr-or-url> [[--which <comment>] --done-waiting \"<what came of it>\"] | wait <pr-or-url> \"<what>, because <why>\" [--which <comment>] [--stay-for <pr> | --take-out]"
   echo "       gh ouro-pr help [<command>]"
 }
 whole_help() {
@@ -3278,11 +3284,11 @@ while [ $# -gt 0 ]; do
   esac
   if [ -n "$command" ] && [[ $1 == -* ]]; then
     case "$command:$1" in
-      *:-R|*:--repo|*:--repo=*|*:--dry-run|*:--help|*:-h|merge:--done-waiting|merge:--hold|wait:--hold|wait:--as|wait:--stay-for|wait:--take-out|claim:--as|claim:--renew|claim:--says|claim:--handing-out|claim:--take-over|claim:--from|release:--as|release:--to|release:--building) ;;
+      *:-R|*:--repo|*:--repo=*|*:--dry-run|*:--help|*:-h|merge:--done-waiting|merge:--which|merge:--hold|wait:--which|wait:--hold|wait:--as|wait:--stay-for|wait:--take-out|claim:--as|claim:--renew|claim:--says|claim:--handing-out|claim:--take-over|claim:--from|release:--as|release:--to|release:--building) ;;
       *) say "$command does not take $1"; exit 2 ;;
     esac
   fi
-  case "$command:$1" in :--hold|:--done-waiting|:--to)
+  case "$command:$1" in :--which|:--hold|:--done-waiting|:--to)
     say "$1 goes with a command, such as gh ouro-pr merge, wait or release. Nothing was pushed."; exit 2 ;;
   esac
   case "$1" in
@@ -3316,8 +3322,8 @@ while [ $# -gt 0 ]; do
       [ -z "$take_over_from" ] || { say "--from can be given only once"; exit 2; }
       take_over_from=$2; shift 2 ;;
     --done-waiting) [ $# -ge 2 ] && [[ $2 != -* ]] && [ -n "${2//[[:space:]]/}" ] || { echo "ouro-pr: --done-waiting needs what came of the wait" >&2; exit 2; }; done_waiting=$2; shift 2 ;;
-    --hold) hold=${2:-}; hold=${hold##*-}
-      case $hold in ''|*[!0-9]*) echo "ouro-pr: --hold needs the number or link of the comment that holds it" >&2; exit 2 ;; esac
+    --which|--hold) hold=${2:-}; hold=${hold##*-} # --hold is its old name, which older waits still print
+      case $hold in ''|*[!0-9]*) echo "ouro-pr: --which needs the number or link of the waiting comment" >&2; exit 2 ;; esac
       shift 2 ;;
     --take-out) take_out=1; shift ;;
     --stay-for)
@@ -3375,7 +3381,7 @@ if [ -n "$selected_repo" ]; then
   repo_args=(-R "$selected_repo")
 fi
 text_given=$title$body_file text_unused=""
-[ -z "$hold" ] || [ -n "$done_waiting$wait_pr" ] || { say "--hold needs what came of it too: --done-waiting \"<what came of it>\"."; exit 2; }
+[ -z "$hold" ] || [ -n "$done_waiting$wait_pr" ] || { say "--which needs what came of it too: --done-waiting \"<what came of it>\"."; exit 2; }
 
 # Your session's name: --as, else OURO_SESSION. It goes into comments and markers, so it is kept plain.
 session=${as:-${OURO_SESSION:-}}
@@ -3503,13 +3509,13 @@ auto_merge_on() {
       [ "$try" -lt "$tries" ] || return 1
       sleep "$wait"
       # Somebody may have put it on hold meanwhile, so nothing is asked until that can be read.
-      held=$(holds "$pr" 2>/dev/null) || { err="its comments couldn't be read, so a hold on it can't be seen"; continue; }
+      held=$(holds "$pr" 2>/dev/null) || { err="its comments couldn't be read, so a wait on it can't be seen"; continue; }
       waits=$(holding "$held")
       [ -n "$waits" ] || break
       # Auto-merge that was on from before would go past it.
       gh pr merge --disable-auto "$pr" >/dev/null 2>&1 || say "couldn't turn auto-merge off, so look whether it is: gh pr view $pr --json autoMergeRequest"
       say_holds "$pr" "$waits"
-      stopped=1 err="it was put on hold meanwhile"
+      stopped=1 err="somebody made it wait meanwhile"
       return 1
     done
   done
@@ -3927,11 +3933,11 @@ if [ "${merge_pr:-}" ]; then
   held=$(holds "$pr_url") || { say "not merged."; exit 1; }
   waits=$(standing "$held")
   if [ -n "$waits" ] && [ -n "$done_waiting" ]; then
-    # A pull request that has only ever had one hold needs no --hold. After a second one, whoever ends one says which, so
+    # A pull request that has only ever had one hold needs no --which. After a second one, whoever ends one says which, so
     # none is ended unseen and running the same command twice can't end two.
     if [ -z "$hold" ] && [ "$(grep -cE '^(on|off) ' <<<"$held")" -eq 1 ]; then hold=${waits%% *}; fi
     if ! grep "^$hold " <<<"$waits" >/dev/null; then
-      say "not merged, and no hold ended. Say which one did, with --hold${hold:+ (none standing is $hold)}."
+      say "not merged, and no wait ended. Say which one did, with --which${hold:+ (none standing is $hold)}."
       say_holds "$pr_url" "$waits"
       exit 1
     fi

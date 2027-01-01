@@ -69,7 +69,7 @@ check "so the fix's build carries on" lacks "dequeuePullRequest"
 check "and says what merges it" outputs "any green build behind it merges it. Taking it out restarts the 2 builds behind it."
 check "and the wait is written" logged "Waiting on #12 to merge"
 check "with how to take it out" logged '"<the fix>, because <why>" --take-out'
-check "and how to rewrite it so that it still stays" logged "--hold <the link of this comment> --stay-for 12"
+check "and how to rewrite it so that it still stays" logged "--which <the link of this comment> --stay-for 12"
 for them in "12,13" "#12" "https://github.com/ourostack/example/pull/12"; do
   in_queue; expect 0 "one that stays for $them" wait5 "$flaky" --stay-for "$them"; check "stays" lacks "dequeuePullRequest"
 done
@@ -199,7 +199,7 @@ check "and says so" outputs "So nothing was changed."
 check "nothing leaves the queue" lacks "dequeuePullRequest"
 check "nothing is written" lacks "--method PATCH"
 expect 1 "nor to take it out" wait5 "$left" --hold 101 --take-out
-check "but it says how" outputs "To take it out now, run this without --hold."
+check "but it says how" outputs "To take it out now, run this without --which."
 in_queue; echo 'json comments|issues/5/comments' >"$work/stub/refuse"
 expect 0 "a new wait comes out when the comments can't be read" wait5 "$flaky" --stay-for 12
 check "at once" logged "dequeuePullRequest"
