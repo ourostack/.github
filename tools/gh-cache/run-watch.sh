@@ -7,7 +7,7 @@ set -u
 gh=$1; shift
 asked=("$@"); shift 2
 own() { GH_CACHE_OWN_WATCH=1 exec "$gh" "${asked[@]}"; }
-id="" repo="" every="" strict=""
+id="" repo="" every="" strict="" why=""
 while [ $# -gt 0 ]; do
   case $1 in
     -R|--repo|-i|--interval)
@@ -29,7 +29,7 @@ done
 case $id in ''|*[!0-9]*) own ;; esac
 case $every in *[!0-9]*|???????*) own ;; esac
 case ${GH_HOST:-github.com} in github.com) ;; *) own ;; esac
-repo=${repo#https://}; repo=${repo#github.com/}; repo=${repo%.git}
+repo=${repo:-${GH_REPO:-}}; repo=${repo#https://}; repo=${repo#github.com/}; repo=${repo%.git}
 case $repo in
   '') where='{owner}/{repo}' ;; # gh fills these in from the folder, as it would for its own watch
   */*/*|*[!A-Za-z0-9._/-]*|/*|*/) own ;;
@@ -54,6 +54,8 @@ state() { # a run's own address never answers "unchanged", which is free, and it
 }
 nap=""
 trap '[ -z "$nap" ] || kill "$nap" 2>/dev/null' EXIT
+# It ends of the signal itself, as gh does: a script that is waiting for it stops at Control-C only then.
+for signal in INT TERM HUP; do trap "trap - $signal; [ -z \"\$nap\" ] || kill \"\$nap\" 2>/dev/null; kill -$signal \$\$" "$signal"; done
 rest() { sleep "$1" </dev/null >/dev/null 2>&1 & nap=$!; wait "$nap"; nap=""; } # holding none of the caller's files, which may wait for them to close
 finish() { [ -z "$strict" ] || [ "$conclusion" = success ] || exit 1; exit 0; }
 

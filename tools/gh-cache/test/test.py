@@ -706,6 +706,19 @@ ended({"data": {"nodes": nodes}, **({"errors": errors} if errors else {})}, code
         self.assertIn("args run watch 7 pid", self.gh("run", "watch", "7", GH_CACHE_OFF="1")); self.assertIn("args run watch 7 pid", self.gh("run", "watch", "7", GH_HOST="ghe.example"))
         scripted[self.RUN] = [(404, {}, {"message": "Not Found"})]; self.assertIn("args run watch 7 -R o/r pid", self.shell("gh run watch 7 -R o/r", FAKE_RUN="1", FAKE_RERUN="", GH_CACHE_WATCH_SECONDS="0", FAKE_EXIT="1")); self.assertEqual(self.code, 1)
 
+    def test_a_program_in_front_that_hides_its_caller_gets_ghs_own_watch_once(self):
+        between = self.home + "/.local/bin/gh"; open(between, "w").write("#!/bin/sh\necho x >>%s/between\n[ $(wc -l <%s/between) -lt 20 ] || exit 9\nperl -e 'exit(system(@ARGV) >> 8)' gh \"$@\"\n" % (self.home, self.home)); os.chmod(between, 0o755)
+        self.assertIn("args run watch --help pid", self.gh("run", "watch", "--help")); self.assertLess(len(open(self.home + "/between").readlines()), 12)
+
+    def test_the_repository_gh_was_told_is_the_one_it_watches(self):
+        self.assertIn("completed with 'success'", self.watch(("in_progress", None), ("completed", "success"), asks=("7",), GH_REPO="o/r"))
+        self.assertIn("args run watch 7 pid", self.gh("run", "watch", "7", GH_REPO="ghe.example/o/r"))
+
+    def test_control_c_stops_the_script_that_called_it(self):
+        scripted[self.RUN] = scripted[self.RUN + "/attempts/1"] = [(200, {}, {"status": "in_progress", "conclusion": None, "run_attempt": 1, "name": "CI"})]
+        p = subprocess.Popen(["/bin/bash", "-c", "gh run watch 7 -R o/r\necho MERGED"], env={**self.env, "FAKE_RUN": "1"}, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
+        p.stderr.readline(); time.sleep(1); os.killpg(p.pid, signal.SIGINT); said, _ = p.communicate(timeout=10); self.assertEqual((said, p.returncode), ("", -signal.SIGINT))
+
     def test_the_cheap_watch_works_without_the_rest_of_this(self):
         for end, code in (("success", 0), ("failure", 1)):
             said = self.watch(("in_progress", None), ("completed", end), asks=("7", "-R", "o/r", "--exit-status"), line="PATH=/usr/bin:/bin:%s; bash %s/run-watch.sh %s/real/gh run watch %%s" % (os.path.dirname(sys.executable), TOOL, self.home))
