@@ -42,12 +42,13 @@ function prose(body) {
 }
 
 const TIME_LINE = /^[\s*_-]*look again by\b/i;
-/** Each `Look again by:` time, as `2027-01-05T10:00Z`, from the forms agents have written it in. */
+const TIME = /(?:^[\s*_-]*|[.!?;]\s+[*_]*)look again by[:*_\s`]+(\d{4}-\d\d-\d\d)[T ](\d\d:\d\d)(?::\d\d)?(?:Z| UTC)\b/gi;
+/** Each `Look again by:` time, as `2027-01-05T10:00Z`, from the forms agents have written it in: on a line of its own, or as a sentence
+ * after what it waits for, which is how Desk asks for it. */
 export function times(body) {
-  return prose(body).flatMap((line) => {
-    const [, day, hour] = line.match(/^[\s*_-]*look again by[:*_\s`]+(\d{4}-\d\d-\d\d)[T ](\d\d:\d\d)(?::\d\d)?(?:Z| UTC)\b/i) ?? [];
+  return prose(body).flatMap((line) => [...line.matchAll(TIME)]).flatMap(([, day, hour]) => {
     const at = `${day}T${hour}Z`;
-    return day && !Number.isNaN(Date.parse(at)) && new Date(at).toISOString().startsWith(`${day}T${hour}`) ? [at] : [];
+    return !Number.isNaN(Date.parse(at)) && new Date(at).toISOString().startsWith(`${day}T${hour}`) ? [at] : [];
   });
 }
 

@@ -140,10 +140,17 @@ test("a label that has only just gone on is left, so its writer can say why", ()
 
 test("a time is read in each form agents write, and nowhere else", () => {
   const at = ["2027-01-02T18:00Z"];
-  for (const line of ["Look again by: 2027-01-02T18:00Z", "Look again by: 2027-01-02 18:00Z", "Look again by: 2027-01-02 18:00 UTC. If it's open then, ask why.", "- **Look again by:** 2027-01-02T18:00Z", "Look again by: `2027-01-02T18:00Z`", "Look again by: 2027-01-02T18:00:00Z"])
+  for (const line of ["Look again by: 2027-01-02T18:00Z", "Look again by: 2027-01-02 18:00Z", "Look again by: 2027-01-02 18:00 UTC. If it's open then, ask why.", "- **Look again by:** 2027-01-02T18:00Z", "Look again by: `2027-01-02T18:00Z`", "Look again by: 2027-01-02T18:00:00Z", "Waits for #12 to merge. Look again by: 2027-01-02T18:00Z", "Waits for #12 to merge. **Look again by:** 2027-01-02T18:00Z"])
     assert.deepEqual(times(line), at, line);
-  for (const line of ["Look again by: Saturday", "Look again by: 2027-02-31T18:00Z", "```\nLook again by: 2027-01-02T18:00Z\n```", "> Look again by: 2027-01-02T18:00Z", "<!-- Look again by: 2027-01-02T18:00Z -->", "I'll look again by 2027-01-02T18:00Z"])
+  for (const line of ["Look again by: Saturday", "Look again by: 2027-02-31T18:00Z", "```\nLook again by: 2027-01-02T18:00Z\n```", "> Look again by: 2027-01-02T18:00Z", "<!-- Look again by: 2027-01-02T18:00Z -->", "I'll look again by 2027-01-02T18:00Z", "It broke. I'll look again by 2027-01-02T18:00Z"])
     assert.deepEqual(times(line), [], line);
+});
+
+test("a time in the same line as its wait holds until it comes or what it names finishes (ourostack/ouro-md#428)", () => {
+  const wait = [said("The fix is in #12.\n\nWaits for ourostack/app#12 to merge. Look again by: 2027-01-02T12:00Z")];
+  assert.equal(judged("A bug.", wait).act, LEAVE);
+  const got = judged("A bug.", wait, TWELVE);
+  assert.deepEqual([got.act, got.names], [LOOK, ["ourostack/app#12"]]);
 });
 
 const WAIT = `Whether it lasts needs a full day to show.${AHEAD}`;
