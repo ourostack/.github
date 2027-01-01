@@ -334,6 +334,7 @@ case "$*" in
   "pr merge --squash "*)
     if [ -f "$STUB_DIR/stack-pr" ]; then echo "GraphQL: This pull request is part of a stack." >&2; exit 1; fi
     echo "merged by gh"; echo "warning from gh" >&2 ;;
+  "api repos/"*"&per_page=100&page="*) echo last ;; # an empty list, in any other repository
   "pr create --help") cat "$STUB_DIR/create-help" ;;
   "pr create "*)
     left=$(cat "$STUB_DIR/create-fails" 2>/dev/null || echo 0)

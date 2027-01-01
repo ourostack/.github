@@ -333,8 +333,8 @@ start_queue_clashes() {
 }
 end_queue_clashes() {
   [ -n "${queue_at:-}" ] || return 0
-  { kill -- "-$queue_pid" || true; wait "$queue_pid" || true; } 2>/dev/null
-  rm -rf "$queue_at"
+  # All of it quiet: bash can say "No record of process" about the next command it starts after ending this group (#1348).
+  { kill -- "-$queue_pid" || true; wait "$queue_pid" || true; rm -rf "$queue_at" || true; } 2>/dev/null
   queue_at=""
 }
 leave() {
