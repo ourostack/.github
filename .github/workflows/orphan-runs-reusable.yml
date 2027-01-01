@@ -10,6 +10,10 @@ on:
         description: "List what would be cancelled and cancel nothing."
         type: boolean
         default: false
+      keep-landed:
+        description: "Workflow files, such as release.yml, whose push to main uses what their merge-group run built. Once the group has landed, that run goes on."
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -55,6 +59,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           DRY_RUN: ${{ inputs.dry-run }}
+          KEEP_LANDED: ${{ inputs.keep-landed }}
         run: |
           flag=""; [ "$DRY_RUN" = "true" ] && flag="--dry-run"
           node .ouro-tools/tools/orphan-runs/cancel.mjs $flag 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
