@@ -100,10 +100,11 @@ Agents rerun a run that failed through no fault of their change, and nobody else
 Nobody starts on an issue with the `waiting` label. On 1 January 2027 an agent posted the result an issue was waiting for, and the label stayed on because nothing told the agent about it. So after `gh issue comment`, or a POST through `gh api` to an issue's `comments`, `gh` now says so on the error stream when the issue is open and still marked `waiting`, with the command that ends the wait and how to set a new one.
 
 - **It never stops a comment.** The comment goes first, and its output and exit code stay `gh`'s own. The command ends up to 10 seconds later, which counts towards a time limit of your own. A command that joins both streams with `2>&1` gets the note after `gh`'s output, so its last line is no longer the comment's link.
-- **It costs one REST call for each comment,** and none when the note couldn't apply: the comment has a `Look again by:` line of its own, it's a claim or a release, the address is a pull request's, or the error stream goes to `/dev/null`. A pull request given by its number alone does cost the call.
+- **It costs one REST call for each comment,** two when the issue has moved, and none when the note couldn't apply: the comment has a `Look again by:` line of its own, it's a claim or a release, the address is a pull request's, or the error stream goes to `/dev/null`. A pull request given by its number alone does cost the call.
 - **A comment piped in isn't read,** because it's `gh`'s to read. The note then adds that there's nothing to do if the comment already gives a time. A heredoc that the shell keeps in a file is read.
 - **When another label holds the issue too,** such as `blocked`, it says so and names no command that takes a label off.
 - **It says nothing** when GitHub refuses the question or takes over 10 seconds, when the issue or its repository has moved, or on another host than github.com. An SSH alias counts as github.com when its name starts with `github.com-`. For no note on one command: `GH_CACHE_OFF=1 gh issue comment ...`.
+- **Without Python, such as on Windows,** run `gh api repos/<owner>/<repo>/issues/<number> --jq "<the text of waiting.jq>"` after the comment. It prints the same note or nothing. The top of [`waiting.jq`](waiting.jq) says what the caller decides and how to pass the text from Windows PowerShell 5.1.
 
 ## A refused sign-in says what's safe to know
 

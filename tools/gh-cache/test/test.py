@@ -2,6 +2,8 @@ import faulthandler, glob, gzip, json, os, plistlib, pty, select, shutil, signal
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 HERE = os.path.dirname(os.path.abspath(__file__)); TOOL = os.path.dirname(HERE)
+# gh itself, for what only its own jq can run. The cache in front of it is a script.
+REAL_GH = next((g for g in (d + "/gh" for d in [*os.environ["PATH"].split(":"), "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"]) if os.access(g, os.X_OK) and open(g, "rb").read(2) != b"#!"), None) or sys.exit("These tests need the real gh.")
 asked = []; heads = []; lines = []; answers = {}; scripted = {}; thing = {"value": "first", "size": 0}
 
 
@@ -66,7 +68,7 @@ class Cache(unittest.TestCase):
         open(self.home + "/real/launchctl", "w").write("#!/bin/sh\nexit 0\n"); os.chmod(self.home + "/real/launchctl", 0o755) # so that no test asks this Mac's, which could unload its real updater
         open(self.home + "/.config/gh/config.yml", "w").write("version: 1\nhttp_unix_socket:\naliases:\n    co: pr checkout\n")
         open(self.home + "/.config/gh/hosts.yml", "w").write("somebody\n")
-        self.env = {"HOME": self.home, "PATH": self.home + "/.local/share/gh-cache/bin:" + self.home + "/.local/bin:" + self.home + "/real:" + os.path.dirname(sys.executable) + ":/usr/bin:/bin", "GH_CACHE_API": "http://127.0.0.1:%d" % server.server_port}
+        self.env = {"HOME": self.home, "PATH": self.home + "/.local/share/gh-cache/bin:" + self.home + "/.local/bin:" + self.home + "/real:" + os.path.dirname(sys.executable) + ":/usr/bin:/bin", "GH_CACHE_API": "http://127.0.0.1:%d" % server.server_port, "REAL_GH": REAL_GH}
 
     def gh(self, *args, **env):
         r = subprocess.run(["gh", *args], env={**self.env, **env}, capture_output=True, text=True, timeout=60, executable=self.cache_gh)
@@ -271,9 +273,7 @@ ended({"data": {"nodes": nodes}, **({"errors": errors} if errors else {})}, code
         self.assertEqual((p.returncode, out, err), (-signal.SIGTERM, "", ""))
 
     def test_real_gh_api_errors_through_the_cache(self):
-        real = shutil.which("gh")
-        if not real: self.skipTest("gh is not installed")
-        os.unlink(self.home + "/real/gh"); os.symlink(real, self.home + "/real/gh")
+        os.unlink(self.home + "/real/gh"); os.symlink(REAL_GH, self.home + "/real/gh")
         open(self.home + "/.config/gh/hosts.yml", "w").write("{}\n")
         for status, message in ((404, "Not Found"), (403, "API rate limit exceeded")):
             body = {"message": message, "status": str(status)}
@@ -526,7 +526,7 @@ ended({"data": {"nodes": nodes}, **({"errors": errors} if errors else {})}, code
 
     def waits(self, *labels, **more):
         """Issue 5 of o/r, open, with these labels."""
-        asked.clear(); answers.clear(); answers[self.ISSUE] = {"number": 5, "state": "open", "labels": [{"name": n} for n in labels], **more}
+        asked.clear(); answers.clear(); answers[self.ISSUE] = {"html_url": "https://github.com/o/r/issues/5", "state": "open", "labels": [{"name": n} for n in labels], **more}
 
     def shell(self, line, **env):
         r = subprocess.run(["/bin/bash", "-c", line], env={**self.env, "FAKE_RERUN": "1", **env}, cwd=self.home, capture_output=True, text=True, timeout=60); self.err, self.code = r.stderr, r.returncode; return r.stdout
@@ -563,9 +563,40 @@ ended({"data": {"nodes": nodes}, **({"errors": errors} if errors else {})}, code
             for line in ("gh issue comment 5 -b x", "gh api 'repos/{owner}/{repo}/issues/5/comments' -f body=x"):
                 with self.subTest(url=url, line=line): self.waits("waiting"); self.shell(line, GH_HOST=""); self.assertEqual((self.err.count("-R o/r --remove-label"), len(asked)), (notes, notes))
 
-    def test_a_label_in_capitals_counts_and_an_issue_that_moved_is_asked_about_once(self):
+    def test_a_label_in_capitals_counts_and_an_issue_that_moved_gets_no_note(self):
         say = ("issue", "comment", "5", "-R", "o/r", "-b", "x"); self.waits("Waiting"); self.gh(*say, FAKE_RERUN="1"); self.assertIn("--remove-label Waiting\n", self.err)
-        self.waits("waiting"); answers["/repositories/9/issues/5"] = answers[self.ISSUE]; answers[self.ISSUE] = self.env["GH_CACHE_API"] + "/repositories/9/issues/5"; self.quiet(*say, calls=1)
+        self.waits("waiting"); there = answers[self.ISSUE]; answers[self.ISSUE] = self.env["GH_CACHE_API"] + "/repositories/9/issues/5"
+        for link in ("https://github.com/o/new/issues/5", "https://github.com/o/r/issues/6", "https://github.com/o/r/issues/55"): asked.clear(); answers["/repositories/9/issues/5"] = {**there, "html_url": link}; self.quiet(*say, calls=2) # gh follows a redirect
+        self.waits("waiting"); self.gh("issue", "comment", "005", "-R", "o/r", "-b", "x", FAKE_RERUN="1"); self.assertIn("edit 5 -R", self.err)
+        self.waits("waiting", html_url="https://github.com/O/R/issues/5"); self.gh(*say, FAKE_RERUN="1"); self.assertIn("edit 5 -R O/R --remove", self.err) # the same one, in GitHub's own letters
+
+    def test_waiting_jq_alone_gives_every_note_as_it_was(self):
+        # waiting.json has made-up issues, and the notes the Python version gave for them. windows.mjs uses it too.
+        text = open(TOOL + "/waiting.jq").read(); self.assertTrue(text.isascii()); self.assertLess(len(text), 6000) # cmd.exe stops at 8,191 for the whole line
+        for case in json.load(open(HERE + "/waiting.json")):
+            for form in (text, text.replace("\n", "\r\n")):
+                with self.subTest(case=case["name"], crlf=form != text):
+                    scripted["/issue"] = [(200, {"Content-Type": "application/json; charset=utf-8"}, case["issue"])]
+                    env = {"HOME": self.home, "GH_CONFIG_DIR": self.home + "/no-settings", "GH_TOKEN": "a", **({"WAITING_UNREAD": "1"} if case["unread"] else {})}
+                    r = subprocess.run([REAL_GH, "api", self.env["GH_CACHE_API"] + "/issue", "--jq", form], env=env, capture_output=True, encoding="utf-8", timeout=60)
+                    self.assertEqual((r.stdout, r.stderr, r.returncode), (case["note"] and case["note"] + "\n", "", 0))
+
+    def test_a_link_that_is_not_an_issue_on_github_gives_no_command(self):
+        for link in ("https://git.example.com/o/r/issues/5", "https://github.com/o/r;id/issues/5", "https://github.com/o/$(id)/issues/5", "https://github.com/o/r/issues/5;id", "https://github.com/o/r/issues/5\n", "https://github.com/-o/r/issues/5", "https://github.com/o/r/pull/5", None):
+            with self.subTest(link=link):
+                scripted["/issue"] = [(200, {"Content-Type": "application/json"}, {"html_url": link, "state": "open", "labels": [{"name": "waiting"}]})]
+                r = subprocess.run([REAL_GH, "api", self.env["GH_CACHE_API"] + "/issue", "--jq", open(TOOL + "/waiting.jq").read()], env={"HOME": self.home, "GH_CONFIG_DIR": self.home + "/no-settings", "GH_TOKEN": "a"}, capture_output=True, text=True, timeout=60)
+                self.assertEqual((r.stdout, r.stderr, r.returncode), ("", "", 0))
+
+    def test_a_comment_gets_the_same_note_from_waiting_py(self):
+        for case in json.load(open(HERE + "/waiting.json")):
+            if "other scripts" in case["name"] or case["name"] in ("marked waiting", "another hold, and a comment that couldn't be read"):
+                with self.subTest(case=case["name"]):
+                    self.waits(); answers[self.ISSUE] = case["issue"]
+                    self.shell("gh issue comment 5 -R o/r " + ("-F <(echo x)" if case["unread"] else "-b x"), WAITING_UNREAD="1", GH_FORCE_TTY="1", LC_ALL="C"); self.assertEqual((self.err, self.code), (case["note"] + "\n", 0))
+
+    def test_a_copy_without_waiting_jq_says_nothing(self):
+        os.unlink(self.home + "/.local/share/gh-cache/current/waiting.jq"); self.waits("waiting"); self.quiet("issue", "comment", "5", "-R", "o/r", "-b", "x")
 
     def test_a_script_in_front_that_only_a_shell_can_start_still_posts(self):
         picker = self.home + "/.local/bin/gh"; open(picker, "w").write('exec "$HOME/real/gh" "$@"\n'); os.chmod(picker, 0o755)
@@ -608,8 +639,20 @@ ended({"data": {"nodes": nodes}, **({"errors": errors} if errors else {})}, code
         else: os.kill(gh, signal.SIGKILL); self.fail("gh went on, and would post what its caller takes for failed")
         p.stderr.close()
 
+    def test_killing_the_command_while_it_looks_stops_the_lookup_too(self):
+        scripted[self.ISSUE] = [(200, {}, lambda: time.sleep(60) or {})]
+        p = subprocess.Popen(["gh", "issue", "comment", "5", "-R", "o/r", "-b", "x"], executable=self.cache_gh, env={**self.env, "FAKE_RERUN": "1"}, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        for _ in range(400):
+            if asked: break
+            time.sleep(.05)
+        gh = int(open(self.home + "/lookup").read()); os.kill(gh, 0); p.kill(); p.wait(20); p.stderr.close()
+        for _ in range(100):
+            try: os.kill(gh, 0); time.sleep(.1)
+            except ProcessLookupError: break
+        else: os.kill(gh, signal.SIGKILL); self.fail("the lookup went on")
+
     def test_a_comment_still_goes_through_the_cache_and_is_noted_once(self):
-        picker = self.home + "/.local/bin/gh"; scripted[self.ISSUE] = [(200, {}, {"state": "open", "labels": [{"name": "waiting"}]})]
+        picker = self.home + "/.local/bin/gh"; scripted[self.ISSUE] = [(200, {}, {"html_url": "https://github.com/o/r/issues/5", "state": "open", "labels": [{"name": "waiting"}]})]
         for front in (None, 'exec gh "$@"', 'gh "$@"'):
             for more in ((),) if front else ((), ("--jq", ".html_url")):
                 with self.subTest(front=front, more=more):

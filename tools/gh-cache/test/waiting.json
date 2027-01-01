@@ -1,0 +1,764 @@
+[
+ {
+  "name": "marked waiting",
+  "unread": false,
+  "issue": {
+   "number": 5,
+   "html_url": "https://github.com/o/r/issues/5",
+   "repository_url": "https://api.github.com/repos/o/r",
+   "state": "open",
+   "title": "Made up",
+   "labels": [
+    {
+     "name": "bug"
+    },
+    {
+     "name": "waiting"
+    }
+   ]
+  },
+  "note": "\nThis issue is still marked `waiting`, so nobody starts on it: https://github.com/o/r/issues/5\nIf what you just posted is what it waited for, whether it happened or failed, end the wait now:\n  gh issue edit 5 -R o/r --remove-label waiting\nor set a new one: a comment of your own that says what it waits for and ends with `Look again by: <time, as 2027-01-05T10:00Z>`.\nIf it isn't, leave the wait. A date or stop that a person gave stays as it is.\n"
+ },
+ {
+  "name": "a comment that couldn't be read",
+  "unread": true,
+  "issue": {
+   "number": 5,
+   "html_url": "https://github.com/o/r/issues/5",
+   "repository_url": "https://api.github.com/repos/o/r",
+   "state": "open",
+   "title": "Made up",
+   "labels": [
+    {
+     "name": "waiting"
+    }
+   ]
+  },
+  "note": "\nThis issue is still marked `waiting`, so nobody starts on it: https://github.com/o/r/issues/5\nIf what you just posted is what it waited for, whether it happened or failed, end the wait now:\n  gh issue edit 5 -R o/r --remove-label waiting\nor set a new one: a comment of your own that says what it waits for and ends with `Look again by: <time, as 2027-01-05T10:00Z>`.\nIf it isn't, leave the wait. A date or stop that a person gave stays as it is.\nIf your comment already gives such a time, there's nothing to do.\n"
+ },
+ {
+  "name": "another case of letters, in another repository",
+  "unread": false,
+  "issue": {
+   "number": 1234567,
+   "html_url": "https://github.com/Some-Org/.a_b.c-1/issues/1234567",
+   "repository_url": "https://api.github.com/repos/Some-Org/.a_b.c-1",
+   "state": "open",
+   "title": "Made up",
+   "labels": [
+    {
+     "name": "Waiting"
+    }
+   ]
+  },
+  "note": "\nThis issue is still marked `waiting`, so nobody starts on it: https://github.com/Some-Org/.a_b.c-1/issues/1234567\nIf what you just posted is what it waited for, whether it happened or failed, end the wait now:\n  gh issue edit 1234567 -R Some-Org/.a_b.c-1 --remove-label Waiting\nor set a new one: a comment of your own that says what it waits for and ends with `Look again by: <time, as 2027-01-05T10:00Z>`.\nIf it isn't, leave the wait. A date or stop that a person gave stays as it is.\n"
+ },
+ {
+  "name": "closed",
+  "unread": false,
+  "issue": {
+   "number": 5,
+   "html_url": "https://github.com/o/r/issues/5",
+   "repository_url": "https://api.github.com/repos/o/r",
+   "state": "closed",
+   "title": "Made up",
+   "labels": [
+    {
+     "name": "waiting"
+    }
+   ]
+  },
+  "note": ""
+ },
+ {
+  "name": "a pull request",
+  "unread": false,
+  "issue": {
+   "number": 5,
+   "html_url": "https://github.com/o/r/issues/5",
+   "repository_url": "https://api.github.com/repos/o/r",
+   "state": "open",
+   "title": "Made up",
+   "labels": [
+    {
+     "name": "waiting"
+    }
+   ],
+   "pull_request": {}
+  },
+  "note": ""
+ },
+ {
+  "name": "no label",
+  "unread": false,
+  "issue": {
+   "number": 5,
+   "html_url": "https://github.com/o/r/issues/5",
+   "repository_url": "https://api.github.com/repos/o/r",
+   "state": "open",
+   "title": "Made up",
+   "labels": []
+  },
+  "note": ""
+ },
+ {
+  "name": "only a label that starts with it",
+  "unread": false,
+  "issue": {
+   "number": 5,
+   "html_url": "https://github.com/o/r/issues/5",
+   "repository_url": "https://api.github.com/repos/o/r",
+   "state": "open",
+   "title": "Made up",
+   "labels": [
+    {
+     "name": "waiting for review"
+    }
+   ]
+  },
+  "note": ""
+ },
+ {
+  "name": "another hold: blocked",
+  "unread": false,
+  "issue": {
+   "number": 5,
+   "html_url": "https://github.com/o/r/issues/5",
+   "repository_url": "https://api.github.com/repos/o/r",
+   "state": "open",
+   "title": "Made up",
+   "labels": [
+    {
+     "name": "waiting"
+    },
+    {
+     "name": "blocked"
+    }
+   ]
+  },
+  "note": "\nThis issue is still marked `waiting`, so nobody starts on it: https://github.com/o/r/issues/5\nIt also has the label `blocked`. If what you just posted is what the wait was for, whether it happened or failed, and something\nis still to come, set a new wait: a comment of your own that says what it waits for and ends with `Look again by: <time, as 2027-01-05T10:00Z>`.\nIf it isn't, leave the wait. A date or stop that a person gave stays as it is.\n"
+ },
+ {
+  "name": "another hold: hold",
+  "unread": false,
+  "issue": {
+   "number": 5,
+   "html_url": "https://github.com/o/r/issues/5",
+   "repository_url": "https://api.github.com/repos/o/r",
+   "state": "open",
+   "title": "Made up",
+   "labels": [
+    {
+     "name": "waiting"
+    },
+    {
+     "name": "hold"
+    }
+   ]
+  },
+  "note": "\nThis issue is still marked `waiting`, so nobody starts on it: https://github.com/o/r/issues/5\nIt also has the label `hold`. If what you just posted is what the wait was for, whether it happened or failed, and something\nis still to come, set a new wait: a comment of your own that says what it waits for and ends with `Look again by: <time, as 2027-01-05T10:00Z>`.\nIf it isn't, leave the wait. A date or stop that a person gave stays as it is.\n"
+ },
+ {
+  "name": "another hold: paused",
+  "unread": false,
+  "issue": {
+   "number": 5,
+   "html_url": "https://github.com/o/r/issues/5",
+   "repository_url": "https://api.github.com/repos/o/r",
+   "state": "open",
+   "title": "Made up",
+   "labels": [
+    {
+     "name": "waiting"
+    },
+    {
+     "name": "paused"
+    }
+   ]
+  },
+  "note": "\nThis issue is still marked `waiting`, so nobody starts on it: https://github.com/o/r/issues/5\nIt also has the label `paused`. If what you just posted is what the wait was for, whether it happened or failed, and something\nis still to come, set a new wait: a comment of your own that says what it waits for and ends with `Look again by: <time, as 2027-01-05T10:00Z>`.\nIf it isn't, leave the wait. A date or stop that a person gave stays as it is.\n"
+ },
+ {
+  "name": "another hold: pause",
+  "unread": false,
+  "issue": {
+   "number": 5,
+   "html_url": "https://github.com/o/r/issues/5",
+   "repository_url": "https://api.github.com/repos/o/r",
+   "state": "open",
+   "title": "Made up",
+   "labels": [
+    {
+     "name": "waiting"
+    },
+    {
+     "name": "pause"
+    }
+   ]
+  },
+  "note": "\nThis issue is still marked `waiting`, so nobody starts on it: https://github.com/o/r/issues/5\nIt also has the label `pause`. If what you just posted is what the wait was for, whether it happened or failed, and something\nis still to come, set a new wait: a comment of your own that says what it waits for and ends with `Look again by: <time, as 2027-01-05T10:00Z>`.\nIf it isn't, leave the wait. A date or stop that a person gave stays as it is.\n"
+ },
+ {
+  "name": "another hold: parked",
+  "unread": false,
+  "issue": {
+   "number": 5,
+   "html_url": "https://github.com/o/r/issues/5",
+   "repository_url": "https://api.github.com/repos/o/r",
+   "state": "open",
+   "title": "Made up",
+   "labels": [
+    {
+     "name": "waiting"
+    },
+    {
+     "name": "parked"
+    }
+   ]
+  },
+  "note": "\nThis issue is still marked `waiting`, so nobody starts on it: https://github.com/o/r/issues/5\nIt also has the label `parked`. If what you just posted is what the wait was for, whether it happened or failed, and something\nis still to come, set a new wait: a comment of your own that says what it waits for and ends with `Look again by: <time, as 2027-01-05T10:00Z>`.\nIf it isn't, leave the wait. A date or stop that a person gave stays as it is.\n"
+ },
+ {
+  "name": "another hold: probe",
+  "unread": false,
+  "issue": {
+   "number": 5,
+   "html_url": "https://github.com/o/r/issues/5",
+   "repository_url": "https://api.github.com/repos/o/r",
+   "state": "open",
+   "title": "Made up",
+   "labels": [
+    {
+     "name": "waiting"
+    },
+    {
+     "name": "probe"
+    }
+   ]
+  },
+  "note": "\nThis issue is still marked `waiting`, so nobody starts on it: https://github.com/o/r/issues/5\nIt also has the label `probe`. If what you just posted is what the wait was for, whether it happened or failed, and something\nis still to come, set a new wait: a comment of your own that says what it waits for and ends with `Look again by: <time, as 2027-01-05T10:00Z>`.\nIf it isn't, leave the wait. A date or stop that a person gave stays as it is.\n"
+ },
+ {
+  "name": "another hold: need",
+  "unread": false,
+  "issue": {
+   "number": 5,
+   "html_url": "https://github.com/o/r/issues/5",
+   "repository_url": "https://api.github.com/repos/o/r",
+   "state": "open",
+   "title": "Made up",
+   "labels": [
+    {
+     "name": "waiting"
+    },
+    {
+     "name": "need"
+    }
+   ]
+  },
+  "note": "\nThis issue is still marked `waiting`, so nobody starts on it: https://github.com/o/r/issues/5\nIt also has the label `need`. If what you just posted is what the wait was for, whether it happened or failed, and something\nis still to come, set a new wait: a comment of your own that says what it waits for and ends with `Look again by: <time, as 2027-01-05T10:00Z>`.\nIf it isn't, leave the wait. A date or stop that a person gave stays as it is.\n"
+ },
+ {
+  "name": "another hold: needs a decision",
+  "unread": false,
+  "issue": {
+   "number": 5,
+   "html_url": "https://github.com/o/r/issues/5",
+   "repository_url": "https://api.github.com/repos/o/r",
+   "state": "open",
+   "title": "Made up",
+   "labels": [
+    {
+     "name": "waiting"
+    },
+    {
+     "name": "needs a decision"
+    }
+   ]
+  },
+  "note": "\nThis issue is still marked `waiting`, so nobody starts on it: https://github.com/o/r/issues/5\nIt also has the label `needs a decision`. If what you just posted is what the wait was for, whether it happened or failed, and something\nis still to come, set a new wait: a comment of your own that says what it waits for and ends with `Look again by: <time, as 2027-01-05T10:00Z>`.\nIf it isn't, leave the wait. A date or stop that a person gave stays as it is.\n"
+ },
+ {
+  "name": "another hold: do not merge",
+  "unread": false,
+  "issue": {
+   "number": 5,
+   "html_url": "https://github.com/o/r/issues/5",
+   "repository_url": "https://api.github.com/repos/o/r",
+   "state": "open",
+   "title": "Made up",
+   "labels": [
+    {
+     "name": "waiting"
+    },
+    {
+     "name": "do not merge"
+    }
+   ]
+  },
+  "note": "\nThis issue is still marked `waiting`, so nobody starts on it: https://github.com/o/r/issues/5\nIt also has the label `do not merge`. If what you just posted is what the wait was for, whether it happened or failed, and something\nis still to come, set a new wait: a comment of your own that says what it waits for and ends with `Look again by: <time, as 2027-01-05T10:00Z>`.\nIf it isn't, leave the wait. A date or stop that a person gave stays as it is.\n"
+ },
+ {
+  "name": "another hold: DO-NOT-TOUCH",
+  "unread": false,
+  "issue": {
+   "number": 5,
+   "html_url": "https://github.com/o/r/issues/5",
+   "repository_url": "https://api.github.com/repos/o/r",
+   "state": "open",
+   "title": "Made up",
+   "labels": [
+    {
+     "name": "waiting"
+    },
+    {
+     "name": "DO-NOT-TOUCH"
+    }
+   ]
+  },
+  "note": "\nThis issue is still marked `waiting`, so nobody starts on it: https://github.com/o/r/issues/5\nIt also has the label `DO-NOT-TOUCH`. If what you just posted is what the wait was for, whether it happened or failed, and something\nis still to come, set a new wait: a comment of your own that says what it waits for and ends with `Look again by: <time, as 2027-01-05T10:00Z>`.\nIf it isn't, leave the wait. A date or stop that a person gave stays as it is.\n"
+ },
+ {
+  "name": "another hold: don't start",
+  "unread": false,
+  "issue": {
+   "number": 5,
+   "html_url": "https://github.com/o/r/issues/5",
+   "repository_url": "https://api.github.com/repos/o/r",
+   "state": "open",
+   "title": "Made up",
+   "labels": [
+    {
+     "name": "waiting"
+    },
+    {
+     "name": "don't start"
+    }
+   ]
+  },
+  "note": "\nThis issue is still marked `waiting`, so nobody starts on it: https://github.com/o/r/issues/5\nIt also has the label `don't start`. If what you just posted is what the wait was for, whether it happened or failed, and something\nis still to come, set a new wait: a comment of your own that says what it waits for and ends with `Look again by: <time, as 2027-01-05T10:00Z>`.\nIf it isn't, leave the wait. A date or stop that a person gave stays as it is.\n"
+ },
+ {
+  "name": "another hold: dont start",
+  "unread": false,
+  "issue": {
+   "number": 5,
+   "html_url": "https://github.com/o/r/issues/5",
+   "repository_url": "https://api.github.com/repos/o/r",
+   "state": "open",
+   "title": "Made up",
+   "labels": [
+    {
+     "name": "waiting"
+    },
+    {
+     "name": "dont start"
+    }
+   ]
+  },
+  "note": "\nThis issue is still marked `waiting`, so nobody starts on it: https://github.com/o/r/issues/5\nIt also has the label `dont start`. If what you just posted is what the wait was for, whether it happened or failed, and something\nis still to come, set a new wait: a comment of your own that says what it waits for and ends with `Look again by: <time, as 2027-01-05T10:00Z>`.\nIf it isn't, leave the wait. A date or stop that a person gave stays as it is.\n"
+ },
+ {
+  "name": "another hold: Question",
+  "unread": false,
+  "issue": {
+   "number": 5,
+   "html_url": "https://github.com/o/r/issues/5",
+   "repository_url": "https://api.github.com/repos/o/r",
+   "state": "open",
+   "title": "Made up",
+   "labels": [
+    {
+     "name": "waiting"
+    },
+    {
+     "name": "Question"
+    }
+   ]
+  },
+  "note": "\nThis issue is still marked `waiting`, so nobody starts on it: https://github.com/o/r/issues/5\nIt also has the label `Question`. If what you just posted is what the wait was for, whether it happened or failed, and something\nis still to come, set a new wait: a comment of your own that says what it waits for and ends with `Look again by: <time, as 2027-01-05T10:00Z>`.\nIf it isn't, leave the wait. A date or stop that a person gave stays as it is.\n"
+ },
+ {
+  "name": "another hold: human",
+  "unread": false,
+  "issue": {
+   "number": 5,
+   "html_url": "https://github.com/o/r/issues/5",
+   "repository_url": "https://api.github.com/repos/o/r",
+   "state": "open",
+   "title": "Made up",
+   "labels": [
+    {
+     "name": "waiting"
+    },
+    {
+     "name": "human"
+    }
+   ]
+  },
+  "note": "\nThis issue is still marked `waiting`, so nobody starts on it: https://github.com/o/r/issues/5\nIt also has the label `human`. If what you just posted is what the wait was for, whether it happened or failed, and something\nis still to come, set a new wait: a comment of your own that says what it waits for and ends with `Look again by: <time, as 2027-01-05T10:00Z>`.\nIf it isn't, leave the wait. A date or stop that a person gave stays as it is.\n"
+ },
+ {
+  "name": "another hold: person",
+  "unread": false,
+  "issue": {
+   "number": 5,
+   "html_url": "https://github.com/o/r/issues/5",
+   "repository_url": "https://api.github.com/repos/o/r",
+   "state": "open",
+   "title": "Made up",
+   "labels": [
+    {
+     "name": "waiting"
+    },
+    {
+     "name": "person"
+    }
+   ]
+  },
+  "note": "\nThis issue is still marked `waiting`, so nobody starts on it: https://github.com/o/r/issues/5\nIt also has the label `person`. If what you just posted is what the wait was for, whether it happened or failed, and something\nis still to come, set a new wait: a comment of your own that says what it waits for and ends with `Look again by: <time, as 2027-01-05T10:00Z>`.\nIf it isn't, leave the wait. A date or stop that a person gave stays as it is.\n"
+ },
+ {
+  "name": "another hold: waiting for review",
+  "unread": false,
+  "issue": {
+   "number": 5,
+   "html_url": "https://github.com/o/r/issues/5",
+   "repository_url": "https://api.github.com/repos/o/r",
+   "state": "open",
+   "title": "Made up",
+   "labels": [
+    {
+     "name": "waiting"
+    },
+    {
+     "name": "waiting for review"
+    }
+   ]
+  },
+  "note": "\nThis issue is still marked `waiting`, so nobody starts on it: https://github.com/o/r/issues/5\nIt also has the label `waiting for review`. If what you just posted is what the wait was for, whether it happened or failed, and something\nis still to come, set a new wait: a comment of your own that says what it waits for and ends with `Look again by: <time, as 2027-01-05T10:00Z>`.\nIf it isn't, leave the wait. A date or stop that a person gave stays as it is.\n"
+ },
+ {
+  "name": "another hold: Waiting: 2027",
+  "unread": false,
+  "issue": {
+   "number": 5,
+   "html_url": "https://github.com/o/r/issues/5",
+   "repository_url": "https://api.github.com/repos/o/r",
+   "state": "open",
+   "title": "Made up",
+   "labels": [
+    {
+     "name": "waiting"
+    },
+    {
+     "name": "Waiting: 2027"
+    }
+   ]
+  },
+  "note": "\nThis issue is still marked `waiting`, so nobody starts on it: https://github.com/o/r/issues/5\nIt also has the label `Waiting: 2027`. If what you just posted is what the wait was for, whether it happened or failed, and something\nis still to come, set a new wait: a comment of your own that says what it waits for and ends with `Look again by: <time, as 2027-01-05T10:00Z>`.\nIf it isn't, leave the wait. A date or stop that a person gave stays as it is.\n"
+ },
+ {
+  "name": "another hold: waiting \u5f85\u3064",
+  "unread": false,
+  "issue": {
+   "number": 5,
+   "html_url": "https://github.com/o/r/issues/5",
+   "repository_url": "https://api.github.com/repos/o/r",
+   "state": "open",
+   "title": "Made up",
+   "labels": [
+    {
+     "name": "waiting"
+    },
+    {
+     "name": "waiting \u5f85\u3064"
+    }
+   ]
+  },
+  "note": "\nThis issue is still marked `waiting`, so nobody starts on it: https://github.com/o/r/issues/5\nIt also has the label `waiting \u5f85\u3064`. If what you just posted is what the wait was for, whether it happened or failed, and something\nis still to come, set a new wait: a comment of your own that says what it waits for and ends with `Look again by: <time, as 2027-01-05T10:00Z>`.\nIf it isn't, leave the wait. A date or stop that a person gave stays as it is.\n"
+ },
+ {
+  "name": "no hold: needless",
+  "unread": false,
+  "issue": {
+   "number": 5,
+   "html_url": "https://github.com/o/r/issues/5",
+   "repository_url": "https://api.github.com/repos/o/r",
+   "state": "open",
+   "title": "Made up",
+   "labels": [
+    {
+     "name": "waiting"
+    },
+    {
+     "name": "needless"
+    }
+   ]
+  },
+  "note": "\nThis issue is still marked `waiting`, so nobody starts on it: https://github.com/o/r/issues/5\nIf what you just posted is what it waited for, whether it happened or failed, end the wait now:\n  gh issue edit 5 -R o/r --remove-label waiting\nor set a new one: a comment of your own that says what it waits for and ends with `Look again by: <time, as 2027-01-05T10:00Z>`.\nIf it isn't, leave the wait. A date or stop that a person gave stays as it is.\n"
+ },
+ {
+  "name": "no hold: unblocked",
+  "unread": false,
+  "issue": {
+   "number": 5,
+   "html_url": "https://github.com/o/r/issues/5",
+   "repository_url": "https://api.github.com/repos/o/r",
+   "state": "open",
+   "title": "Made up",
+   "labels": [
+    {
+     "name": "waiting"
+    },
+    {
+     "name": "unblocked"
+    }
+   ]
+  },
+  "note": "\nThis issue is still marked `waiting`, so nobody starts on it: https://github.com/o/r/issues/5\nIf what you just posted is what it waited for, whether it happened or failed, end the wait now:\n  gh issue edit 5 -R o/r --remove-label waiting\nor set a new one: a comment of your own that says what it waits for and ends with `Look again by: <time, as 2027-01-05T10:00Z>`.\nIf it isn't, leave the wait. A date or stop that a person gave stays as it is.\n"
+ },
+ {
+  "name": "no hold: holds",
+  "unread": false,
+  "issue": {
+   "number": 5,
+   "html_url": "https://github.com/o/r/issues/5",
+   "repository_url": "https://api.github.com/repos/o/r",
+   "state": "open",
+   "title": "Made up",
+   "labels": [
+    {
+     "name": "waiting"
+    },
+    {
+     "name": "holds"
+    }
+   ]
+  },
+  "note": "\nThis issue is still marked `waiting`, so nobody starts on it: https://github.com/o/r/issues/5\nIf what you just posted is what it waited for, whether it happened or failed, end the wait now:\n  gh issue edit 5 -R o/r --remove-label waiting\nor set a new one: a comment of your own that says what it waits for and ends with `Look again by: <time, as 2027-01-05T10:00Z>`.\nIf it isn't, leave the wait. A date or stop that a person gave stays as it is.\n"
+ },
+ {
+  "name": "no hold: \u00e9hold",
+  "unread": false,
+  "issue": {
+   "number": 5,
+   "html_url": "https://github.com/o/r/issues/5",
+   "repository_url": "https://api.github.com/repos/o/r",
+   "state": "open",
+   "title": "Made up",
+   "labels": [
+    {
+     "name": "waiting"
+    },
+    {
+     "name": "\u00e9hold"
+    }
+   ]
+  },
+  "note": "\nThis issue is still marked `waiting`, so nobody starts on it: https://github.com/o/r/issues/5\nIf what you just posted is what it waited for, whether it happened or failed, end the wait now:\n  gh issue edit 5 -R o/r --remove-label waiting\nor set a new one: a comment of your own that says what it waits for and ends with `Look again by: <time, as 2027-01-05T10:00Z>`.\nIf it isn't, leave the wait. A date or stop that a person gave stays as it is.\n"
+ },
+ {
+  "name": "no hold: hold_up",
+  "unread": false,
+  "issue": {
+   "number": 5,
+   "html_url": "https://github.com/o/r/issues/5",
+   "repository_url": "https://api.github.com/repos/o/r",
+   "state": "open",
+   "title": "Made up",
+   "labels": [
+    {
+     "name": "waiting"
+    },
+    {
+     "name": "hold_up"
+    }
+   ]
+  },
+  "note": "\nThis issue is still marked `waiting`, so nobody starts on it: https://github.com/o/r/issues/5\nIf what you just posted is what it waited for, whether it happened or failed, end the wait now:\n  gh issue edit 5 -R o/r --remove-label waiting\nor set a new one: a comment of your own that says what it waits for and ends with `Look again by: <time, as 2027-01-05T10:00Z>`.\nIf it isn't, leave the wait. A date or stop that a person gave stays as it is.\n"
+ },
+ {
+  "name": "no hold: waiting!",
+  "unread": false,
+  "issue": {
+   "number": 5,
+   "html_url": "https://github.com/o/r/issues/5",
+   "repository_url": "https://api.github.com/repos/o/r",
+   "state": "open",
+   "title": "Made up",
+   "labels": [
+    {
+     "name": "waiting"
+    },
+    {
+     "name": "waiting!"
+    }
+   ]
+  },
+  "note": "\nThis issue is still marked `waiting`, so nobody starts on it: https://github.com/o/r/issues/5\nIf what you just posted is what it waited for, whether it happened or failed, end the wait now:\n  gh issue edit 5 -R o/r --remove-label waiting\nor set a new one: a comment of your own that says what it waits for and ends with `Look again by: <time, as 2027-01-05T10:00Z>`.\nIf it isn't, leave the wait. A date or stop that a person gave stays as it is.\n"
+ },
+ {
+  "name": "no hold: awaiting reply",
+  "unread": false,
+  "issue": {
+   "number": 5,
+   "html_url": "https://github.com/o/r/issues/5",
+   "repository_url": "https://api.github.com/repos/o/r",
+   "state": "open",
+   "title": "Made up",
+   "labels": [
+    {
+     "name": "waiting"
+    },
+    {
+     "name": "awaiting reply"
+    }
+   ]
+  },
+  "note": "\nThis issue is still marked `waiting`, so nobody starts on it: https://github.com/o/r/issues/5\nIf what you just posted is what it waited for, whether it happened or failed, end the wait now:\n  gh issue edit 5 -R o/r --remove-label waiting\nor set a new one: a comment of your own that says what it waits for and ends with `Look again by: <time, as 2027-01-05T10:00Z>`.\nIf it isn't, leave the wait. A date or stop that a person gave stays as it is.\n"
+ },
+ {
+  "name": "no hold: good first issue",
+  "unread": false,
+  "issue": {
+   "number": 5,
+   "html_url": "https://github.com/o/r/issues/5",
+   "repository_url": "https://api.github.com/repos/o/r",
+   "state": "open",
+   "title": "Made up",
+   "labels": [
+    {
+     "name": "waiting"
+    },
+    {
+     "name": "good first issue"
+    }
+   ]
+  },
+  "note": "\nThis issue is still marked `waiting`, so nobody starts on it: https://github.com/o/r/issues/5\nIf what you just posted is what it waited for, whether it happened or failed, end the wait now:\n  gh issue edit 5 -R o/r --remove-label waiting\nor set a new one: a comment of your own that says what it waits for and ends with `Look again by: <time, as 2027-01-05T10:00Z>`.\nIf it isn't, leave the wait. A date or stop that a person gave stays as it is.\n"
+ },
+ {
+  "name": "another hold, and a comment that couldn't be read",
+  "unread": true,
+  "issue": {
+   "number": 5,
+   "html_url": "https://github.com/o/r/issues/5",
+   "repository_url": "https://api.github.com/repos/o/r",
+   "state": "open",
+   "title": "Made up",
+   "labels": [
+    {
+     "name": "bug"
+    },
+    {
+     "name": "blocked"
+    },
+    {
+     "name": "waiting"
+    },
+    {
+     "name": "human"
+    }
+   ]
+  },
+  "note": "\nThis issue is still marked `waiting`, so nobody starts on it: https://github.com/o/r/issues/5\nIt also has the label `blocked`. If what you just posted is what the wait was for, whether it happened or failed, and something\nis still to come, set a new wait: a comment of your own that says what it waits for and ends with `Look again by: <time, as 2027-01-05T10:00Z>`.\nIf it isn't, leave the wait. A date or stop that a person gave stays as it is.\nIf your comment already gives such a time, there's nothing to do.\n"
+ },
+ {
+  "name": "another hold with quotes and a command in it",
+  "unread": false,
+  "issue": {
+   "number": 5,
+   "html_url": "https://github.com/o/r/issues/5",
+   "repository_url": "https://api.github.com/repos/o/r",
+   "state": "open",
+   "title": "Made up",
+   "labels": [
+    {
+     "name": "needs \"a\" 'b' `c` $(d) \\e %F% & | ; ^g"
+    },
+    {
+     "name": "waiting"
+    }
+   ]
+  },
+  "note": "\nThis issue is still marked `waiting`, so nobody starts on it: https://github.com/o/r/issues/5\nIt also has the label `needs \"a\" 'b' `c` $(d) \\e %F% & | ; ^g`. If what you just posted is what the wait was for, whether it happened or failed, and something\nis still to come, set a new wait: a comment of your own that says what it waits for and ends with `Look again by: <time, as 2027-01-05T10:00Z>`.\nIf it isn't, leave the wait. A date or stop that a person gave stays as it is.\n"
+ },
+ {
+  "name": "another hold with escape codes, control characters and odd spaces",
+  "unread": false,
+  "issue": {
+   "number": 5,
+   "html_url": "https://github.com/o/r/issues/5",
+   "repository_url": "https://api.github.com/repos/o/r",
+   "state": "open",
+   "title": "Made up",
+   "labels": [
+    {
+     "name": "needs \u001b[31mred\u001b[0m\u0007 \u009bpaint\u00a0\u200b\u2028now\u001b[K\t"
+    },
+    {
+     "name": "waiting"
+    }
+   ]
+  },
+  "note": "\nThis issue is still marked `waiting`, so nobody starts on it: https://github.com/o/r/issues/5\nIt also has the label `needs red   paint   now`. If what you just posted is what the wait was for, whether it happened or failed, and something\nis still to come, set a new wait: a comment of your own that says what it waits for and ends with `Look again by: <time, as 2027-01-05T10:00Z>`.\nIf it isn't, leave the wait. A date or stop that a person gave stays as it is.\n"
+ },
+ {
+  "name": "another hold in other scripts",
+  "unread": false,
+  "issue": {
+   "number": 5,
+   "html_url": "https://github.com/o/r/issues/5",
+   "repository_url": "https://api.github.com/repos/o/r",
+   "state": "open",
+   "title": "Made up",
+   "labels": [
+    {
+     "name": "hold \u2013 caf\u00e9 \u5f85\u3064 \ud83d\uded1"
+    },
+    {
+     "name": "waiting"
+    }
+   ]
+  },
+  "note": "\nThis issue is still marked `waiting`, so nobody starts on it: https://github.com/o/r/issues/5\nIt also has the label `hold \u2013 caf\u00e9 \u5f85\u3064 \ud83d\uded1`. If what you just posted is what the wait was for, whether it happened or failed, and something\nis still to come, set a new wait: a comment of your own that says what it waits for and ends with `Look again by: <time, as 2027-01-05T10:00Z>`.\nIf it isn't, leave the wait. A date or stop that a person gave stays as it is.\n"
+ },
+ {
+  "name": "a label with an escape code before the word isn't this one",
+  "unread": false,
+  "issue": {
+   "number": 5,
+   "html_url": "https://github.com/o/r/issues/5",
+   "repository_url": "https://api.github.com/repos/o/r",
+   "state": "open",
+   "title": "Made up",
+   "labels": [
+    {
+     "name": "\u001b[31mwaiting\u001b[0m"
+    }
+   ]
+  },
+  "note": ""
+ },
+ {
+  "name": "another hold that gh's own spelling of a control character hides, shown without it",
+  "unread": false,
+  "issue": {
+   "number": 5,
+   "html_url": "https://github.com/o/r/issues/5",
+   "repository_url": "https://api.github.com/repos/o/r",
+   "state": "open",
+   "title": "Made up",
+   "labels": [
+    {
+     "name": "waiting"
+    },
+    {
+     "name": "^Hold"
+    }
+   ]
+  },
+  "note": "\nThis issue is still marked `waiting`, so nobody starts on it: https://github.com/o/r/issues/5\nIt also has the label `old`. If what you just posted is what the wait was for, whether it happened or failed, and something\nis still to come, set a new wait: a comment of your own that says what it waits for and ends with `Look again by: <time, as 2027-01-05T10:00Z>`.\nIf it isn't, leave the wait. A date or stop that a person gave stays as it is.\n"
+ }
+]

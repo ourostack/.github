@@ -2,15 +2,17 @@
 
 Nobody starts on an issue with that label. On 1 January 2027 an agent posted the result ourostack/.github#729 waited for and left the
 label on, because nothing told it. The comment goes first, with gh's own input, output, exit code and signals. Then GitHub is asked
-once, for 10 seconds at most, and anything slow, refused or not understood means that nothing is said.
+once, for 10 seconds at most, and anything slow, refused or not understood means that nothing is said. What's said, and about which
+issues, is in waiting.jq, which is also used without Python. Only gh can run that, so gh asks.
 """
 import errno, os, signal, stat, sys, threading  # no others before gh starts: on a busy Mac, loading what only the lookup needs took 10 seconds
 
 SECONDS = 10  # a caller with a time limit of its own may take a comment that ends late for one that failed, and post it again
 API = {"-X": "--method", "-f": "--raw-field", "-F": "--field", "-H": "--header", "-q": "--jq", "-t": "--template", "-p": "--preview"}
 COMMENT = {"-b": "--body", "-F": "--body-file", "-R": "--repo"}
-# As in tools/waiting-label: these hold an issue for more than a wait, and some are a person's.
-OTHER_HOLD = r"\b(hold|blocked|paused?|parked|probe|needs?|do[- ]not|don'?t|question|decision|human|person)\b|\bwaiting\b.*\w"
+
+# Runs a command that ends, with all it started, when this process does, however that ends: its standard input is then closed.
+TIED = 'exec 3<&0; (read -r x <&3; kill -9 0) >/dev/null 2>&1 & exec "$@" 3<&- </dev/null'
 
 
 def parse(args, names, others):
@@ -132,39 +134,18 @@ def issue(args, target, given):
     return (repo, number) if not host or re.match(r"((www|ssh)\.)?github\.com([-_]|$)", host[1], re.I) else None
 
 
-def note(repo, number, found, text):
-    """What to say about the issue as GitHub describes it, or None."""
-    import re, shlex
-    from last_failure import clean
-    labels = [str(label["name"]) for label in found["labels"]]
-    ours = next((label for label in labels if label.lower() == "waiting"), None)
-    if found["state"] != "open" or "pull_request" in found or not ours:
-        return None
-    other = next((clean(label) for label in labels if re.search(OTHER_HOLD, label, re.I)), None)
-    renew = "a comment of your own that says what it waits for and ends with `Look again by: <time, as 2027-01-05T10:00Z>`."
-    lines = ["", "This issue is still marked `waiting`, so nobody starts on it: https://github.com/%s/issues/%s" % (repo, number)]
-    if other:
-        lines += ["It also has the label `%s`. If what you just posted is what the wait was for, whether it happened or failed, and something" % other,
-                  "is still to come, set a new wait: " + renew]
-    else:
-        lines += ["If what you just posted is what it waited for, whether it happened or failed, end the wait now:",
-                  "  gh issue edit %s -R %s --remove-label %s" % (number, shlex.quote(repo), ours), "or set a new one: " + renew]
-    lines += ["If it isn't, leave the wait. A date or stop that a person gave stays as it is."]
-    if text is None:
-        lines += ["If your comment already gives such a time, there's nothing to do."]
-    return "\n".join(lines + [""])
-
-
-def ask(token, repo, number):
-    """The issue as GitHub describes it. One that moved is a redirect, which would be a second call, and isn't followed."""
-    import urllib.request
-    import last_failure
-
-    class Stay(urllib.request.HTTPRedirectHandler):
-        def redirect_request(self, *_):
-            return None
-    urllib.request.install_opener(urllib.request.build_opener(Stay))
-    return last_failure.GitHub(token).ask("/repos/%s/issues/%s" % (repo, number))
+def question(real, repo, number, text):
+    """gh's arguments and environment to ask about the issue and print the note, if any."""
+    import json
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "waiting.jq"), encoding="ascii") as file:
+        words = file.read()
+    # gh follows an issue that moved, and what was asked about is no longer there.
+    here = json.dumps(("https://github.com/%s/issues/%s" % (repo, number.lstrip("0"))).lower())
+    program = "select((.html_url // \"\" | ascii_downcase) == %s) | (\n%s\n)" % (here, words)
+    env = {name: value for name, value in os.environ.items() if name not in ("WAITING_UNREAD", "GH_FORCE_TTY", "GH_DEBUG", "DEBUG")}
+    # A program in front of gh can come back to the cache, which would start Python twice more for this one answer.
+    env.update(GH_CACHE_OFF="1", GH_CACHE_FILTERING="1", **({"WAITING_UNREAD": "1"} if text is None else {}))
+    return [real, "api", "--hostname", "github.com", "--jq", program, "repos/%s/issues/%s" % (repo, number.lstrip("0"))], env
 
 
 def run(command):
@@ -200,7 +181,7 @@ def main(command):
     except Exception:
         run(command)
     guard = watch(child.pid)
-    posted, tokens = threading.Event(), []
+    posted = threading.Event()
 
     def look():
         try:
@@ -210,14 +191,13 @@ def main(command):
             where = issue(args, *asked)
             if not where:
                 return
-            tokens.append(subprocess.Popen([real, "auth", "token", "--hostname", "github.com"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                           stderr=subprocess.DEVNULL, text=True))
-            import last_failure  # before the comment is there, so that less is left to wait for after it
-            token = tokens[0].communicate()[0].strip()
+            ask, env = question(real, *where, text)
             posted.wait()
-            said = note(*where, ask(token, *where), text)
-            if said:
-                rerun.tell(said)  # from here, because an error stream that's full and that nobody reads would hold it for ever
+            lookup = subprocess.Popen(["/bin/sh", "-c", TIED, "sh"] + ask, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                      stderr=subprocess.DEVNULL, start_new_session=True)
+            said = lookup.stdout.read().decode("utf-8", "replace")  # communicate() would close its input
+            if lookup.wait() == 0 and said:
+                rerun.tell(said[:-1])  # from here, because an error stream that's full and that nobody reads would hold it for ever
         except Exception:
             pass
     looking = threading.Thread(target=look, daemon=True)
@@ -233,9 +213,7 @@ def main(command):
         rerun.end(child, before)
 
     def stop(*_):
-        for token in tokens:
-            token.kill()
-        os._exit(status)  # without waiting for a lookup that's still going
+        os._exit(status)  # without waiting for a lookup that's still going, which ends with this
     # The comment is there, so a signal from here on ends only the lookup: ending by it would make the comment look failed.
     for s in before:
         signal.signal(s, signal.SIG_IGN if before[s] == signal.SIG_IGN else stop)
