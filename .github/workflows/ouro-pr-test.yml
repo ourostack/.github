@@ -26,6 +26,8 @@ jobs:
           - { script: claims, os: ubuntu-latest }
           - { script: queue, os: ubuntu-latest }
           - { script: watch, os: ubuntu-latest }
+          - { script: jq, os: ubuntu-latest }
+          - { script: jq, os: windows-latest } # Dev Boxes run it in Git for Windows, without jq
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps: &steps
@@ -37,6 +39,7 @@ jobs:
           sparse-checkout: tools
       - name: The checkout failed or hung, so move it aside and try once more
         if: steps.checkout.outcome != 'success'
+        shell: bash
         run: mkdir "$RUNNER_TEMP/stalled" && find . -mindepth 1 -maxdepth 1 -exec mv {} "$RUNNER_TEMP/stalled/" \;
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: steps.checkout.outcome != 'success'
@@ -46,6 +49,7 @@ jobs:
       - if: runner.os == 'macOS'
         run: bash tools/ouro-pr/test/mac-ruby.sh
       - run: bash tools/ouro-pr/test/${{ matrix.script }}.sh
+        shell: bash
       - if: matrix.script == 'claims' # the shorter of the two Mac jobs
         run: bash tools/ouro-pr/test/wait.sh
 
