@@ -109,6 +109,25 @@ test("run cancels only the orphans in each state, and a dry run cancels nothing"
   assert.deepEqual(world.posts.sort(), ["2/force-cancel", "3/force-cancel", "4/force-cancel"]);
 });
 
+test("a landed group's run goes on where its push uses what it builds, and a dropped one's doesn't", async () => {
+  const release = { path: ".github/workflows/release.yml", workflow_id: 7 };
+  const runs = [mk(1, 1, release), mk(2, 2, release), mk(3, 3, release), mk(4, 2), mk(5, 5, release)];
+  const pushed = (what, url) => {
+    if (what !== "list") return undefined;
+    if (url.includes("event=push")) return JSON.stringify({ workflow_runs: url.includes("workflows/7/") && url.includes("head_sha=sha2&") ? [{ id: 9 }] : [] });
+    return url === "repos/o/r/git/ref/heads/main" ? JSON.stringify({ object: { sha: "sha5" } }) : undefined;
+  };
+  const world = repository({ runs, trouble: pushed });
+  assert.deepEqual(await world.once({ keep: ["release.yml"] }), { cancelled: 2, failed: 0 });
+  assert.deepEqual(world.left(), [1, 2, 5], "2 landed, 5 did a moment ago, 3 was dropped, and 4 is another workflow's");
+  const troubled = repository({ runs, trouble: (what, url) => url.includes?.("event=push") ? refuse("gh: HTTP 502") : undefined });
+  assert.deepEqual(await troubled.once({ keep: ["release.yml"] }), { cancelled: 1, failed: 0 }, "the other workflow's run still goes");
+  assert.deepEqual(troubled.left(), [1, 2, 3, 5]);
+  const everywhere = repository({ runs, trouble: pushed });
+  await everywhere.once();
+  assert.deepEqual(everywhere.left(), [1], "a repository that names none keeps none");
+});
+
 test("a dropped group's run is found however many newer runs are waiting, and when it moves to a page already read", async () => {
   let ended = false;
   const world = repository({ runs: [...many(199, 100, 1), mk(8, 8), mk(7, 7)], trouble: (what, url, w) => {
