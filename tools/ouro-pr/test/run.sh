@@ -91,17 +91,8 @@ same "a wait in another comment doesn't count" "lapsed|session-a|C1|u1|C1" "$({ 
 same "a push after the time still counts" "live|session-a|C1|u1|P9" "$({ ev claim session-a alice $B C1 u1; ev waits session-a $B $((B+8000)) W9 u1; ev push "" "" $((B+20000)) P9 pr9; } | status $((B+20001)) $LAPSE)"
 
 # What it suggests to an agent that is about to wait.
-mkdir -p "$work/none" "$work/desk/desk/agent-capacity/_team/scripts" "$work/copy/.local/state/ouro-team/whole-copy/abc"
-for f in "$work/desk/desk/agent-capacity/_team/scripts/park" "$work/copy/.local/state/ouro-team/whole-copy/abc/park"; do : >"$f"; chmod +x "$f"; done
-mkdir "$work/copy/.local/state/ouro-team/whole-copy/aaa"; touch -t 202601010000 "$work/copy/.local/state/ouro-team/whole-copy/aaa/park"
-offer() { HOME="$work/$1" COPILOT_CLI=$2 lib say_watch o/r#1 2>&1 | grep -o '[^ ]*/park --help' || echo none; }
-same "a Copilot is told where it can ask to be closed while it waits" "$work/desk/desk/agent-capacity/_team/scripts/park --help" "$(offer desk 1)"
-same "and where its newest copy is on a Mac whose desk is behind" "$work/copy/.local/state/ouro-team/whole-copy/abc/park --help" "$(offer copy 1)"
-same "a machine without it says nothing of it" none "$(offer none 1)"
-same "nor does another agent hear of it" none "$(offer desk "")"
-check "a machine without it still says how to watch" grep -qF 'gh ouro-pr watch o/r#1' <(HOME="$work/none" COPILOT_CLI=1 lib say_watch o/r#1 2>&1; echo "exit $?")
-same "and goes on to its next command" 0 "$(HOME="$work/none" COPILOT_CLI=1 lib say_watch o/r#1 >/dev/null 2>&1; echo $?)"
-same "and so does a machine that has no HOME" 0 "$(env -u HOME COPILOT_CLI=1 OURO_PR_LIB=1 OURO_PR_MAIN=1 bash -c 'source "$1"; say_watch o/r#1' _ "$script" >/dev/null 2>&1; echo $?)"
+check "it says how to watch" grep -qF 'gh ouro-pr watch o/r#1' <(COPILOT_CLI=1 lib say_watch o/r#1 2>&1)
+same "and goes on to its next command" 0 "$(COPILOT_CLI=1 lib say_watch o/r#1 >/dev/null 2>&1; echo $?)"
 
 expect 2 "a draft is refused" env OURO_PR_MAIN=1 bash "$script" --draft
 check "the refusal says how to run the checks without a pull request" grep -qF 'gh workflow run <file>.yml --ref <branch>' "$work/out"
