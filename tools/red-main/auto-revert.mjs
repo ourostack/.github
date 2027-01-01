@@ -4190,7 +4190,7 @@ export function parseLog1e(out) {
 // --- Acting ----------------------------------------------------------------------------------------------------------
 
 // A confirmed culprit is reported, never reverted: one fixes-main issue labelled with its pull request's lane labels and
-// assigned to its author (unassigned when GitHub won't assign them: HTTP 422), and one comment on it linking the issue. The
+// assigned to its author (unassigned for a bot or when GitHub won't assign them), and one comment on it linking the issue. The
 // lane labels go on either way: agents' pull requests can share one author, so the lane is what says whose it is. An open
 // report issue for the culprit, whatever workflow it broke, means it was reported, and neither is said again: a failure it
 // doesn't list yet is added to it, once (#1041).
@@ -4388,7 +4388,7 @@ export async function report(repo, c, { run, minutes, apply, a = api, log = cons
     return log(`  not reported again: #${c.pr}'s report ${shut.html_url} was closed, for this run or by a fix that landed after it`);
   }
   const pr = (await a.get(`/repos/${repo}/pulls/${c.pr}`)) ?? {};
-  const author = pr.user?.login;
+  const author = pr.user?.type === "Bot" ? undefined : pr.user?.login;
   const labels = ["fixes-main", ...(pr.labels ?? []).map((l) => l.name).filter((n) => LANE.test(n))];
   const sessions = labels.length > 1 || !src?.message ? [] : [...new Set([...String(await src.message(c.sha).catch(() => "")).matchAll(/^Session:[ \t]*(\S+)[ \t]*$/gim)].map((m) => m[1]))];
   const lane = sessions.length ? ["", `#${c.pr} has no \`lane:\` label; its commits name session${sessions.length > 1 ? "s" : ""} ${sessions.map((x) => `\`${x}\``).join(", ")}.`] : [];
@@ -4399,7 +4399,7 @@ export async function report(repo, c, { run, minutes, apply, a = api, log = cons
   try {
     made = await a.post(`/repos/${repo}/issues`, { title, body, labels, ...(author ? { assignees: [author] } : {}) }, found);
   } catch (e) {
-    if (!/HTTP 422\b/.test(e.message)) throw e;
+    if (!/HTTP 422\b/.test(e.message) && !(/HTTP 403\b/.test(e.message) && /Assigning agents is not supported with GitHub App installation tokens/i.test(e.message) && !isRateLimit(e))) throw e;
     log(`  ${author ?? "its author"} can't be assigned (${e.message.slice(0, 80)}); opened for its lane only: ${labels.slice(1).join(", ") || "none"}`);
     made = await a.post(`/repos/${repo}/issues`, { title, body, labels }, found);
   }

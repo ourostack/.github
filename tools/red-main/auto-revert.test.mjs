@@ -1997,6 +1997,40 @@ test("check: a confirmed culprit gets one fixes-main issue, assigned to its auth
   assert.deepEqual([made.labels, made.assignees], [["fixes-main", "lane:window"], undefined]);
 });
 
+test("report: bot authors and the installation-token assignment refusal leave the issue unassigned; other 403s throw", async () => {
+  const r = { name: "ci", html_url: "https://x/run/9" };
+  const fail = { failure: { key: "k", test: "t", file: "test/t.test.ts", job: "test" }, first: { id: 1, head_sha: sha("f"), html_url: "https://x/run/1" }, base: { id: 0, head_sha: sha("e"), html_url: "https://x/run/0" }, prs: 1, runs: 2, confirmed: true, blame: { how: "changed test/t.test.ts" } };
+  const refusal = "Assigning agents is not supported with GitHub App installation tokens. Use a user token (personal access token or OAuth token) instead. (HTTP 403)";
+  const runReport = async (type, error) => {
+    const calls = [];
+    const a = {
+      get: async (p) => (/\/pulls\/7$/.test(p) ? { user: { login: "dev1", type }, labels: [{ name: "lane:window" }] } : []),
+      post: async (p, body) => {
+        calls.push([p, body]);
+        if (p === "/repos/o/r/issues" && body.assignees && error) throw new Error(error);
+        return { html_url: "https://x/issues/8" };
+      },
+    };
+    const result = report("o/r", { pr: 7, sha: sha("7"), failures: [fail] }, { run: r, minutes: 30, apply: true, a, log() {} });
+    return { calls, result };
+  };
+  for (const [type, error, attempts] of [["Bot", null, 1], ["User", refusal, 2]]) {
+    const { calls, result } = await runReport(type, error);
+    await result;
+    const issues = calls.filter(([p]) => p === "/repos/o/r/issues");
+    assert.equal(issues.length, attempts);
+    assert.deepEqual(issues.at(-1)[1].labels, ["fixes-main", "lane:window"]);
+    assert.equal(issues.at(-1)[1].assignees, undefined);
+    if (attempts === 2) assert.deepEqual(issues[0][1].assignees, ["dev1"]);
+    assert.equal(calls.at(-1)[0], "/repos/o/r/issues/7/comments");
+  }
+  for (const error of ["API rate limit exceeded (HTTP 403)", "Resource not accessible by integration (HTTP 403)"]) {
+    const { calls, result } = await runReport("User", error);
+    await assert.rejects(result, (e) => e.message === error);
+    assert.deepEqual(calls.map(([p]) => p), ["/repos/o/r/issues"]);
+  }
+});
+
 // A red's failures nearly always share one range: it's said once, the reproduced failures go first, each names its file and
 // job, and a file that failed whole (its own Windows path as its test) reads as that file.
 test("reportLines: one range said once, reproduced first, each with its file and job, at most 20", () => {
