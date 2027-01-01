@@ -423,6 +423,8 @@ async function cannotRun(repo, workflows, get) {
 // main's last 100 runs cover a few hours.
 export async function redNow(repo, branch, get = ghGet) {
   const list = async (from, query) => (await get(`/repos/${repo}/actions/${from}?branch=${encodeURIComponent(branch)}&${query}`)).workflow_runs;
+  const jobLists = new Map();
+  const didRun = (j) => !["skipped", "cancelled"].includes(j.conclusion);
   const pushes = (from, query) => list(from, `event=push&${query}`);
   // GitHub lists only a run's newest attempt, so a failed run that somebody runs again keeps its last result until it has a new one.
   const settled = async (r) => {
@@ -461,28 +463,46 @@ export async function redNow(repo, branch, get = ghGet) {
       const before = left.filter((r) => ms(r.created_at) < ms(p.created_at));
       if (!before.length) break;
       const newest = before.at(-1).head_sha;
-      if (newest !== p.head_sha && !(await contains(`${newest}...${p.head_sha}`))) continue;
+      // A run can be started on main to test an older commit (auto-revert's "Verify <sha>"), which only its title names.
+      const tested = /\b[0-9a-f]{40}\b/.exec(p.display_title)?.[0] ?? p.head_sha;
+      if (newest !== tested && !(await contains(`${newest}...${tested}`))) continue;
       const jobs = await jobsOf(p);
-      const ran = new Set(jobs.filter((j) => !["skipped", "cancelled"].includes(j.conclusion)).map((j) => j.name));
-      // A failed job it doesn't list was renamed, split or removed by the fix, but only if it skipped none: a skipped matrix is
-      // listed once, without its jobs' names.
-      const whole = jobs.every((j) => ran.has(j.name));
-      const redone = (j) => PASSED.has(j.conclusion) || ran.has(j.name) || whole;
-      // It stops at the first one that stands, because the workflow is red from there on whatever came later.
       let cleared = 0;
-      while (cleared < before.length && (await jobsOf(before[cleared])).every(redone)) cleared++;
+      // It stops at the first failure that stands, because the workflow is red from there on whatever came later. One that was
+      // infrastructure was never red.
+      for (const r of before) {
+        if (!(await jobsOf(r)).every((j) => redone(j, jobs))) {
+          await markInfra(repo, [r], get);
+          if (!r.infra) break;
+        }
+        cleared++;
+      }
       left = left.slice(cleared);
     }
     return left;
   }
 
+  // Whether a passing run's jobs did again what failed in this one. A dry run can pass a job and skip the step that failed.
+  function redone(failed, jobs) {
+    if (PASSED.has(failed.conclusion)) return true;
+    const again = jobs.find((j) => j.name === failed.name);
+    // A job it doesn't list was renamed, split or removed by the fix, but only if it skipped none: a skipped matrix is listed
+    // once, without its jobs' names.
+    if (!again) return jobs.every(didRun);
+    const broke = (failed.steps ?? []).filter((s) => s.conclusion === "failure").map((s) => s.name);
+    return didRun(again) && !(again.steps ?? []).some((s) => s.conclusion === "skipped" && broke.includes(s.name));
+  }
+
   async function jobsOf(r) {
+    if (jobLists.has(r.id)) return jobLists.get(r.id);
     const all = [];
     for (let page = 1; ; page++) {
       const { jobs } = await get(`/repos/${repo}/actions/runs/${r.id}/attempts/${r.run_attempt ?? 1}/jobs?per_page=100&page=${page}`);
       all.push(...jobs);
-      if (jobs.length < 100) return all;
+      if (jobs.length < 100) break;
     }
+    jobLists.set(r.id, all);
+    return all;
   }
 
   async function contains(pair) {
