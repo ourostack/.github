@@ -17,6 +17,9 @@ KEEP_DAYS, KEEP_LOG_DAYS, KEEP_BYTES = 7, 14, 300 << 20
 # GraphQL question, which has no "unchanged", so its answer is used again for this many seconds. Without --json gh prints the
 # pull request's number, so then it's asked every time.
 TIP_SECONDS = 600
+# One question to GitHub about a hundred runs costs about what two of these reads do, so whoever reads many is told once an hour.
+JOBS = re.compile(r"/actions/runs/\d+(?:/attempts/\d+)?/jobs(?:\?|$)")
+JOBS_MANY, JOBS_SECONDS = 10, 600
 # A private file's download_url, a private repository's clone token, a private picture's link and a storage link.
 SHORT_LIVED = re.compile(rb'token=|jwt=|X-Amz-Signature=|sig=|"temp_clone_token":\s*"[^"]')
 # What an answer depends on besides its address: two sign-ins may see different things, and one address answers in several formats, all
@@ -140,6 +143,29 @@ def note(charged, method, path, *counter, at=None):
             f.write("\t".join([time.strftime("%Y-%m-%dT%H:%M:%SZ", at), charged, method, path[:400], os.getcwd(), *counter]) + "\n")
     except Exception:
         pass  # a reading is never worth an answer
+
+
+def many_jobs(path):
+    """What to say when gh has read the jobs of many runs one at a time from this folder in the last ten minutes, or nothing."""
+    try:
+        if not JOBS.search(path):
+            return b""
+        folder = os.getcwd(); runs = set(); now = time.time()
+        with open(os.path.join(STORE, time.strftime("calls-%Y-%m-%d.tsv", time.gmtime(now))), "rb") as f:
+            f.seek(max(0, f.seek(0, 2) - (256 << 10)))  # the end of it is enough, and it can be 50 MB
+            since = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - JOBS_SECONDS))
+            for line in f.read().decode("utf-8", "replace").split("\n"):
+                said = line.split("\t")
+                if len(said) == 5 and said[1] == "charged" and said[4] == folder and said[0] >= since and JOBS.search(said[3]):
+                    runs.add(said[3].split("?")[0])
+        if len(runs) < JOBS_MANY:
+            return b""
+        told = "told-jobs-" + hashlib.sha256(folder.encode("utf-8", "surrogateescape")).hexdigest()[:16] + time.strftime("-%Y%m%d%H", time.gmtime(now))
+        os.close(os.open(os.path.join(STORE, told), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))  # only one of several at once gets it
+        return ("gh-cache: this folder has just read the jobs of %d runs one at a time. Each counts against the allowance all our agents share.\n"
+                "gh-cache: put the runs' links in a file, and this reads 100 of them for about 2 points: ~/.local/share/gh-cache/bin/gh-cache jobs <file>\n" % len(runs)).encode()
+    except Exception:
+        return b""  # told already, or a reading is missing; gh's answer is what counts
 
 
 def note_helper(by, pid, gh):
@@ -286,10 +312,10 @@ class Between(BaseHTTPRequestHandler):
                 said = answer.read(BIGGEST) if answer.status == 401 else b""
             except http.client.HTTPException:
                 pass  # cut off, and reply() passes it on that way
-            self.server.first_answer(unzipped(said, answer.getheader("Content-Encoding")) or b"")
             refused = answer.status in (403, 429) and answer.getheader("x-ratelimit-remaining") == "0"
             note("free" if answer.status == 304 else "refused" if refused else "charged", self.command, self.path + (" PullRequestForRun" if tip else ""),
                  *([answer.getheader("x-ratelimit-resource") or "", answer.getheader("x-ratelimit-reset") or ""] if refused else []))
+            self.server.first_answer(unzipped(said, answer.getheader("Content-Encoding")) or b"", many_jobs(self.path) if self.command == "GET" and answer.status == 200 else b"")
         if old and answer.status == 304:
             answer.read()
             fresh = {k.lower() for k, _ in got}
@@ -325,14 +351,16 @@ class Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
     idle = []  # connections to GitHub that a read may use again
     errors = []  # gh's error stream, until GitHub's first answer. Whoever reads that would wait for this process, so it isn't kept longer.
 
-    def first_answer(self, refusal=b""):
-        """Says so if GitHub refused the sign-in, before gh gets to know, so it's never too late to be read. An address that wants another
+    def first_answer(self, refusal=b"", tip=b""):
+        """Passes a tip on, and says so if GitHub refused the sign-in, before gh gets to know, so it's never too late to be read. An address that wants another
         kind of sign-in answers 401 too, in other words."""
         try:
             errors = self.errors.pop()
         except IndexError:
             return
         try:
+            if tip:
+                os.write(errors, tip)
             if b"Bad credentials" in refusal:
                 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
                 import signin
