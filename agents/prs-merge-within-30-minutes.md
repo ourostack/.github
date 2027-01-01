@@ -36,7 +36,7 @@ Put a `Desk-Task: <track>/<task>` line in a commit body or the PR body: the PR c
 
 A pull request that fixes something says what would now notice the break before a person does, on a line of its own in the body: `Caught by: <the test or check, and where it runs>`, or `Caught by: none, <why no check can>`. `gh ouro-pr` counts a PR as a fix when its title starts with a fix word (`Fix`, `Fixes`, `Fixed`, `Fixing`, `Hotfix`, or a conventional `fix:`), its branch has a fix segment (`fix/…`, `…/fix-…`, `hotfix/…`) or its body fixes an issue (`Fixes #n`); `Closes` and `Resolves` alone don't count, since they close feature issues too. Without the line it refuses before pushing anything.
 
-Every pull request also says who read it, on a line of its own: `Read by: <who, and what they found>`. Without the line `gh ouro-pr` adds `Read by: nobody but its writer.` and publishes all the same, so anyone can see which changes had a second reader. A small change needs one too, so when the line says nobody, it tells the writer how to make the merge wait and get a reader. That's the writer's choice: nothing is refused.
+Every pull request also says who read it, on a line of its own: `Read by: <who, and what they found>`. Without the line `gh ouro-pr` adds `Read by: nobody but its writer.` and publishes all the same, so anyone can see which changes had a second reader. A small change needs one too, so when the line says nobody, it tells the writer how to make the merge wait and get a reader.
 
 Some repositories (ouro-ui, spoonjoy-v2) check the PR's title and body for unsourced claims, and the body `gh ouro-pr` builds from commit messages can trip them (a number, an "every", even a `Desk-Task` path). There, write the body yourself and pass `--body-file`; keep a `Desk-Task` line in it, or in the latest commit's message, which is the one the clock reads. In a repository whose `package.json` has a `claims:lint` script (ouro-ui), `gh ouro-pr` runs that lint on the title and body before it pushes or opens anything, and stops with the lint's findings when it fails, so open new pull requests there with `gh ouro-pr`, not a bare `gh pr create`. Change the text of an open one with `gh ouro-pr edit <number>`, which runs the same lint; `gh pr edit` checks nothing, and CI then fails on the new text.
 
@@ -73,7 +73,7 @@ If the queue merges with `MERGE` or `SQUASH`, or there is no queue, merge the ta
 
 ### If a doubt turns up once it's open
 
-Somebody asks for one more test, or you see something CI doesn't cover. Say so on the pull request at once, or anyone may merge it when it goes green:
+Say so on the pull request at once, or anyone may merge it when it goes green:
 
 ```bash
 gh ouro-pr wait <pr> "#12 to merge, because this needs its change"
@@ -87,7 +87,7 @@ gh ouro-pr wait <pr> "#12 to merge, because this needs its change"
 
 It comments "Waiting on ...", turns auto-merge off and takes the pull request out of the merge queue if it's in one, after saying how many builds behind it that restarts. When its own queue build failed and your reason names a pull request queued behind it, it changes nothing until you say which is true:
 
-- **The change is right as it is and may merge with any green build behind it,** such as when a test it doesn't touch failed: `gh ouro-pr wait <pr> "#12 to merge, because #12 fixes the test that failed here" --stay-for 12` leaves it in, so the fix's build carries on.
+- **The change is right as it is and may merge with any green build behind it,** such as when a test it doesn't touch failed: `gh ouro-pr wait <pr> "#12 to merge, because #12 fixes the test that failed here" --stay-for 12` leaves it in.
 - **It's wrong, needs something merged first, or waits for anything else too:** `--take-out` takes it out.
 
 Say who starts what it needs, with the command, and when somebody should look, as `Look again by: 2026-12-26T22:00Z`; without a time it's an hour from now. To change any of that, run it again with `--which <the comment's link>`. That never takes one left in the queue out of it, unless you add `--take-out`. The wait stands through later pushes, and `gh ouro-pr merge` refuses while it does. When it's settled, whoever has the answer ends it, which also merges:
