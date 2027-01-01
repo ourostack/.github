@@ -1,0 +1,52 @@
+name: Pace permission proof
+on:
+  push:
+    branches: ["lane/devbox-dotgithub-1289-rf5247925c75304eb04e334dd"]
+permissions:
+  contents: read
+  issues: write
+jobs:
+  proof:
+    continue-on-error: true
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          sparse-checkout: tools
+      - name: Verify the real workflow token and automatic issue keeper
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          node --input-type=module <<'JS'
+          import { writeFileSync, appendFileSync } from "node:fs";
+          import { fetchState, gh } from "./tools/pr-clock/pr-clock.mjs";
+          import { isSlow, keepIssues } from "./tools/pr-clock/queue-pace.mjs";
+          const verdict = { sha: process.env.GITHUB_SHA };
+          try {
+            const now = new Date().toISOString();
+            const { mains } = await fetchState(["ourostack/ouro-md"], undefined, undefined, now);
+            const pace = mains[0]?.pace;
+            if (!pace) throw new Error("The workflow token could not read the pace");
+            verdict.pace = { queued: pace.queued, landed: pace.landed, waited: pace.waited };
+            verdict.slow = isSlow(pace);
+            if (!verdict.slow) throw new Error("The live backlog no longer meets the issue-opening threshold");
+            const errors = await keepIssues([["ourostack/ouro-md", pace]], now, gh, "ourostack/.github");
+            if (errors.length) throw new Error(errors.join("\n"));
+            verdict.passed = true;
+          } catch (error) {
+            verdict.passed = false;
+            verdict.error = error.message;
+            console.error(error.message);
+            process.exitCode = 1;
+          } finally {
+            writeFileSync("pace-verdict.json", JSON.stringify(verdict, null, 2));
+            appendFileSync(process.env.GITHUB_STEP_SUMMARY, "```json\n" + JSON.stringify(verdict, null, 2) + "\n```\n");
+          }
+          JS
+      - name: Save the verdict
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: pace-permission-verdict
+          path: pace-verdict.json
