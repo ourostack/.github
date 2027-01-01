@@ -195,13 +195,21 @@ export function isPassedUpdate(pr) {
     && pr.lastMove?.nodes?.[0]?.__typename !== "AutoMergeDisabledEvent";
 }
 
-// Taking a PR out of the queue leaves its auto-merge off, so the keeper turns it back on for each PR it took out, unless
-// that was for failing its own tests (ourostack/ouro-ui#7606). GitHub queues it once its checks pass, however often it has
+// GitHub's own queue drops a PR whose merge with those ahead fails. That one may be clean on its base, as ourostack/ouroboros#5887 was, so
+// the keeper puts it back like its own. After failed checks it doesn't, because the change itself may be what fails: that stays with its writer.
+const QUEUE_CONFLICT = ["merge_conflict", "invalid_merge_commit"];
+const droppedBy = (pr, ...reasons) => {
+  const last = pr.lastMove?.nodes?.[0];
+  return last?.__typename === "RemovedFromMergeQueueEvent" && (last.actor?.login === KEEPER || (last.actor?.login === "github-merge-queue" && reasons.includes(last.reason)));
+};
+
+// Taking a PR out of the queue leaves its auto-merge off, so the keeper turns it back on for each PR it took out or GitHub dropped over a
+// conflict, unless that was for failing its own tests (ourostack/ouro-ui#7606). GitHub queues it once its checks pass, however often it has
 // left. Anything somebody did to its auto-merge or its place in the queue since then stands.
-function leftToKeeper(pr, now) {
+function leftToKeeper(pr, now, reasons = QUEUE_CONFLICT) {
   const last = pr.lastMove?.nodes?.[0];
   if (pr.isDraft || pr.autoMergeRequest || pr.isInMergeQueue || standingWaits(pr).length) return false;
-  if (last?.__typename !== "RemovedFromMergeQueueEvent" || last.actor?.login !== KEEPER) return false;
+  if (!droppedBy(pr, ...reasons)) return false;
   // tools/queue-fixes-first takes a fix out as the same app, just after writing a note for its commit, and puts it back in
   // front. If that fails, it tries again at its next look, so this leaves the PR alone for an hour.
   const out = Date.parse(last.createdAt);
@@ -308,7 +316,7 @@ const QUERY = `query($q:String!,$first:Int!,$after:String){search(query:$q,type:
     autoMergeRequest{mergeMethod commitHeadline commitBody}
     timelineItems(last:2,itemTypes:[REMOVED_FROM_MERGE_QUEUE_EVENT]){nodes{... on RemovedFromMergeQueueEvent{createdAt}}}
     joined:timelineItems(last:1,itemTypes:[ADDED_TO_MERGE_QUEUE_EVENT]){nodes{... on AddedToMergeQueueEvent{createdAt}}}
-    lastMove:timelineItems(last:1,itemTypes:[REMOVED_FROM_MERGE_QUEUE_EVENT,ADDED_TO_MERGE_QUEUE_EVENT,AUTO_MERGE_ENABLED_EVENT,AUTO_MERGE_DISABLED_EVENT]){nodes{__typename ... on RemovedFromMergeQueueEvent{createdAt actor{login}} ... on AddedToMergeQueueEvent{createdAt} ... on AutoMergeEnabledEvent{createdAt} ... on AutoMergeDisabledEvent{createdAt reasonCode}}}
+    lastMove:timelineItems(last:1,itemTypes:[REMOVED_FROM_MERGE_QUEUE_EVENT,ADDED_TO_MERGE_QUEUE_EVENT,AUTO_MERGE_ENABLED_EVENT,AUTO_MERGE_DISABLED_EVENT]){nodes{__typename ... on RemovedFromMergeQueueEvent{createdAt reason actor{login}} ... on AddedToMergeQueueEvent{createdAt} ... on AutoMergeEnabledEvent{createdAt} ... on AutoMergeDisabledEvent{createdAt reasonCode}}}
     lastArmed:timelineItems(last:20,itemTypes:[AUTO_MERGE_ENABLED_EVENT]){nodes{... on AutoMergeEnabledEvent{createdAt actor{login}}}}
     forcePushed:timelineItems(last:1,itemTypes:[HEAD_REF_FORCE_PUSHED_EVENT]){nodes{... on HeadRefForcePushedEvent{createdAt}}}
     unlabelled:timelineItems(last:20,itemTypes:[UNLABELED_EVENT]){nodes{... on UnlabeledEvent{createdAt actor{login} label{name}}}}
@@ -1350,10 +1358,10 @@ function touchedAt(pr) {
   return Math.max(...times.filter(Boolean).map((at) => Date.parse(at)));
 }
 
-// Out of the queue with a conflict: the keeper dropped it, or it can't get in. Nobody has touched it for an hour, or said anything on it
+// Out of the queue with a conflict: the keeper or GitHub dropped it, whatever for, or it can't get in. Nobody has touched it for an hour, or said anything on it
 // that stops an offer. takenHere looks for a claim, because one may be kept as a commit, which takes a read of its own.
 function lies(pr, now) {
-  if (pr.mergeable !== "CONFLICTING" || !(leftToKeeper(pr, now) || isShutOut(pr))) return false;
+  if (pr.mergeable !== "CONFLICTING" || !(leftToKeeper(pr, now, [...QUEUE_CONFLICT, "failed_checks", "checks_timed_out"]) || isShutOut(pr))) return false;
   const touched = touchedAt(pr), moved = Date.parse(pr.lastMove?.nodes?.[0]?.createdAt) || 0;
   if (now - (settlesItself(pr) ? Math.max(touched, moved) : touched) < QUIET_MS) return false;
   // What makes it news since the last offer: a push, a drop, auto-merge turned on, or the keeper ending that offer because the conflict was gone.
@@ -1485,7 +1493,7 @@ function offerText(pr, numbers) {
   if (pr.isInMergeQueue) return clashOffer(pr, numbers);
   return [
     pr.autoMergeRequest ? `**This conflicts with ${base}, so it can't get into the merge queue, even with auto-merge on. Nobody seems to be on it, so it's offered to a Dev Box.**`
-      : "**The merge queue dropped this over a conflict, and nobody seems to be on it, so it's offered to a Dev Box.**",
+      : `**This is out of the merge queue and conflicts with ${base}, and nobody seems to be on it, so it's offered to a Dev Box.**`,
     `**If you're on it,** run \`gh ouro-pr claim https://github.com/${pr.repository.nameWithOwner}/issues/${pr.number}\`, and no box takes it.`,
     `**If you're the one who takes it:** check first that it's still needed: no newer pull request does the same, and ${base} doesn't already. Keep what this change does and what ${base} changed since.`,
     method === "REBASE" ? replaceIt(pr, base) : mergeIt(pr, base, method),

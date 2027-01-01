@@ -1626,7 +1626,7 @@ test("reads what putting a PR back needs, on every page (ouro-ui#7606)", () => {
     setTransport(null);
   }
   const [prs, ...queues] = asked;
-  for (const field of ["joined:timelineItems(last:1,itemTypes:[ADDED_TO_MERGE_QUEUE_EVENT])", "lastMove:timelineItems(last:1", "ADDED_TO_MERGE_QUEUE_EVENT", "AUTO_MERGE_ENABLED_EVENT", "AUTO_MERGE_DISABLED_EVENT", "{createdAt actor{login}}", "nodes{id body", "author{login} url createdAt", "AddedToMergeQueueEvent{createdAt}", "isCrossRepository", "comments(last:100){totalCount", "files(first:100){totalCount", "assignees(first:1){totalCount}", "createdAt updatedAt}", "LabeledEvent{createdAt actor{login} label{name}}", "HeadRefForcePushedEvent{createdAt}", "UnlabeledEvent{createdAt actor{login} label{name}}", "checkSuites(first:1){nodes{createdAt}}"]) assert.ok(prs.includes(field), field);
+  for (const field of ["joined:timelineItems(last:1,itemTypes:[ADDED_TO_MERGE_QUEUE_EVENT])", "lastMove:timelineItems(last:1", "ADDED_TO_MERGE_QUEUE_EVENT", "AUTO_MERGE_ENABLED_EVENT", "AUTO_MERGE_DISABLED_EVENT", "{createdAt actor{login}}", "{createdAt reason actor{login}}", "nodes{id body", "author{login} url createdAt", "AddedToMergeQueueEvent{createdAt}", "isCrossRepository", "comments(last:100){totalCount", "files(first:100){totalCount", "assignees(first:1){totalCount}", "createdAt updatedAt}", "LabeledEvent{createdAt actor{login} label{name}}", "HeadRefForcePushedEvent{createdAt}", "UnlabeledEvent{createdAt actor{login} label{name}}", "checkSuites(first:1){nodes{createdAt}}"]) assert.ok(prs.includes(field), field);
   assert.equal(queues.length, 2);
   for (const query of queues) for (const field of ["title url ", "isCrossRepository", "comments{totalCount}", "files(first:100){totalCount nodes{path changeType}}"]) assert.ok(query.includes(field), field);
 });
@@ -1689,6 +1689,38 @@ test("a PR dropped over a conflict that nobody takes up is offered to a Dev Box 
   assert.deepEqual(offers(t, dropped(), { dryRun: true }), []);
   assert.doesNotMatch(offers(t, dropped({ mergeQueue: { configuration: { mergeMethod: "MERGE" } } }))[1][1].b, /replacement/, "a merge settles it there");
   assert.match(offers(t, dropped({ mergeQueue: { configuration: { mergeMethod: "MERGE" } }, files: { totalCount: 1, nodes: [{ path: ".github/workflows/ci.yml" }] }, ...and(keeperSaid("<!-- ourostack:rearm-merges:queue-it -->", "2026-12-29T02:00:01Z")) }))[1][1].b, /run `gh ouro-pr merge /);
+});
+
+// As GitHub's own queue drops one (ouroboros#5886 and #5887).
+const byGitHub = (reason, login = "github-merge-queue") => ({ lastMove: { nodes: [{ __typename: "RemovedFromMergeQueueEvent", createdAt: "2026-12-29T02:00:00Z", reason, actor: { login } }] } });
+
+test("one that GitHub's own queue dropped over a conflict is put back once it's clean, and offered while it isn't (#1346)", (t) => {
+  const clean = (over = {}) => takenOut({ ...byGitHub("merge_conflict"), ...over });
+  assert.equal(owedAutoMerge(clean()), true);
+  assert.equal(owedAutoMerge(clean(byGitHub("invalid_merge_commit"))), true);
+  const drainNote = writer("Please post the replay result before this goes back in.\n\n<!-- ouro-drain-status: ourostack-tooling-drain -->", "2026-12-29T02:30:00Z");
+  assert.equal(owedAutoMerge(clean(and(drainNote))), true, "a drain's note is no hold, and the queue tests it again");
+  const pushed = clean().commits.nodes[0].commit.committedDate;
+  const after = (ms) => ({ createdAt: new Date(Date.parse(pushed) + ms).toISOString() });
+  for (const [why, over] of [
+    ["its checks failed in the queue, so its writer looks first", byGitHub("failed_checks")],
+    ["a person took it out", byGitHub("manual", "somebody")],
+    ["GitHub took it out because it was closed", byGitHub("manual")],
+    ["it merged, and the list is a moment old", byGitHub("merged")],
+    ["the queue dropped this commit twice", { timelineItems: { nodes: [after(1000), after(2000)] } }],
+    ["a person holds it", and(writer("Waiting on a look, because it's new", "2026-12-28T13:00:00Z"))],
+    ["somebody turned auto-merge off since", { lastMove: { nodes: [{ __typename: "AutoMergeDisabledEvent", createdAt: "2026-12-29T02:10:00Z" }] } }],
+    ["a draft", { isDraft: true }],
+    ["it conflicts", { mergeable: "CONFLICTING" }],
+  ]) assert.equal(owedAutoMerge(clean(over)), false, why);
+  for (const reason of ["merge_conflict", "invalid_merge_commit", "failed_checks", "checks_timed_out"]) assert.equal(offers(t, dropped(byGitHub(reason))).length, 2, reason);
+  for (const [why, over] of [
+    ["a person took it out", byGitHub("manual", "somebody")],
+    ["it was closed", byGitHub("manual")],
+    ["a person holds it", { ...byGitHub("merge_conflict"), ...and(writer("Waiting on a look, because it's new", "2026-12-28T13:00:00Z")) }],
+    ["labelled on hold", { ...byGitHub("merge_conflict"), labels: { nodes: [{ name: "hold: legal" }] } }],
+    ["it failed its own tests", { ...byGitHub("merge_conflict"), ...and(keeperSaid("<!-- ourostack:rearm-merges:own-tests -->", "2026-12-29T01:59:58Z")) }],
+  ]) assert.deepEqual(offers(t, dropped(over)), [], why);
 });
 
 test("a dropped PR isn't offered while somebody is on it, it's on hold, or a box couldn't take it (#1155)", (t) => {
