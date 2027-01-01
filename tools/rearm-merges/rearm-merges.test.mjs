@@ -1701,7 +1701,25 @@ test("one that GitHub's own queue dropped over a conflict is put back once it's 
   const drainNote = writer("Please post the replay result before this goes back in.\n\n<!-- ouro-drain-status: ourostack-tooling-drain -->", "2026-12-29T02:30:00Z");
   assert.equal(owedAutoMerge(clean(and(drainNote))), true, "a drain's note is no hold, and the queue tests it again");
   for (const reason of ["failed_checks", "checks_timed_out"]) {
-    assert.equal(owedAutoMerge(clean({ ...byGitHub(reason), forcePushed: { nodes: [{ createdAt: "2026-12-29T02:30:00Z" }] } })), true, `${reason}: somebody pushed, as an offer promises`);
+    const commit = (over) => ({ commits: { nodes: [{ commit: { oid: "n", committedDate: "2026-12-28T20:00:00Z", statusCheckRollup: { state: "PENDING", contexts: { totalCount: 3 } }, ...over } }] } });
+    const pushes = {
+      "a push": commit({ committedDate: "2026-12-29T02:30:00Z" }),
+      "a push of an old commit": commit({ checkSuites: { nodes: [{ createdAt: "2026-12-29T02:30:00Z" }] } }),
+      "a force push": { forcePushed: { nodes: [{ createdAt: "2026-12-29T02:30:00Z" }] } },
+    };
+    for (const [why, over] of Object.entries(pushes)) {
+      for (const mergeMethod of ["MERGE", "REBASE"]) assert.equal(owedAutoMerge(clean({ ...byGitHub(reason), ...over, mergeQueue: { configuration: { mergeMethod } } })), true, `${reason}, ${mergeMethod}: ${why}, as an offer promises`);
+    }
+    const again = clean({ ...byGitHub(reason), ...pushes["a push"] });
+    again.lastMove.nodes[0].createdAt = "2026-12-29T04:00:00Z";
+    assert.equal(owedAutoMerge(again), false, "dropped again with no new push");
+    const told = (over) => {
+      const writes = recordMutations(t, () => assert.fail("no reads"));
+      processPrs([clean({ ...byGitHub(reason), ...over, files: { totalCount: 101, nodes: [] } })], new Set(), { log: () => {} });
+      return writes.map(([, { b }]) => /run `gh ouro-pr merge/.test(b));
+    };
+    assert.deepEqual(told(pushes["a push"]), [true], "one the keeper can't queue is told so");
+    assert.deepEqual(told({}), [], "but not before somebody has pushed");
   }
   const writes = recordMutations(t, () => assert.fail("no reads"));
   processPrs([clean()], new Set(), { log: () => {} });

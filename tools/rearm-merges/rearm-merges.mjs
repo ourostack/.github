@@ -175,10 +175,7 @@ export function readyWithoutAutoMerge(pr) {
 }
 
 // The queue took this head out twice: its checks stay green, so without this it would be queued again for ever.
-const queueGaveUp = (pr) => {
-  const pushed = pr.commits?.nodes?.[0]?.commit?.committedDate;
-  return (pr.timelineItems?.nodes ?? []).filter((removed) => removed.createdAt > pushed).length > 1;
-};
+const queueGaveUp = (pr) => (pr.timelineItems?.nodes ?? []).filter((removed) => Date.parse(removed.createdAt) > pushedAt(pr)).length > 1;
 
 // A Dependabot PR whose repository opted in: its dependabot.yml puts this label on every PR it opens.
 // A fix someone with write access pushes to that branch merges on the same terms.
@@ -207,7 +204,7 @@ const droppedBy = (pr, ...reasons) => {
 // Taking a PR out of the queue leaves its auto-merge off, so the keeper turns it back on for each PR it took out or GitHub dropped over a
 // conflict, unless that was for failing its own tests (ourostack/ouro-ui#7606). GitHub queues it once its checks pass, however often it has
 // left. Anything somebody did to its auto-merge or its place in the queue since then stands.
-function leftToKeeper(pr, now, reasons = QUEUE_CONFLICT) {
+function leftToKeeper(pr, now, reasons = pushedAt(pr) > Date.parse(pr.lastMove?.nodes?.[0]?.createdAt) ? QUEUE_DROP : QUEUE_CONFLICT) {
   const last = pr.lastMove?.nodes?.[0];
   if (pr.isDraft || pr.autoMergeRequest || pr.isInMergeQueue || standingWaits(pr).length) return false;
   if (!droppedBy(pr, ...reasons)) return false;
@@ -228,8 +225,7 @@ const pushedAt = (pr) => Math.max(...[headCommit(pr)?.committedDate, headCommit(
 
 export function owedAutoMerge(pr, now = Date.now()) {
   const method = pr.mergeQueue?.configuration?.mergeMethod;
-  const pushedSince = pushedAt(pr) > Date.parse(pr.lastMove?.nodes?.[0]?.createdAt);
-  return pr.mergeable === "MERGEABLE" && Boolean(method) && leftToKeeper(pr, now, pushedSince ? QUEUE_DROP : QUEUE_CONFLICT) && !queueGaveUp(pr) && !whyNotKeeper(pr, method);
+  return pr.mergeable === "MERGEABLE" && Boolean(method) && leftToKeeper(pr, now) && !queueGaveUp(pr) && !whyNotKeeper(pr, method);
 }
 
 // Why the keeper can't put a PR back itself, or null. Throws when GitHub is briefly unable to say.
@@ -1489,7 +1485,7 @@ function replaceIt(pr, base) {
 function mergeIt(pr, base, method) {
   const why = whyNotKeeper(pr, method);
   const settled = clashNotes(pr).length ? "If a comment here names a branch as already settled, its last commit shows how. " : "";
-  return `**How to settle it:** merge ${base} into this branch and push normally, never with force. ${settled}${pr.autoMergeRequest ? "Auto-merge is on already, so it's queued once its checks pass." : why ? `After that, ${queueIt(pr, why)}.` : "The merge keeper turns auto-merge back on once the conflict is gone, unless the pull request is on hold."}`;
+  return `**How to settle it:** merge ${base} into this branch and push normally, never with force. ${settled}${pr.autoMergeRequest ? "Auto-merge is on already, so it's queued once its checks pass." : why ? `After that, ${queueIt(pr, why)}.` : "The merge keeper turns auto-merge back on once you've pushed and the conflict is gone, unless the pull request is on hold."}`;
 }
 
 function offerText(pr, numbers) {
