@@ -205,7 +205,7 @@ function passedEverything(pr, now) {
 
 // GitHub's own queue drops a PR whose merge with those ahead fails. That one may be clean on its base, as ourostack/ouroboros#5887 was, so
 // the keeper puts it back like its own. After failed checks it does so only once somebody has pushed, because the change itself may be what fails,
-// or when a slow machine ran out of time and no test failed (#1438).
+// or, in the queues of SLOW_QUEUES, when a slow machine ran out of time and no test failed (#1438).
 const QUEUE_CONFLICT = ["merge_conflict", "invalid_merge_commit"];
 const QUEUE_DROP = [...QUEUE_CONFLICT, "failed_checks", "checks_timed_out"];
 const droppedBy = (pr, ...reasons) => {
@@ -242,7 +242,7 @@ function hadASlowBuild(pr, now, readLog) {
   const last = pr.lastMove?.nodes?.[0];
   if (last?.reason !== "failed_checks" || !last.beforeCommit || now - Date.parse(last.createdAt) > SLOW_BUILD_MS || !leftToKeeper(pr, now, ["failed_checks"])) return false;
   try {
-    return onlyRanOutOfTime(gql, pr.repository.nameWithOwner, last.beforeCommit.oid, readLog).length > 0;
+    return onlyRanOutOfTime(gql, pr.repository.nameWithOwner, last.beforeCommit.oid, { readLog }).length > 0;
   } catch (err) {
     if (passes(err)) throw err;
     console.log(`::warning title=slow build::couldn't read why the queue dropped ${label(pr)}: ${errorText(err).trim().split("\n")[0]}`);
@@ -386,7 +386,10 @@ export function setTransport(fn) {
 // gh sends -f as a string and -F as a typed value; an Int! variable (the PR number) fails as a string.
 export function ghArgs(query, vars) {
   const args = ["api", "graphql", "-f", `query=${query}`];
-  for (const [k, v] of Object.entries(vars)) args.push(typeof v === "number" ? "-F" : "-f", `${k}=${v}`);
+  for (const [k, v] of Object.entries(vars)) {
+    if (Array.isArray(v)) args.push(...v.flatMap((one) => ["-f", `${k}[]=${one}`]));
+    else args.push(typeof v === "number" ? "-F" : "-f", `${k}=${v}`);
+  }
   return args;
 }
 
