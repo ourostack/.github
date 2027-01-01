@@ -149,7 +149,7 @@ export function claimOn(comments, ended = new Map(), own = []) {
   }
   if (!held) return null;
   const waits = keptWaits(held.claims, own);
-  const wait = waits.map((one) => ({ ...one, until: Math.min(one.until, (one.thing && ended.get(thingKey(one.thing))) ?? Infinity) })).sort((a, b) => b.until - a.until)[0] ?? null;
+  const wait = waits.map((one) => ({ ...one, until: Math.min(one.until, (one.thing && ended.get(thingKey(one.thing))) ?? Infinity) })).sort((a, b) => b.until + b.grace - a.until - a.grace)[0] ?? null;
   return { session: held.session, at: held.at, since: held.since, wait, waits, unstarted: held.unstarted };
 }
 

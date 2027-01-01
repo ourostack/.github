@@ -941,7 +941,7 @@ for real in "a release: the first Desk release with #4776 in it" "a person: the 
   began; says 590 "$(waiting "Waiting for $real" 2027-01-15T12:00Z)"
   same "waiting for ${real%%:*} keeps a claim until its time" "claimed a" "$(standing)"
   same "to the second" "claimed a" "$(NOW=$((NOW + 4 * 3600)) standing)"
-  same "but no longer" "lapsed a" "$(NOW=$((NOW + 4 * 3600 + 60)) standing)"
+  same "but no longer" "lapsed a" "$(NOW=$((NOW + 4 * 3600 + 1)) standing)"
   began; says 590 "$(waiting "Waiting for $real" 2027-01-15T00:00Z)"; says 300 "$(waiting "Waiting for $real" 2027-01-15T12:00Z)"
   same "moved with nothing new, it doesn't" "lapsed a since 2027-01-14T22:00:00Z last-activity 2027-01-14T22:00:00Z" "$(ouro "" status "$ISSUE" 2>/dev/null | cut -d' ' -f1-4,7-)"
   says 290 "$(waiting "Waiting for $real" 2027-01-15T12:00Z "Checked: looked at 03:00, and it still isn't there.")"
@@ -1030,11 +1030,15 @@ same "nor does one that can't be read, when another has the issue" "lapsed b" "$
 began; things run 77 open; says 590 "$(waiting "Waiting for https://github.com/ourostack/example/Actions/Runs/77" 2027-01-15T12:00Z)"
 same "capitals in a run's link make no issue of it" "claimed a" "$(standing)"
 # One written before the rule keeps the time it had, and only that.
-NOW=1798905600 # 2027-01-02T16:00:00Z, four hours after it
-began; says 590 "$(waiting "Waiting for the author." 2027-01-02T18:00Z)"
+strict=$(sed -n 's/^waits_strict_from=\([0-9]*\).*/\1/p' "$script")
+minute() { jq -nr "$1 | todateiso8601 | .[:16] + \"Z\""; }
+NOW=$((strict + 4 * 3600))
+began; says 590 "$(waiting "Waiting for the author." "$(minute $((strict + 6 * 3600)))")"
 same "an older wait keeps its time" "claimed a" "$(standing)"
-says 60 "$(waiting "Waiting for the author." 2027-01-03T18:00Z)"
-same "but moving it needs the new words" "lapsed a" "$(standing)"
+same "and the two hours it had after it" "claimed a" "$(NOW=$((strict + 8 * 3600)) standing)"
+same "but no more" "lapsed a" "$(NOW=$((strict + 8 * 3600 + 1)) standing)"
+says 60 "$(waiting "Waiting for the author." "$(minute $((strict + 30 * 3600)))")"
+same "moving it needs the new words" "lapsed a" "$(NOW=$((strict + 8 * 3600 + 1)) standing)"
 NOW=1800000000
 
 # A push to a claimed pull request's own branch keeps the claim live, as one to a pull request that names it does.

@@ -83,7 +83,7 @@ The first line, with no space before it, names the one thing the work waits for,
 
 The second line gives your own UTC time. The claim then stands until that time, or until two hours after your last renewal or push if that is later, unless it's released or taken over first, so others see it's taken. Any other first line keeps nothing, and the claim lapses after two hours like any other: what your own worker or author owes you is no wait, because they may have gone. `gh ouro-pr claim --says` tells you when a wait doesn't count. A wait written before 12:00 UTC on 2 January 2027 keeps the time it had. If the reason is private, say only what a public reader needs. Do this only when nothing that's left can start; otherwise release what can. Someone who knows better can still take the issue over.
 
-When the time comes, look again within those two hours:
+Look again before the time comes, because others can take the issue once it has passed:
 
 - **It still waits:** move the time, and add a line `Checked: <what you looked at, and why it still isn't there>` that the claim hasn't had before. Without a new one, the earlier time stands. Only a claim [kept in git](#where-a-claim-is-kept) shows its earlier times, so in a claim comment this rests on you.
 - **The work goes on, or part of it does:** as its worker starts, run `gh ouro-pr claim <issue> --renew`, which leaves the wait out of the count. Then take both lines out, or give a new time for what still waits. Taking them out first makes the claim lapse at once. If `--renew` refuses, somebody else has the issue or it was released, so read it again.

@@ -688,9 +688,9 @@ later=$(at7 $((NOW + 172800)))
 waits_claim() { printf 'Claimed by session-a: building this now.\n\n%s\n%s\n\n<!-- ouro-claim: session-a -->' "${2-Waiting for a date: its coordinator hands it on then.}" "${1-Look again by: ${later%:00Z}Z}"; }
 stub ""; said7 0 "$(waits_claim)" | said
 same "a claim that waits is live two days on" "live|session-a" "$(holds7 $((NOW + 172800)))"
-same "and lapses when two hours pass after its time" "lapsed|session-a" "$(holds7 $((NOW + 172800 + 7201)))"
+same "and lapses a second after its time" "lapsed|session-a" "$(holds7 $((NOW + 172800 + 1)))"
 NOW=$((NOW + 90000)) expect 1 "nobody else can claim it meanwhile" ouro "$work/c1/clone" session-b claim 7
-check "they hear until when it's kept" outputs "It waits until $later, and is kept until then."
+check "they hear until when it's kept" outputs "It waits until $later at the latest, and is kept while it waits."
 check "and nothing is posted" lacks "--method POST"
 stub ""; said7 0 "$a_claims" | said
 same "an ordinary claim has lapsed by then" "lapsed|session-a" "$(holds7 $((NOW + 172800)))"
@@ -718,7 +718,7 @@ b_claims=$(marked "Claimed by session-b: building this now." "claim: session-b")
 a_releases=$(marked "Released by session-a." "claim-release: session-a")
 stub ""; { posted 0 2 "$(until_hour 48)"; posted 1 1 "$a_renews"; } | said
 same "a wait on the first claim still counts after a renewal" "live|session-a" "$(holds7 "$(hour 30)")"
-same "and is over two hours after its time" "lapsed|session-a" "$(holds7 "$(hour 51)")"
+same "and is over a second after its time" "lapsed|session-a" "$(holds7 $(($(hour 48) + 1)))"
 stub ""; { posted 0 0 "$a_claims"; posted 1 1 "$a_renews"; } | said
 same "without a wait a renewed claim lapses as before" "lapsed|session-a" "$(holds7 "$(hour 30)")"
 stub ""; { posted 0 2 "$(until_hour 48)"; posted 1 1 "$a_releases"; posted 2 2 "$a_claims"; } | said
@@ -844,7 +844,7 @@ taken 0 session-b "one handed on 40 minutes ago is no different" < <(said7 50 "$
 taken 1 session-a "one handed out minutes ago stays with its worker" < <(said7 5 "$run_claims")
 taken 1 session-a "one whose worker claimed it stays with it" < <(said7 50 "$run_claims"; said7 40 "$a_claims")
 taken 1 session-a "one somebody else would only hand out stays too" --handing-out < <(said7 40 "$run_claims")
-taken 1 session-a "one that waits for something stays too" < <(said7 40 "Claimed by session-a: $not_begun"$'\n\nWaiting on a decision.\nLook again by: '"$(at7 "$(hour 25)" | sed 's/:00Z$/Z/')"$'\n\n<!-- ouro-claim: session-a -->')
+taken 1 session-a "one that waits for something stays too" < <(said7 40 "Claimed by session-a: $not_begun"$'\n\nWaiting on a date: the decision is due then.\nLook again by: '"$(at7 "$(hour 25)" | sed 's/:00Z$/Z/')"$'\n\n<!-- ouro-claim: session-a -->')
 : >"$work/stub/status-pull"
 taken 1 session-a "a pull request's stays, for a cloud agent may be on it" < <(said7 40 "$run_claims")
 rm "$work/stub/status-pull"
@@ -952,7 +952,7 @@ check "and says what to do if that worker is gone" outputs "If nobody is buildin
 begins "a first claim that renews" "$a_claims" --renew $((NOW + 7200)) < <(said7 5 "$run_claims")
 begins "a first claim that renews in the last hour" "$a_claims" --renew $((NOW + 7200)) < <(said7 70 "$run_claims")
 begins "a first claim after a lapse" "$a_claims" "" $((NOW + 7200)) < <(said7 130 "$run_claims")
-begins "a first claim on one that waits" "$a_claims" "" "$(hour 26)" < <(said7 5 "Claimed by session-a: $not_begun"$'\n\nWaiting on a decision.\nLook again by: '"$(at7 "$(hour 25)" | sed 's/:00Z$/Z/')"$'\n\n<!-- ouro-claim: session-a -->')
+begins "a first claim on one that waits" "$a_claims" "" "$(hour 25)" < <(said7 5 "Claimed by session-a: $not_begun"$'\n\nWaiting on a date: the decision is due then.\nLook again by: '"$(at7 "$(hour 25)" | sed 's/:00Z$/Z/')"$'\n\n<!-- ouro-claim: session-a -->')
 begins "a run still looking after two hours" "$run_claims" --handing-out $((NOW + 7200)) < <(said7 130 "$run_claims")
 begins "a run that renews for a worker still to start" "$run_claims" --handing-out $((NOW + 7200)) --renew < <(said7 70 "$run_claims")
 begins "a run that renews for a worker that has started" "$a_renews" --handing-out $((NOW + 7200)) --renew < <(said7 70 "$a_claims")

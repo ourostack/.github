@@ -610,8 +610,8 @@ utc_when() {
 }
 
 # A claim with no sign of life for this long lapses. A sign of life is a push since the claim
-# to an open PR that references the issue, or to a branch linked on it (issue_events). A claim that says it waits until a time counts
-# that time as one too (waits_until), so whoever looks again then has these two hours to move it or finish.
+# to an open PR that references the issue, or to a branch linked on it (issue_events). A claim that waits for
+# one thing stands until that time too, but not for two hours more (claim_waits), so whoever holds it looks again before then.
 claim_lapse_seconds=7200
 # The first line of status --claim, "ouro-claim-reader <n>". It goes up whenever what decides the claim line changes (who holds a claim,
 # what counts as a sign of life, the lapse, or the line's words), so a program that reads twice can tell both came from the same rules.
@@ -1039,10 +1039,16 @@ issue_status() {
   esac
 }
 
+# Why a claim whose last sign of life is $1 has lapsed, from its events ($2): a wait that ended is no activity.
+lapsed_how() {
+  if awk -F'|' -v at="$1" '$1 == "waits" && $5 == at { found = 1 } END { exit !found }' <<<"$2"; then printf 'its wait ended at %s' "$1"
+  else printf 'no activity since %s' "$1"; fi
+}
+
 # When the claim whose last sign of life is $1 waits until that time and it's still to come, says so, for the end of a sentence about it.
 still_waits() {
   local now; now=$(now_epoch)
-  awk -F'|' -v at="$1" -v now="$now" '$1 == "waits" && $5 == at && $7 + 0 > now + 0 { found = 1 } END { exit !found }' <<<"$2" && printf ' It waits until %s, and is kept until then.' "$1"
+  awk -F'|' -v at="$1" -v now="$now" '$1 == "waits" && $5 == at && $7 + 0 > now + 0 { found = 1 } END { exit !found }' <<<"$2" && printf ' It waits until %s at the latest, and is kept while it waits.' "$1"
   return 0
 }
 
@@ -1815,6 +1821,7 @@ unstarted_since() {
   ! awk -F'|' -v first="$first" '$1 == "unread" || $1 == "push" && $4 + 0 >= first + 0 { found = 1 } END { exit !found }' <<<"$events" || return 0
   IFS='|' read -r _ _ since _ last <<<"$(claim_status "$(now_epoch)" "$claim_lapse_seconds" <<<"$events")"
   [ "$last" = "$since" ] || return 0
+  ! awk -F'|' -v now="$(now_epoch)" '$1 == "waits" && $7 + 0 >= now + 0 { found = 1 } END { exit !found }' <<<"$events" || return 0
   [ "$(gh api "repos/$1/issues/$2" --jq 'if .pull_request then "pull" else .state end' 2>/dev/null </dev/null)" = open ] || return 0
   printf '%s\n' "$first"
 }
@@ -2583,7 +2590,7 @@ check_claims() {
       continue
     fi
     if [ "$claim_state" = lapsed ]; then
-      say "the claim on #$n by $who lapsed (no activity since $last)."
+      say "the claim on #$n by $who lapsed ($(lapsed_how "$last" "$events"))."
       continue
     fi
     if [ "$take_over_set" = 1 ]; then
@@ -2755,14 +2762,14 @@ do_claim() {
       fi
       # Once it has lapsed, only a renewal is about the worker that had it: --handing-out is for the next one.
       if [ -n "$begun" ] && { [ "$handing_out" != 1 ] || [ "$renew_claim" = 1 ]; }; then opening="Claim renewed by $session: still working on this."; fi
-      if [ "$claim_state" = lapsed ]; then say "your claim on #$n lapsed (no activity since $last), so claiming it again renews it."
+      if [ "$claim_state" = lapsed ]; then say "your claim on #$n lapsed ($(lapsed_how "$last" "$events")), so claiming it again renews it."
       else say "your claim on #$n may have lapsed: its activity couldn't be read. Claiming it again renews it."; fi
     elif [ "$who" = "$session" ]; then :
     elif [ "$claim_state" = unknown ] && [ "$take_over_set" != 1 ]; then
       say "$who claimed #$n at $since ($url) and may still be on it, so nothing was claimed. Try again in a few minutes, or ask them."
       exit 1
     elif [ "$claim_state" = lapsed ]; then
-      say "the claim on #$n by $who lapsed (no activity since $last)."
+      say "the claim on #$n by $who lapsed ($(lapsed_how "$last" "$events"))."
       # One told to take it over anyway needn't look again.
       [ "$take_over_set" = 1 ] || judged="lapsed|$who"
     elif [ "$take_over_set" = 1 ]; then
