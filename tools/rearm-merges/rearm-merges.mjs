@@ -964,6 +964,7 @@ export function processPrs(open, args, opts = {}) {
         if (opts.dryRun) log(`would turn auto-merge back on for ${label(pr)}, which the queue dropped`);
         else {
           gql(ENABLE, { id: pr.id, m: "SQUASH", h: headline, b: body });
+          opts.putBack?.add(pr.id);
           log(`turned auto-merge back on for ${label(pr)}, which the queue dropped`);
         }
       } else if (readyWithoutAutoMerge(pr) && (args.has("--merge-ready") || wantsMergeWhenGreen(pr) || isPassedUpdate(pr, now))) {
@@ -1285,10 +1286,11 @@ const afterDrop = (pr, base, repo, how = `rebase onto \`${base}\`, resolve the c
 
 // ---- A PR whose commits a REBASE queue can't replay, though the branch as a whole is clean and GitHub calls it mergeable (#1433). ----
 
+const replayMarker = (head) => `<!-- ourostack:rearm-merges:replay:${head} -->`;
 // Told once for each head, because only a push can settle it.
 function sayReplay(entry, { commit, files }, { dryRun = false, log = console.log } = {}) {
   const { pullRequest: pr, repo, base } = entry;
-  const marker = `<!-- ourostack:rearm-merges:replay:${pr.headRefOid} -->`;
+  const marker = replayMarker(pr.headRefOid);
   const prior = gql(COMMENTS, { id: pr.id }).node?.comments?.nodes ?? [];
   if (prior.some((c) => c.body?.includes(marker))) return;
   const where = files.slice(0, 5).map((f) => `\`${f}\``).join(", ") + (files.length > 5 ? ` and ${files.length - 5} more` : "");
@@ -1476,7 +1478,10 @@ function droppedAt(pr) {
 // When the keeper last ended an offer of it.
 const endedAt = (pr) => Date.parse((pr.unlabelled?.nodes ?? []).findLast((e) => e?.label?.name === BOX_LABEL && e.actor?.login === KEEPER)?.createdAt) || 0;
 
-const isOutWithConflict = (pr, now) => pr.mergeable === "CONFLICTING" && (leftToKeeper(pr, now, QUEUE_DROP) || isShutOut(pr));
+// GitHub calls it mergeable, but the keeper found that the queue can't replay one of its commits, and nobody has pushed since. One that
+// fitted after all when main had moved, and was then dropped for failing its checks, is its writer's.
+const cantReplay = (pr, now) => pr.mergeable === "MERGEABLE" && keeperSaid(pr, replayMarker(headCommit(pr)?.oid)).length > 0 && leftToKeeper(pr, now);
+const isOutWithConflict = (pr, now) => (pr.mergeable === "CONFLICTING" && (leftToKeeper(pr, now, QUEUE_DROP) || isShutOut(pr))) || cantReplay(pr, now);
 
 // Whether settle.mjs may try it: out with a conflict, and nobody touched it in the last hour or is on it. An offer to a Dev Box stops nothing,
 // because a box that has begun shows in its claim. settle.mjs reads the claims on the PR itself, from git, just before it makes its own.
@@ -1685,6 +1690,7 @@ function offerText(pr, numbers, failed = false) {
   }
   return [
     pr.autoMergeRequest ? `**This conflicts with ${base}, so it can't get into the merge queue, even with auto-merge on. Nobody seems to be on it, so it's offered to a Dev Box.**`
+      : cantReplay(pr, Date.now()) ? `**This is out of the merge queue, which can't replay one of its commits on ${base}, and nobody seems to be on it, so it's offered to a Dev Box. An earlier comment names the commit and says how to settle it.**`
       : `**This is out of the merge queue and conflicts with ${base}, and nobody seems to be on it, so it's offered to a Dev Box.**`,
     offerSteps(pr, clashNotes(pr).length > 0),
   ].join("\n\n");
@@ -1801,7 +1807,7 @@ export function offerDropped(prs, { now = Date.now(), dryRun = false, log = cons
     const stale = offeredAt(pr) && labelled(pr, [BOX_LABEL]) && !keeperSaid(pr, SETTLED_FAILED_MARKER).some((c) => Date.parse(c.createdAt) > Date.parse(keeperSaid(pr, SETTLED_MARK).at(-1)?.createdAt));
     return (stale ? !showsSomebody(pr, signsFrom(pr, now), now) : isFree(pr, signsFrom(pr, now), news, now)) && isBroken(pr);
   };
-  const settled = (pr) => pr.isInMergeQueue ? building.has(pr.id) || clear.has(pr.id) || !clashNotes(pr).length : (pr.mergeable === "MERGEABLE" && isClaimed(pr) === false && [null, "fine"].includes(afterScript(pr)));
+  const settled = (pr) => pr.isInMergeQueue ? building.has(pr.id) || clear.has(pr.id) || !clashNotes(pr).length : (pr.mergeable === "MERGEABLE" && !cantReplay(pr, now) && isClaimed(pr) === false && [null, "fine"].includes(afterScript(pr)));
   const isOver = (pr) => settled(pr) || (pr.number % 6 === Math.floor(now / 600000) % 6 && Boolean(blockedBy(pr)));
   const over = offers.filter(isOver);
   for (const pr of over) {
@@ -1975,13 +1981,14 @@ function run() {
   printSkipped(queued.skipped);
   console.log(`${queued.dequeued} stuck merge-queue entr${queued.dequeued === 1 ? "y" : "ies"} dequeued.`);
   const prs = openPrs();
-  const { acted, failed, unmergeable, skipped } = processPrs(prs, args, opts);
+  const putBack = new Set(); // `prs` was read before, so it can't show this
+  const { acted, failed, unmergeable, skipped } = processPrs(prs, args, { ...opts, putBack });
   if (failed > 0) process.exitCode = 1;
   console.log(`${prs.length} open PRs checked, ${acted} needed action.`);
   printSkipped(skipped);
   const due = dueNow(prs, entries, clashes);
   const said = sayClashes(prs, clashes, { ...opts, due });
-  if (said.failed + offerDropped(prs, { ...opts, told: said.told, clashes, building: queued.building, clear, due }).failed > 0) process.exitCode = 1;
+  if (said.failed + offerDropped(prs.filter((pr) => !putBack.has(pr.id)), { ...opts, told: said.told, clashes, building: queued.building, clear, due }).failed > 0) process.exitCode = 1;
   if (rewordNotes(prs, opts).failed > 0) process.exitCode = 1;
   if (unmergeable.length > 0) {
     console.log(`\nSkipped ${unmergeable.length} unmergeable PR(s):`);
