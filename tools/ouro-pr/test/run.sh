@@ -3818,7 +3818,7 @@ case "$*" in
   "repo view "*) echo "${FAKE_REPO:-ourostack/example} main" ;;
   "pr view "*) echo "no pull requests found for branch \"$3\"" >&2; exit 1 ;;
   "pr list "*) echo "[]" ;;
-  "api repos/ourostack/example --jq .private") echo "${FAKE_PRIVATE:-false}" ;;
+  "api repos/ourostack/example --jq .private") echo "${FAKE_PRIVATE:-false}"; [ -z "${FAKE_LOSES_BODY:-}" ] || rm -f "$TMPDIR"/ouro-pr-body.* ;;
   *contents/tools/internal-names/check.mjs) cat "$NAMES_TOOLS/check.mjs" ;;
   *contents/tools/internal-names/hashes.txt) [ -z "${FAKE_NO_LIST:-}" ] || exit 1; printf 'made-up-app' | shasum -a 256 | cut -c1-64 ;;
 esac
@@ -3842,6 +3842,17 @@ GH
   refused "Add made-up-app" "the title"
   printf 'Fine here.\n\nSeen in made-up-app.\n' >"$tmp/body"
   refused "Add a thing" "the body (line 3)"
+  # housesitter#2091, 1 January 2027: on Windows with TMPDIR=C:\..., the body's own copy was looked for under the checkout, and not finding it
+  # was called an internal name, so a finished fix stayed unpublished for 13 hours.
+  eval "$(grep '^whole_path() ' "$script")"
+  for path in 'C:\Users\a\T/ouro-pr-body.x' 'd:/T/ouro-pr-body.x' '\\server\share/x' /tmp/x; do [ "$(whole_path "$path")" = "$path" ] || fail "$path became $(whole_path "$path")"; done
+  [ "$(whole_path body.md)" = "$PWD/body.md" ] || fail "body.md became $(whole_path body.md)"
+  grep -qxF 'body_file=$(whole_path "$body_file")' "$script" || fail "publishing doesn't ask whole_path where the body is"
+  printf 'Fine.\n' >"$tmp/body"; mkdir -p "$tmp/t"
+  if TMPDIR="$tmp/t" FAKE_LOSES_BODY=1 try "Add a thing"; then fail "a body nobody could read was let through"; fi
+  grep -qF "No name was found" "$tmp/out" || fail "a body it couldn't read isn't called that: $(cat "$tmp/out")"
+  if grep -q "is named in\|git push\|gh pr create" "$tmp/out"; then fail "a body it couldn't read is called an internal name, or got as far as a push"; fi
+  printf 'Seen in made-up-app.\n' >"$tmp/body"
   FAKE_PRIVATE=true try "Add a thing" || fail "a private repository was refused: $(cat "$tmp/out")"
   FAKE_REPO=o/r try "Add a thing" || fail "a repository outside ourostack was refused: $(cat "$tmp/out")"
   FAKE_NO_LIST=1 try "Add a thing" || fail "a list it couldn't read stopped the pull request: $(cat "$tmp/out")"
