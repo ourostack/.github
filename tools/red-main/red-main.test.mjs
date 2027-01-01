@@ -168,7 +168,7 @@ test("the table marks unreadable repos instead of showing green", () => {
 
 test("startup_failure and a system cancel are infra; a concurrency cancel by a newer push is not a failure", async () => {
   const runs = [run("a", "ci", "startup_failure", 0, 1, { id: 1 }), run("b", "ci", "cancelled", 10, 11, { id: 2 }), run("c", "ci", "success", 20, 25, { id: 3 })];
-  await markInfra("o/r", runs, async () => { throw new Error("no reads needed"); });
+  await markInfra("o/r", runs, async (path) => { if (path.includes("/runs/2/jobs?")) return { jobs: [] }; throw new Error(`no reads needed: ${path}`); });
   assert.equal(runs[0].infra, "startup_failure");
   const m = measure(runs, { since: at(0), now: at(100) });
   assert.deepEqual([m.redMinutes, m.episodes, m.infra], [0, 0, 1]);
@@ -527,4 +527,111 @@ test("main is red now for each workflow that failed on a push and hasn't passed 
   assert.deepEqual((await redNow("o/r", "main", get)).map((f) => [f.name, f.sha, f.at]), [["w5", "a", at(5)], ["w1", "b", at(25)]]);
   assert.ok(!asked.some((p) => p.includes("workflows/2/runs")), "a pass among main's newest runs isn't asked for again");
   assert.ok(asked.filter((p) => p.includes("/runs?")).every((p) => p.includes("branch=main&event=push")));
+});
+
+// ourostack/ouro-ui-apple's CI on 2a2a3f51f (run 52676112259, 2026-12-30): `swift test` failed at 04:48, every job after it stopped
+// or wasn't judged, and the run was cancelled at 07:25, hours after newer pushes.
+const STOP = "Stop here if this main run has already failed (#779)";
+const appleJobs = [
+  ["Build and test with Xcode 27 (main only)", "failure", "04:48:29", "swift test"],
+  ["Build with Xcode 27.0's SDKs (main only)", "failure", "06:00:29", STOP],
+  ["Build with Xcode 27.1's SDKs (main only)", "failure", "05:07:06", STOP],
+  ["What this change touches", "success", "04:24:53"],
+  ["lockfiles / public", "success", "04:24:56"],
+  ["Siri AI parts (Xcode 27.3 beta, compile only)", "failure", "06:04:36", STOP],
+  ["Gallery Release build, and its hitch probe (main, probe report only)", "failure", "06:41:00", STOP],
+  ["Gallery build for testing (free macos-26, Xcode 26)", "failure", "07:17:22", STOP],
+  ["Build, test, DocC and gallery (free macos-26, Xcode 26)", "failure", "06:40:47", STOP],
+  ["X-ray the fixture app (iOS 27.2 simulator, Xcode 27.2)", "failure", "06:11:48", STOP],
+  ["X-ray the fixture app (iOS 27.1 simulator, Xcode 27.1)", "failure", "06:11:38", STOP],
+  ["The README's first screen, as a new app (free macos-26)", "cancelled", "07:25:55"],
+  ["Public API against the last release (free macos-26)", "cancelled", "07:25:55"],
+  ["Ouro Feel fixture build for testing (free macos-26, Xcode 26)", "failure", "07:16:23", STOP],
+  ["X-ray the fixture app (macOS, Xcode to match the host)", "failure", "06:27:25", STOP],
+  ["two-phones / Fixture on two phones", "failure", "05:41:20", "Stop here if this main run has already failed"],
+  ["gallery-duo / Gallery on an iPhone Duo, folded (xcode-27, Xcode 27.1)", "failure", "05:20:57", "Stop here if this main run has already failed"],
+  ["two-phones-ios-27 / Fixture, iOS 27 on two phones", "success", "05:07:20"],
+  ["feel-phones", "skipped", "04:24:53"],
+  ["Core provenance", "success", "04:29:21"],
+  ["Ouro Feel catches every genre's bug (free macos-26, Xcode 26)", "failure", "07:16:35", "Every shard passed"],
+  ["Gallery UI tests, the component claims (free macos-26, Xcode 26)", "failure", "07:17:50", "Every shard passed"],
+  ["Remember which Mac suites passed", "success", "07:18:25"],
+].map(([name, conclusion, time, step], i) => ({ id: i + 1, name, conclusion, completed_at: `2026-12-30T${time}Z`, runner_id: conclusion === "cancelled" ? 0 : 5, steps: step ? [{ name: step, conclusion: "failure" }] : [] }));
+const appleRun = (id, sha, conclusion, created, updated) => ({ id, head_sha: sha, name: "CI", workflow_id: 1, path: ".github/workflows/ci.yml", event: "push", status: "completed", conclusion, run_attempt: 1, created_at: created, updated_at: updated, html_url: `https://github.com/o/r/actions/runs/${id}` });
+const appleCi = `jobs:
+  gallery-ui:
+    name: Gallery UI tests, the component claims (free macos-26, Xcode 26)
+    needs: [paths, gallery-shard]
+    if: always()
+    steps:
+      - name: Every shard passed
+        env:
+          SHARDS: \${{ needs.gallery-shard.result }}
+        run: test "$SHARDS" = success
+  probe:
+    name: A probe
+    continue-on-error: true
+    steps:
+      - name: Look
+        run: ./probe
+`;
+// A main whose runs are `runs` (newest first), each run's jobs in `jobs`.
+const appleGet = (runs, jobs, asked = []) => async (path) => {
+  asked.push(path);
+  const of = /actions\/runs\/(\d+)\/jobs/.exec(path)?.[1];
+  if (of) return { total_count: jobs[of].length, jobs: jobs[of] };
+  const note = /check-runs\/(\d+)\/annotations/.exec(path)?.[1];
+  if (note) {
+    const step = Object.values(jobs).flat().find((j) => j.id === Number(note)).steps[0]?.name ?? "";
+    const infra = step.startsWith("Stop here") ? "Not run: this main run had already failed (Build and test with Xcode 27 (main only)), so it can't be released." : null;
+    return [{ title: "", message: "Process completed with exit code 1." }, ...(infra ? [{ title: "infra", message: infra }] : [])];
+  }
+  if (path.endsWith("/logs")) return "ReferenceCaseTests.everyCasePasses failed";
+  if (path.includes("/contents/.github/workflows/ci.yml")) return { content: Buffer.from(appleCi).toString("base64") };
+  if (path.includes("/contents/")) return [{ path: ".github/workflows/ci.yml" }];
+  const status = /status=(\w+)/.exec(path)?.[1];
+  if (path.includes("/runs?")) return { workflow_runs: runs.filter((r) => !status || r.conclusion === status) };
+  return { state: "active" };
+};
+
+test("a run cancelled after one of its jobs had failed keeps main red, from when that job failed (#1142)", async () => {
+  const runs = [appleRun(3, "c", "cancelled", "2026-12-30T07:07:24Z", "2026-12-30T07:09:00Z"), appleRun(2, "b", "cancelled", "2026-12-30T04:05:25Z", "2026-12-30T07:25:55Z"), appleRun(1, "a", "success", "2026-12-29T20:17:00Z", "2026-12-29T21:00:00Z")];
+  const get = appleGet(runs, { 2: appleJobs, 3: appleJobs.map((j) => ({ ...j, conclusion: "cancelled" })) });
+  const red = await redNow("o/r", "main", get);
+  assert.deepEqual(red.map((f) => [f.workflow, f.sha, f.runId, new Date(f.at).toISOString()]), [[".github/workflows/ci.yml", "b", 2, "2026-12-30T04:48:29.000Z"]]);
+
+  const memo = {};
+  const m = measure(await markInfra("o/r", runs.map((r) => ({ ...r })), get, memo), { since: Date.parse("2026-12-30T00:00:00Z"), now: Date.parse("2026-12-30T07:48:29Z") });
+  assert.deepEqual([m.redMinutes, m.open?.url], [180, "https://github.com/o/r/actions/runs/2"]);
+  // What it found is remembered, for the days whose runs are kept.
+  const again = await markInfra("o/r", runs.map((r) => ({ ...r })), async (path) => { throw new Error(`read again: ${path}`); }, memo);
+  assert.equal(measure(again, { since: Date.parse("2026-12-30T00:00:00Z"), now: Date.parse("2026-12-30T07:48:29Z") }).redMinutes, 180);
+
+  const passed = [appleRun(4, "d", "success", "2026-12-30T08:00:00Z", "2026-12-30T09:00:00Z"), ...runs];
+  const asked = [];
+  assert.deepEqual(await redNow("o/r", "main", appleGet(passed, {}, asked)), []);
+  assert.ok(!asked.some((p) => p.includes("/jobs")), "a cancelled run from before the last pass isn't read");
+});
+
+test("a cancelled run is no failure when nothing in it failed on the code (#1142)", async () => {
+  const job = (name, conclusion, step, over = {}) => ({ id: 1, name, conclusion, completed_at: "2026-12-30T05:00:00Z", runner_id: 5, steps: step ? [{ name: step, conclusion: "failure" }] : [], ...over });
+  const red = async (jobs) => (await redNow("o/r", "main", appleGet([appleRun(3, "c", "cancelled", "2026-12-30T06:00:00Z", "2026-12-30T06:01:00Z"), appleRun(2, "b", "cancelled", "2026-12-30T04:00:00Z", "2026-12-30T06:00:00Z")], { 2: jobs, 3: [] }))).length;
+  const failed = job("Test", "failure", "swift test");
+  assert.equal(await red([failed]), 1);
+  const says = {
+    "only cancelled jobs": [job("Test", "cancelled")],
+    "jobs that stopped because the run had failed": appleJobs.filter((j) => j.steps[0]?.name.startsWith("Stop here") || j.conclusion === "cancelled"),
+    "a gate over jobs that were cancelled": [job("Test", "cancelled"), job("Gallery UI tests, the component claims (free macos-26, Xcode 26)", "failure", "Every shard passed")],
+    "a report-only job": [job("A probe", "failure", "Look")],
+    "a job that never got a machine": [{ ...failed, runner_id: 0 }],
+    "a failed job that passed when it was run again": [failed, job("Test", "success", null, { run_attempt: 2 })],
+  };
+  for (const [why, jobs] of Object.entries(says)) assert.equal(await red(jobs), 0, why);
+  assert.equal(await red([failed, job("Test", "cancelled", null, { run_attempt: 2 })]), 1, "run again, then cancelled");
+});
+
+test("a cancelled run whose jobs can't be read is never taken for a pass (#1142)", async () => {
+  const runs = [appleRun(2, "b", "cancelled", "2026-12-30T04:00:00Z", "2026-12-30T06:00:00Z")];
+  const get = appleGet(runs, {});
+  await assert.rejects(redNow("o/r", "main", async (path) => { if (path.includes("/jobs")) throw new Error("HTTP 503"); return get(path); }), /503/);
 });
