@@ -106,6 +106,31 @@ export function settleFile(texts, path, { mergiraf = "mergiraf" } = {}) {
   return null;
 }
 
+// Rust's functions, its tests among them, and in JavaScript whatever has a name and a callback, as `it("says hello", () => {` has.
+const NAMED = { rs: /\bfn\s+(\w+)/g, js: /(?<name>(["'`])(?:\\.|(?!\2)[^\\\n])+\2)\s*,\s*(?:\{[^{}]*\}\s*,\s*)?(?:async\b\s*)?(?:\(|function\b|\w+\s*=>)/g };
+function named(text, path) {
+  const count = new Map();
+  for (const found of text.matchAll(NAMED[path.endsWith(".rs") ? "rs" : "js"])) {
+    const name = found.groups?.name ?? found[1];
+    count.set(name, (count.get(name) ?? 0) + 1);
+  }
+  return count;
+}
+
+// A merge that loses a test passes every other check. So by name, not number: what either side added is there, what one took out isn't, and
+// nothing is there twice. Returns the first name that's wrong.
+export function wrongNames([base, ours, theirs], merged, path) {
+  if (!/\.(rs|[cm]?[jt]sx?)$/.test(path)) return null;
+  const [was, o, t, is] = [base, ours, theirs, merged].map((text) => named(text, path));
+  for (const name of new Set([...was.keys(), ...o.keys(), ...t.keys(), ...is.keys()])) {
+    const [b, x, y, n] = [was, o, t, is].map((count) => count.get(name) ?? 0);
+    // Both may have added the same one, which is then there once or twice, or taken out the same one, which is then gone once.
+    const least = Math.max(0, Math.min(x + y - b, Math.max(x, y))), most = Math.max(0, x + y - b, x === y || (x < b && y < b) ? Math.min(x, y) : 0);
+    if (n < least || n > most) return name;
+  }
+  return null;
+}
+
 // The tree of `head` merged onto `base` in the repository at `dir`, with what was in conflict settled, or why not.
 export function settleTree(dir, base, head, options) {
   const git = (args, more) => run("git", ["-C", dir, ...args], more);
@@ -138,6 +163,8 @@ export function settleTree(dir, base, head, options) {
     const texts = [1, 2, 3].map((n) => must(["cat-file", "blob", sides[n].oid]));
     const text = texts.some((t) => t.includes("\0") || t.includes("\uFFFD")) ? null : settleFile(texts, path, options);
     if (text === null) return { why: `a conflict in ${path} has no one answer` };
+    const wrong = wrongNames(texts, text, path);
+    if (wrong) return { why: `the answer for ${path} would lose, double or bring back ${wrong}` };
     const mode = (sides[2].mode === sides[1].mode ? sides[3] : sides[2]).mode;
     entries.push(`${mode} ${must(["hash-object", "-w", "--stdin"], { input: text }).trim()}\t${path}\0`);
   }

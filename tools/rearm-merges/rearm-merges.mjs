@@ -29,7 +29,7 @@ import { BUILDING, baseConflictChecker, isKnownClean } from "./base-conflicts.mj
 import { queueClashes } from "./queue-clashes.mjs";
 import { MARKER as OWN_TESTS_MARKER, UNSAY, onlyRanOutOfTime, removeOwnFailures } from "./own-tests.mjs";
 import { comparePath, hasNewVersion, isWorkflow, versionsQuery } from "./new-workflow.mjs";
-import { isExtraRun } from "./retry-note.mjs";
+import { isExtraRun, isOurMerge, retryNote } from "./retry-note.mjs";
 
 export const ORG = process.env.REARM_ORG ?? "ourostack";
 export const KEEPER = "ouro-merge-keeper";
@@ -230,7 +230,7 @@ function leftToKeeper(pr, now, reasons = pushedAt(pr) > Date.parse(pr.lastMove?.
   const since = out - 5 * 60 * 1000;
   return !keeperSaid(pr, OWN_TESTS_MARKER).some((c) => Date.parse(c.createdAt) >= since);
 }
-const keeperSaid = (pr, marker) => (pr.comments?.nodes ?? []).filter((c) => c.author?.login === KEEPER && c.body?.includes(marker));
+const keeperSaid = (pr, marker) => (pr.comments?.nodes ?? []).filter((c) => c.author?.login === KEEPER && (marker instanceof RegExp ? marker.test(c.body ?? "") : c.body?.includes(marker)));
 
 // A commit can be older than its push, so its first checks and a force push count as well.
 const pushedAt = (pr) => Math.max(...[headCommit(pr)?.committedDate, headCommit(pr)?.checkSuites?.nodes?.[0]?.createdAt, pr.forcePushed?.nodes?.[0]?.createdAt].filter(Boolean).map((at) => Date.parse(at)));
@@ -1421,6 +1421,8 @@ const SIGN_MS = 2 * 60 * 60 * 1000;
 // and the newest first, ones in the middle waited for ever: ourostack/ouroboros#5776 had 16 older and 10 newer on 1 January 2027.
 const OFFER_AT_ONCE = 10;
 const BOX_LABEL = "dev-box";
+const SETTLED_MARK = /<!-- ouro-settled: ([0-9a-f]+) -->/;
+const SETTLED_FAILED_MARKER = "<!-- ourostack:rearm-merges:settled-failed -->";
 const OFFERED_MARKER = "<!-- ourostack:rearm-merges:offered -->";
 const PAUSED_MARKER = "<!-- ourostack:rearm-merges:paused -->";
 export const HOLD_LABEL = /^(hold|on-hold|waiting|blocked|probe)\b/i;
@@ -1471,6 +1473,9 @@ function droppedAt(pr) {
   return out > (Date.parse(pr.joined?.nodes?.[0]?.createdAt) || 0) ? out : NaN;
 }
 
+// When the keeper last ended an offer of it.
+const endedAt = (pr) => Date.parse((pr.unlabelled?.nodes ?? []).findLast((e) => e?.label?.name === BOX_LABEL && e.actor?.login === KEEPER)?.createdAt) || 0;
+
 const isOutWithConflict = (pr, now) => pr.mergeable === "CONFLICTING" && (leftToKeeper(pr, now, QUEUE_DROP) || isShutOut(pr));
 
 // Whether settle.mjs may try it: out with a conflict, and nobody touched it in the last hour or is on it. An offer to a Dev Box stops nothing,
@@ -1488,9 +1493,32 @@ function lies(pr, now) {
   const touched = touchedAt(pr), moved = Date.parse(pr.lastMove?.nodes?.[0]?.createdAt) || 0;
   if (now - (settlesItself(pr) ? Math.max(touched, moved) : touched) < QUIET_MS) return false;
   // What makes it news since the last offer: a push, a drop, auto-merge turned on, or the keeper ending that offer because the conflict was gone.
-  const ended = (pr.unlabelled?.nodes ?? []).findLast((e) => e?.label?.name === BOX_LABEL && e.actor?.login === KEEPER);
-  return isFree(pr, signsFrom(pr, now), Math.max(touched, moved, Date.parse(ended?.createdAt) || 0), now);
+  return isFree(pr, signsFrom(pr, now), Math.max(touched, moved, endedAt(pr)), now);
 }
+
+// How one is doing whose conflict settle.mjs settled, for as long as nobody else has pushed to it: "failed" when a required check did, or the
+// queue took it out again and the keeper won't put it back. Its conflict is gone, so nothing else would ever offer it. "running" while its checks
+// are, "fine" otherwise, and null for any other PR. The keeper's own merge of main into it, for another run, leaves it what the script made.
+// Only one with a failed check takes a read.
+export function sinceSettled(pr, now) {
+  const note = keeperSaid(pr, SETTLED_MARK).at(-1);
+  const made = SETTLED_MARK.exec(note?.body)?.[1];
+  const ours = made && (headCommit(pr)?.oid === made || (isOurMerge(headCommit(pr)) && retryNote(pr)?.commit === made));
+  if (!ours || pr.isDraft || pr.isInMergeQueue || pr.mergeable !== "MERGEABLE" || standingWaits(pr).length) return null;
+  // Somebody took it out themselves, or turned its auto-merge off.
+  const last = pr.lastMove?.nodes?.[0];
+  if (last?.__typename === "AutoMergeDisabledEvent") return null;
+  if (!pr.autoMergeRequest && Date.parse(last?.createdAt) > Date.parse(note.createdAt)) {
+    return droppedBy(pr, ...QUEUE_DROP) ? (owedAutoMerge(pr, now) ? "running" : "failed") : null;
+  }
+  const state = headCommit(pr)?.statusCheckRollup?.state;
+  if (!["FAILURE", "ERROR"].includes(state)) return state === "SUCCESS" ? "fine" : "running";
+  const read = withRequiredContexts(pr);
+  return hasUnfinishedChecks(read) ? "running" : failedChecks(read).length ? "failed" : "fine";
+}
+
+// Since when that's news: the script's push, the queue taking it out, or the keeper ending an offer.
+const settledNews = (pr) => Math.max(Date.parse(keeperSaid(pr, SETTLED_MARK).at(-1)?.createdAt) || 0, droppedAt(pr) || 0, endedAt(pr));
 
 // Which queued PRs with a conflict are worth a worker's time now. A third of these conflicts come to nothing (#1156), so one waits until
 // the one ahead is being built. In ouroboros 90% of those merged, half of them more than 3.7 hours after their first build began (113
@@ -1645,9 +1673,16 @@ function mergeIt(pr, base, method) {
   return `**How to settle it:** merge ${base} into this branch and push normally, never with force. ${settled}${pr.autoMergeRequest ? "Auto-merge is on already, so it's queued once its checks pass." : why ? `After that, ${queueIt(pr, why)}.` : "The merge keeper turns auto-merge back on once you've pushed and the conflict is gone, unless the pull request is on hold."}`;
 }
 
-function offerText(pr, numbers) {
+function offerText(pr, numbers, failed = false) {
   const base = `\`${pr.baseRefName ?? "main"}\``;
   if (pr.isInMergeQueue) return clashOffer(pr, numbers);
+  if (failed) {
+    return [
+      "**A script settled this pull request's conflict, and it still isn't back in the merge queue: a required check failed, or the queue took it out. Nobody seems to be on it, so it's offered to a Dev Box.**",
+      `**If you're on it,** run \`gh ouro-pr claim https://github.com/${pr.repository.nameWithOwner}/issues/${pr.number}\`, and no box takes it.`,
+      `**If you're the one who takes it:** claim it, then read what failed. Compare the branch with the commit the script's comment names, which is how it was before: the script may have settled the conflict wrongly, so what failed needn't be this change's own fault. Keep this pull request, fix it on its branch and push, then run \`gh ouro-pr merge https://github.com/${pr.repository.nameWithOwner}/pull/${pr.number}\`.`,
+    ].join("\n\n") + `\n\n${SETTLED_FAILED_MARKER}\n${OFFERED_MARKER}`;
+  }
   return [
     pr.autoMergeRequest ? `**This conflicts with ${base}, so it can't get into the merge queue, even with auto-merge on. Nobody seems to be on it, so it's offered to a Dev Box.**`
       : `**This is out of the merge queue and conflicts with ${base}, and nobody seems to be on it, so it's offered to a Dev Box.**`,
@@ -1745,13 +1780,28 @@ export function offerDropped(prs, { now = Date.now(), dryRun = false, log = cons
   };
   // Whether somebody claimed it since it was offered, or undefined when its claims can't be read: then the offer stays.
   const isClaimed = (pr) => {
-    const since = (said) => said.some((c) => Date.parse(c.createdAt) > offeredAt(pr) && /<!-- ouro-claim: /.test(c.body));
+    const since = (said) => said.some((c) => Date.parse(c.createdAt) > offeredAt(pr) && /<!-- ouro-claim: /.test(c.body) && !(SCRIPT_NOTE.test(c.body) && keeperSaid(pr, SETTLED_MARK).length));
     return since(comments(pr)) || tryOn(pr, () => since(claims(pr.repository.nameWithOwner, pr.number)));
   };
   // The offer has done its work once the PR is queued again, or somebody settled the conflict before any box claimed it. A worker who
-  // claimed it may stop before the checks pass, and then the next one needs the label. So it does after settle.mjs, which always stops there.
+  // claimed it may stop before the checks pass, and then the next one needs the label. The script's own claim is no
+  // worker's: afterScript says how that one is doing.
   // While a queued PR waits behind one it conflicts with, the offer stands until GitHub builds it after all, or it conflicts with nothing ahead any more.
-  const settled = (pr) => pr.isInMergeQueue ? building.has(pr.id) || clear.has(pr.id) || !clashNotes(pr).length : (pr.mergeable === "MERGEABLE" && isClaimed(pr) === false);
+  // One the script settled keeps its offer until its checks have passed, and while they can't be read.
+  const sinceScript = new Map();
+  const afterScript = (pr) => {
+    if (!sinceScript.has(pr.id)) sinceScript.set(pr.id, tryOn(pr, () => sinceSettled(pr, now), { reads: true }));
+    return sinceScript.get(pr.id);
+  };
+  const isBroken = (pr) => afterScript(pr) === "failed";
+  // Offered an hour after the last push or drop, like the others. One that still has the offer of its conflict is told what changed.
+  const needsBox = (pr) => {
+    const news = settledNews(pr);
+    if (!news || now - Math.max(touchedAt(pr), droppedAt(pr) || 0) < QUIET_MS) return false;
+    const stale = offeredAt(pr) && labelled(pr, [BOX_LABEL]) && !keeperSaid(pr, SETTLED_FAILED_MARKER).some((c) => Date.parse(c.createdAt) > Date.parse(keeperSaid(pr, SETTLED_MARK).at(-1)?.createdAt));
+    return (stale ? !showsSomebody(pr, signsFrom(pr, now), now) : isFree(pr, signsFrom(pr, now), news, now)) && isBroken(pr);
+  };
+  const settled = (pr) => pr.isInMergeQueue ? building.has(pr.id) || clear.has(pr.id) || !clashNotes(pr).length : (pr.mergeable === "MERGEABLE" && isClaimed(pr) === false && [null, "fine"].includes(afterScript(pr)));
   const isOver = (pr) => settled(pr) || (pr.number % 6 === Math.floor(now / 600000) % 6 && Boolean(blockedBy(pr)));
   const over = offers.filter(isOver);
   for (const pr of over) {
@@ -1765,7 +1815,7 @@ export function offerDropped(prs, { now = Date.now(), dryRun = false, log = cons
   const toldAt = (pr) => told.has(pr.id) ? now : clashes.has(pr.id) ? Date.parse(clashNotes(pr).at(-1)?.createdAt) : NaN;
   // One whose auto-merge was turned on after the queue dropped it has waited since the drop.
   const since = (pr) => pr.isInMergeQueue ? toldAt(pr) : droppedAt(pr) || Date.parse(pr.lastMove?.nodes?.[0]?.createdAt);
-  const lying = prs.filter((pr) => !building.has(pr.id) && !clear.has(pr.id) && repos.includes(pr.repository?.nameWithOwner) && (lies(pr, now) || clashesNow(pr, toldAt(pr), due, now))).sort((a, b) => isUrgent(b) - isUrgent(a) || since(a) - since(b));
+  const lying = prs.filter((pr) => !building.has(pr.id) && !clear.has(pr.id) && repos.includes(pr.repository?.nameWithOwner) && (lies(pr, now) || clashesNow(pr, toldAt(pr), due, now) || needsBox(pr))).sort((a, b) => isUrgent(b) - isUrgent(a) || since(a) - since(b));
   for (const pr of lying) {
     if (spent) break;
     if (offered.length >= OFFER_AT_ONCE) {
@@ -1782,14 +1832,14 @@ export function offerDropped(prs, { now = Date.now(), dryRun = false, log = cons
       if (!dryRun) {
         gql(LABEL, { id: pr.id, l: id });
         try {
-          gql(COMMENT, { id: pr.id, b: offerText(pr, due.get(pr.id)) });
+          gql(COMMENT, { id: pr.id, b: offerText(pr, due.get(pr.id), isBroken(pr)) });
         } catch (err) {
           gql(UNLABEL, { id: pr.id, l: id });
           throw err;
         }
       }
       offered.push(pr);
-      log(`${dryRun ? "would offer" : "offered"} ${label(pr)} to a Dev Box: ${pr.isInMergeQueue ? "queued behind one it conflicts with" : pr.autoMergeRequest ? "auto-merge is on, but it conflicts" : `out of the queue since ${new Date(since(pr)).toISOString()}`}, and nobody is on it`);
+      log(`${dryRun ? "would offer" : "offered"} ${label(pr)} to a Dev Box: ${pr.isInMergeQueue ? "queued behind one it conflicts with" : isBroken(pr) ? "a script settled it, and it failed after that" : pr.autoMergeRequest ? "auto-merge is on, but it conflicts" : `out of the queue since ${new Date(since(pr)).toISOString()}`}, and nobody is on it`);
     });
   }
   if (lying.length) log(`${lying.length} PR(s) conflict and had no offer; ${offered.length} got one now, beside ${offers.length - over.length} offered before.`);
@@ -1809,6 +1859,7 @@ export function asWordedNow(pr, said, createdAt) {
   if (pr.mergeQueue?.configuration?.mergeMethod !== "REBASE") return body;
   const clash = CLASHES.exec(body)?.[1].split(",").map(Number);
   if (clash) return clashText(pr, clash, body.includes("This one is urgent"));
+  if (body.includes(SETTLED_FAILED_MARKER)) return body;
   if (body.includes(OFFERED_MARKER)) {
     if (!body.startsWith(OFFERED_IN_QUEUE)) return `${body.split("\n\n")[0]}\n\n${offerSteps(pr, body.includes("as already settled"))}`;
     // The first ones didn't say which to bring in: all that the note of the conflict above them names.

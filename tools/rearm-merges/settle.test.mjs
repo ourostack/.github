@@ -4,7 +4,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { after, test } from "node:test";
-import { settleHunk, settleImports, settleTree } from "./merge-words.mjs";
+import { settleHunk, settleImports, settleTree, wrongNames } from "./merge-words.mjs";
 import { mayTryToSettle, offerDropped, setTransport } from "./rearm-merges.mjs";
 import { REPO, SESSION, claimText, finish, make, pick, readClaims, releaseText, repository, triedBefore, writeClaim } from "./settle.mjs";
 
@@ -121,6 +121,7 @@ test("a dropped pull request nobody has is claimed, tried, pushed on its own bra
   assert.match(at.git("log", "-1", "--format=%B", "refs/ouro-claims/7"), /<!-- ouro-claim-release: conflict-script -->/);
   assert.equal(wrote.length, 1);
   assert.ok(wrote[0].includes(at.head), "says where the branch was");
+  assert.ok(wrote[0].includes(`<!-- ouro-settled: ${settled} -->`), "and what the script made");
 });
 
 test("one that fails its tests is left as it was, released, and not tried again until somebody pushes", () => {
@@ -219,6 +220,81 @@ test("the offer stays after the script settled it, in case its checks fail, unti
     offerDropped([pull("c", { id: "P", mergeable: "MERGEABLE", isInMergeQueue, ...offered })], { now, log() {}, repos: [REPO] });
     assert.equal(wrote.filter((query) => query.includes("removeLabels")).length, ended);
   }
+});
+
+test("a merge that loses, doubles or brings back a test is refused, by its name", () => {
+  const rust = (...names) => names.map((name) => `#[test]\nfn ${name}() {}\n`).join("");
+  const js = (...names) => names.map((name) => `  it("${name}", async () => {})\n`).join("");
+  for (const [make, path] of [[rust, "a.rs"], [js, "src/a.test.ts"]]) {
+    const wrong = (merged) => wrongNames([make("a", "gone"), make("a", "gone", "main"), make("a", "pr")], make(...merged), path)?.replace(/"/g, "") ?? null;
+    assert.equal(wrong(["a", "main", "pr"]), null);
+    assert.equal(wrong(["a", "main"]), "pr", "one lost");
+    assert.equal(wrong(["a", "main", "other"]), "pr", "one lost and another there, so the number is the same");
+    assert.equal(wrong(["a", "a", "main", "pr"]), "a", "one doubled");
+    assert.equal(wrong(["a", "gone", "main", "pr"]), "gone", "one the pull request took out");
+  }
+  assert.equal(wrongNames(["", "it.each([1])('says \\'hi\\' %s', { timeout: 1 }, (n) => {})", ""], "", "a.test.ts"), "'says \\'hi\\' %s'");
+  assert.equal(wrongNames(["fn a", "", ""], "", "a.md"), null);
+  const three = rust("new", "new", "new");
+  assert.equal(wrongNames([three, rust("new"), rust("new", "new")], rust("new"), "a.rs"), null, "both took out the same one");
+});
+
+test("one the script settled is offered when a check fails after that, and not before", () => {
+  const made = "c".repeat(40), other = "d".repeat(40);
+  const note = (hours) => ({ author: { login: "ouro-merge-keeper" }, body: `Settled.\n\n<!-- ouro-settle: ${"b".repeat(40)} yes -->\n<!-- ouro-settled: ${made} -->`, createdAt: ago(hours) });
+  const keeperSays = (body, hours) => ({ author: { login: "ouro-merge-keeper" }, body, createdAt: ago(hours) });
+  const said = (...nodes) => ({ comments: { totalCount: nodes.length, nodes } });
+  const checks = (...conclusions) => ({ state: conclusions.includes("FAILURE") ? "FAILURE" : conclusions.includes(null) ? "PENDING" : "SUCCESS", contexts: { pageInfo: {}, nodes: conclusions.map((conclusion, i) => ({ name: `c${i}`, isRequired: true, conclusion, startedAt: ago(1) })) } });
+  const offer = (more = {}, rollup = checks("FAILURE"), head = {}, unread = false) => {
+    const wrote = [];
+    setTransport((query, vars) => {
+      if (query.startsWith("GET")) return [];
+      if (query.startsWith("mutation")) return wrote.push(vars.b ?? (query.includes("removeLabels") ? "label off" : "label on")), {};
+      if (query.includes("isRequired") && unread) throw new Error("Resource not accessible");
+      if (query.includes("isRequired")) return { node: { commits: { nodes: [{ commit: { statusCheckRollup: rollup } }] } } };
+      return query.includes("label(name") ? { repository: { label: { id: "L" } } } : { node: { timelineItems: { nodes: [] } } };
+    });
+    // The force push is seen a little after the note, as GitHub may date it.
+    const pr = pull(made, { id: "P", mergeable: "MERGEABLE", autoMergeRequest: { mergeMethod: "REBASE" }, ...said(note(2)), forcePushed: { nodes: [{ createdAt: ago(1.99) }] },
+      commits: { nodes: [{ commit: { oid: made, committedDate: ago(2.1), statusCheckRollup: { state: rollup.state }, ...head } }] },
+      lastMove: { nodes: [{ __typename: "AutoMergeEnabledEvent", createdAt: ago(1.9) }] }, timelineItems: { nodes: [{ createdAt: ago(3) }] }, ...more });
+    offerDropped([pr], { now, log() {}, repos: [REPO] });
+    return wrote;
+  };
+  const [on, text] = offer();
+  assert.equal(on, "label on");
+  assert.match(text, /A script settled this pull request's conflict, and it still isn't back/);
+
+  const out = (reason, login) => ({ autoMergeRequest: null, lastMove: { nodes: [{ __typename: "RemovedFromMergeQueueEvent", createdAt: ago(1.5), reason, actor: { login } }] }, timelineItems: { nodes: [{ createdAt: ago(1.5) }] } });
+  assert.equal(offer(out("failed_checks", "github-merge-queue"), checks("SUCCESS")).length, 2, "the queue took it out again");
+  const retry = said(note(2), keeperSays(`Retried.\n<!-- ourostack:fixed-on-main ${JSON.stringify({ outcome: "updated", from: made, commit: made })} -->`, 1.5));
+  const merged = { oid: other, author: { name: "ouro-merge-keeper[bot]" }, parents: { totalCount: 2, nodes: [{ oid: made }] } };
+  assert.equal(offer(retry, checks("FAILURE"), merged).length, 2, "the keeper merged main into it, and it failed again");
+
+  const refused = said(...retry.comments.nodes, keeperSays(`Not again.\n<!-- ourostack:fixed-on-main ${JSON.stringify({ outcome: "refused", from: other, commit: made })} -->`, 1.2));
+  assert.equal(offer(refused, checks("FAILURE"), merged).length, 2, "and the keeper couldn't try once more");
+
+  for (const [why, ...args] of [
+    ["its checks passed", {}, checks("SUCCESS")],
+    ["one still runs", {}, checks("FAILURE", null)],
+    ["it was settled less than an hour ago", { ...said(note(0.5)), forcePushed: { nodes: [{ createdAt: ago(0.5) }] } }],
+    ["somebody pushed since", {}, checks("FAILURE"), { oid: other }],
+    ["it's queued", { isInMergeQueue: true }],
+    ["GitHub doesn't know yet whether it conflicts", { mergeable: "UNKNOWN" }],
+    ["its owner took it out", out("manual", "somebody")],
+    ["its owner turned auto-merge off", { autoMergeRequest: null, lastMove: { nodes: [{ __typename: "AutoMergeDisabledEvent", createdAt: ago(1.5) }] } }],
+    ["the script never touched it", said()],
+  ]) assert.deepEqual(offer(...args), [], why);
+
+  const labelled = (hours) => ({ labels: { nodes: [{ name: "dev-box" }] }, labelled: { nodes: [{ label: { name: "dev-box" }, actor: { login: "ouro-merge-keeper" }, createdAt: ago(hours) }] } });
+  const told = said(note(2), keeperSays("<!-- ourostack:rearm-merges:settled-failed -->\n<!-- ourostack:rearm-merges:offered -->", 0.5));
+  assert.deepEqual(offer({ ...labelled(0.5), ...told }), [], "the offer stays while it's broken, and is made once");
+  assert.deepEqual(offer({ ...labelled(0.5), ...told }, checks("FAILURE", null)), [], "and while a check runs again");
+  assert.deepEqual(offer({ ...labelled(0.5), ...told }, checks("FAILURE"), {}, true), [], "and while its checks can't be read");
+  assert.deepEqual(offer({ ...labelled(0.5), ...told }, checks("SUCCESS")), ["label off"]);
+  assert.match(offer(labelled(3))[1], /A script settled/, "one that still has the offer of its conflict is told");
+  const ended = { ...told, unlabelled: { nodes: [{ label: { name: "dev-box" }, actor: { login: "ouro-merge-keeper" }, createdAt: ago(0.2) }] } };
+  assert.equal(offer(ended).length, 2, "one that failed again after its offer ended is offered again");
 });
 
 test("the workflow gives no token to the job that runs a pull request's code", () => {
