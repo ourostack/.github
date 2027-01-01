@@ -226,7 +226,7 @@ const neededOnTop = (failed) => (isTest(failed) ? FAILURES_ON_TOP : 1);
 // The first PR in the queue whose own change fails something (`what`): it failed here, failed again in enough builds on top, and no
 // build ahead failed on it. It counts in whichever job it turns up: a queue build stops its other jobs at the first failure, and
 // each system tests in its own slices, so the same failure shows in different jobs (#1395). One of those jobs has to have passed
-// in the build directly ahead (or on main's commit), and none in a build on top. A build that skipped a job proves nothing: its
+// in the build directly ahead (or on main's commit), and none in this build or one on top. A build that skipped a job proves nothing: its
 // change can still be what breaks it. The pass has to be newer than the last removal too. Otherwise a job that starts failing for
 // everybody would take out one PR after another, each blamed by a pass from before the trouble. A test `known` to fail by chance
 // blames nobody: one took out #5150 and #5337, which had done nothing wrong.
@@ -262,7 +262,7 @@ export function failsItsOwnTests(repository, counts, what, removed = () => false
         const again = onTop.map((g) => ({ number: g.pullRequest.number, keys: failedOn(g.jobs, failed) })).filter((g) => g.keys.length);
         if (again.length < neededOnTop(failed)) continue;
         const keys = [...new Set([...failedOn(group.jobs, failed), ...again.flatMap((g) => g.keys)])];
-        if (onTop.some((g) => passIn(g.jobs, keys))) continue;
+        if ([group, ...onTop].some((g) => passIn(g.jobs, keys))) continue;
         // The nearest one, so that a job failing for everybody costs only one its place here too.
         const passed = builds.map((jobs) => passIn(jobs, keys)).find(Boolean), passedAhead = Boolean(passIn(builds[0], keys));
         if (!passed || removed(passed.at) || (!passedAhead && !adds(group.pullRequest, failed))) continue;

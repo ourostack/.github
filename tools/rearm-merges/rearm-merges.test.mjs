@@ -2886,6 +2886,7 @@ test("a test counts by its name, whatever job ran it (#1395)", () => {
   assert.equal(judge(queue.slice(0, 2)), null, "a test can fail twice by chance");
   assert.equal(judge(queue, { [`6240 ${windows5}`]: other }), null);
   assert.equal(judge([...queue, [6241, { [windows5]: "SUCCESS" }]]), null, "it passed with the change in it, in the other job");
+  assert.equal(judge([[6200, { ...green, ...win }], [6228, on], [6232, on], [6240, on]], { [`6200 ${windows5}`]: guest, [`6232 ${ubuntu}`]: guest, [`6240 ${ubuntu}`]: guest }), null, "the first one's own build passed the job that fails behind it");
   // #5814 lost its place to a test that had failed further ahead too, and passed in between.
   assert.equal(judge([[6200, win], [6201, green], ...queue], { [`6200 ${windows5}`]: guest }), null, "it failed ahead too");
 });
