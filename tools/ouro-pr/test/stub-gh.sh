@@ -20,6 +20,12 @@ gh_jq() { # gh_jq <filter> [file]
 if [ -f "$STUB_DIR/refuse" ] && [[ "$*" =~ $(cat "$STUB_DIR/refuse") ]]; then cat "$STUB_DIR/refuse-says" >&2 2>/dev/null || echo "API rate limit already exceeded" >&2; exit 1; fi
 # A $STUB_DIR/stall file holds part of a call that isn't answered for a minute.
 if [ -f "$STUB_DIR/stall" ] && [[ "$*" == *"$(cat "$STUB_DIR/stall")"* ]]; then sleep 60; exit 1; fi
+# A "thing-issue-12" or "thing-run-77" file has what GitHub says of what a claim waits for.
+if [[ "$*" =~ ^api\ repos/ourostack/example/(issues|actions/runs)/([0-9]+)\ --jq\ if\ [.]stat(e|us)\ ==\ .*(closed_at|updated_at) ]]; then
+  kind=issue; [ "${BASH_REMATCH[1]}" = issues ] || kind=run
+  [ -f "$STUB_DIR/thing-$kind-${BASH_REMATCH[2]}" ] || exit 1
+  gh_jq "${@: -1}" <"$STUB_DIR/thing-$kind-${BASH_REMATCH[2]}"; exit
+fi
 # With a $STUB_DIR/comments file, issue 7's comments are kept there as GitHub returns them, and the script's own jq reads them. A
 # "lost-comment" file makes the answer to a new comment fail.
 # An "on-list" file is run before each list of them, and can set list to an older one.
