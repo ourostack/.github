@@ -454,18 +454,17 @@ export async function redNow(repo, branch, get = ghGet) {
   async function afterOtherPass(id, failed) {
     let left = failed.sort((a, b) => ms(a.created_at) - ms(b.created_at));
     const read = {};
-    // A fork's pull request can come from a branch that is also called main.
+    // A run titled with a commit (auto-revert's "Verify <sha>") or "Partial:" was started on main to test that commit, or only
+    // some of a job's tests, and nothing but its title says so. A fork's pull request can come from a branch also called main.
     const others = (await list(`workflows/${id}/runs`, "status=success&per_page=100"))
-      .filter((p) => p.event !== "push" && !p.event.startsWith("pull_request"))
+      .filter((p) => p.event !== "push" && !p.event.startsWith("pull_request") && !/\b[0-9a-f]{40}\b|^Partial:/.test(p.display_title ?? ""))
       .sort((a, b) => ms(b.created_at) - ms(a.created_at))
       .filter((p) => (read[p.event] = (read[p.event] ?? 0) + 1) <= 3);
     for (const p of others) {
       const before = left.filter((r) => ms(r.created_at) < ms(p.created_at));
       if (!before.length) break;
       const newest = before.at(-1).head_sha;
-      // A run can be started on main to test an older commit (auto-revert's "Verify <sha>"), which only its title names.
-      const tested = /\b[0-9a-f]{40}\b/.exec(p.display_title)?.[0] ?? p.head_sha;
-      if (newest !== tested && !(await contains(`${newest}...${tested}`))) continue;
+      if (newest !== p.head_sha && !(await contains(`${newest}...${p.head_sha}`))) continue;
       const jobs = await jobsOf(p);
       let cleared = 0;
       // It stops at the first failure that stands, because the workflow is red from there on whatever came later. One that was

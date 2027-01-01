@@ -619,9 +619,9 @@ test("a later pass on main clears a failed push whatever started it, but not fro
   const split = (jobs) => ({ ...of(4, "fix", "success", 30, "schedule"), jobs });
   assert.deepEqual(await red(split({ "lint (a)": "success", "lint (b)": "success", tests: "success" })), [], "the fix renamed the failed jobs");
   assert.deepEqual(await red(split({ canary: "success", "test (${{ matrix.os }})": "skipped" })), ["bad"], "a skipped matrix is listed without its jobs' names");
-  const older = "a".repeat(40);
-  order.unshift(older);
-  assert.deepEqual(await red({ ...of(4, "fix", "success", 30, "workflow_dispatch"), display_title: `Verify ${older}` }), ["bad"], "a run on main that tested an older commit");
+  for (const display_title of [`Verify ${"a".repeat(40)}`, "Partial: only one.test.ts"]) {
+    assert.deepEqual(await red({ ...of(4, "fix", "success", 30, "workflow_dispatch"), display_title }), ["bad"], display_title);
+  }
   lost = "2";
   assert.deepEqual(await red(part({ lint: "success" })), [], "a lost runner's failure keeps no later one red");
   lost = null;
