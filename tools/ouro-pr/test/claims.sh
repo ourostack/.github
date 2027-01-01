@@ -861,9 +861,10 @@ says_why "nothing but names" 1 "ERIC Contoso /Users/someone/plan.txt" ""
 new_issue; starter "exit 9"
 expect 9 "a start that fails without a word" start a-1
 same "has only its exit code in the release" "Released by a-1: no worker has claimed this. The command that starts one ended with exit 9. A worker that still turns up has to claim it first, as anybody else does." "$(why)"
-new_issue; starter "echo 'no room' >&2; sleep 60 & exit 3"; began=$SECONDS
+new_issue; starter "echo 'no room' >&2; sleep 600 & echo \$! >'$work/stub/left'; exit 3"
 expect 3 "a start that leaves something running on its stderr doesn't keep the run waiting" start a-1
-same "and still says why" "no room quick" "$(why | grep -o 'no room') $([ $((SECONDS - began)) -lt 50 ] && echo quick)"
+same "and still says why" "no room still-running" "$(why | grep -o 'no room') $(kill -0 "$(cat "$work/stub/left")" 2>/dev/null && echo still-running)"
+kill "$(cat "$work/stub/left")" 2>/dev/null
 has "and the caller sees it" "no room"
 # One claim behind another, as for an issue and its pull request. The stand-in has one issue, so the second claim is refused.
 behind() { OURO_PR_LET_GO_WAIT=0 ouro a-1 claim "$ISSUE" --handing-out -- sh -c "$1" "gh ouro-pr claim $ISSUE --as a-1" >"$work/out" 2>&1; }
