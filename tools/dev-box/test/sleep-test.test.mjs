@@ -1,6 +1,6 @@
 // Really freezes sleep-test.mjs, as a sleeping machine would, and reads what it did after waking: with nothing in its way, refused, and ended halfway.
 import assert from "node:assert/strict"
-import { execFileSync, spawn } from "node:child_process"
+import { execFileSync, spawn, spawnSync } from "node:child_process"
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import os from "node:os"
 import path from "node:path"
@@ -14,6 +14,23 @@ function freeze(pid, on) {
   const call = on ? "NtSuspendProcess" : "NtResumeProcess"
   execFileSync("powershell", ["-NoProfile", "-Command", `Add-Type -Name N -Namespace W -MemberDefinition '[DllImport("ntdll.dll")] public static extern int ${call}(IntPtr h);'; $p = Get-Process -Id ${pid}; exit [W.N]::${call}($p.Handle)`])
 }
+
+test("it stops when a first push doesn't go through", async (t) => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "sleep-test-"))
+  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 60, retryDelay: 500 }))
+  const origin = path.join(dir, "origin")
+  execFileSync("git", ["init", "-q", "-b", "main", origin])
+  git(origin, "commit", "-q", "--allow-empty", "-m", "start")
+  git(origin, "branch", "late")
+  git(origin, "checkout", "-q", "late")
+  git(origin, "commit", "-q", "--allow-empty", "-m", "left from an earlier run")
+  git(origin, "checkout", "-q", "main")
+  const done = spawnSync(process.execPath, [WORKER, path.join(dir, "w"), "o/r#1", "late"], { encoding: "utf8", env: { ...process.env, SLEEP_TEST_REMOTE: origin } })
+  const log = readFileSync(path.join(dir, "w", "agent.log"), "utf8")
+  assert.equal(done.status, 1, done.stderr)
+  assert.match(log, /first push to late: REFUSED[^]*STOPPED/u)
+  assert.doesNotMatch(log, /ready/u)
+})
 
 for (const way of ["through", "refused", "ended halfway"]) {
   test(`after a sleep: ${way}`, { timeout: 240_000 }, async (t) => {
