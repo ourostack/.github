@@ -59,6 +59,7 @@ const ISSUE = "... on Issue{title labels(first:20){nodes{name}} repository{nameW
 const FIXES = `query{
   labelled:search(query:"${OPEN} is:pr label:${QUEUE_LABEL},fixes-main,red-main-fix,priority",type:ISSUE,first:50){nodes{... on PullRequest{id}}}
   titled:search(query:"${OPEN} is:issue in:title \\"main is red\\"",type:ISSUE,first:50){nodes{${ISSUE}}}
+  reported:search(query:"${OPEN} is:issue in:title \\"main red\\"",type:ISSUE,first:50){nodes{${ISSUE}}}
   filed:search(query:"${OPEN} is:issue label:fixes-main",type:ISSUE,first:50){nodes{${ISSUE}}}
   hit:search(query:"${OPEN} is:issue label:priority",type:ISSUE,first:50){nodes{${ISSUE}}}
   queued:search(query:"${OPEN} is:pr is:queued linked:issue",type:ISSUE,first:100){nodes{... on PullRequest{
@@ -559,8 +560,8 @@ async function failedInQueue(prs, { gql, readLog, log, known }) {
 }
 
 async function findFixes({ gql, readFiles, readCompare, readLog, log, known }) {
-  const { labelled, titled, filed, hit, queued } = await gql(FIXES, {});
-  const closing = [...[...titled.nodes, ...filed.nodes].filter(aboutRedMain), ...hit.nodes]
+  const { labelled, titled, reported, filed, hit, queued } = await gql(FIXES, {});
+  const closing = [...[...titled.nodes, ...reported.nodes, ...filed.nodes].filter(aboutRedMain), ...hit.nodes]
     .flatMap((issue) => issue.closedByPullRequestsReferences.nodes.filter((pr) => pr.repository.nameWithOwner === issue.repository.nameWithOwner));
   const relating = await findRelating(gql);
   const linking = [...queued.nodes.map((pr) => ({ ...pr, issues: pr.closingIssuesReferences.nodes })), ...relating];
