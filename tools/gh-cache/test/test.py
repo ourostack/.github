@@ -663,6 +663,64 @@ ended({"data": {"nodes": nodes}, **({"errors": errors} if errors else {})}, code
 
     SECRET = "gho_MADEUPMADEUPMADEUPMADEUPMADEUPMADEUP"
 
+    RUN = "/repos/o/r/actions/runs/7"
+    def watch(self, *states, asks=("7", "-R", "o/r"), line="gh run watch %s", jobs=(), **env):
+        """`gh run watch` on a run that says these, one look after another, as (status, conclusion). None is a look that fails."""
+        asked.clear(); scripted.clear()
+        said = [(502, {}, {"message": "Bad gateway"}) if s is None else (200, {}, {"status": s[0], "conclusion": s[1], "run_attempt": 1, "name": "CI | all"}) for s in states]
+        scripted[self.RUN] = [said[0], said[-1]]; scripted[self.RUN + "/attempts/1"] = said[1:] or said
+        scripted[self.RUN + "/attempts/1/jobs?per_page=100"] = [(200, {}, {"jobs": [{"name": n, "conclusion": c, "html_url": "https://x/" + n} for n, c in jobs]})]
+        return self.shell(line % " ".join(asks), FAKE_RUN="1", FAKE_RERUN="", **{"GH_CACHE_WATCH_SECONDS": "0", "GH_CACHE_WATCH_GIVES_UP": "0", **env})
+
+    def test_watching_a_run_takes_few_calls_and_ends_as_gh_does(self):
+        busy, good, bad = ("in_progress", None), ("completed", "success"), ("completed", "failure")
+        said = self.watch(busy, busy, busy, good); paths = [a[1] for a in asked]
+        self.assertEqual((said, self.code), ("✓ Run CI | all (7) completed with 'success'\n", 0)); self.assertEqual(self.err.count("\n"), 1); self.assertIn("gh ouro-pr watch", self.err)
+        self.assertEqual(paths, [self.RUN] + [self.RUN + "/attempts/1"] * 3 + [self.RUN]) # no jobs, no annotations
+        jobs = [("build", "success"), ("test", "failure"), ("slow", "timed_out"), ("extra", "skipped"), ("late", None)]
+        for asks, code in ((("7", "-R", "o/r"), 0), (("-Ro/r", "--exit-status", "7"), 1), (("7", "--repo=https://github.com/o/r", "--exit-status=false", "--compact", "-i", "0"), 0)):
+            said = self.watch(busy, bad, asks=asks, jobs=jobs)
+            self.assertEqual((said, self.code), ("X Run CI | all (7) completed with 'failure'\nfailure: test https://x/test\ntimed_out: slow https://x/slow\n", code), asks)
+        for end, strict, code in ((good, 1, 0), (bad, 0, 0), (bad, 1, 1), (("completed", "cancelled"), 1, 1), (("completed", "skipped"), 1, 1)): # gh 2.108.0 says and ends so
+            said = self.watch(end, asks=("7", "-R", "o/r", *["--exit-status"] * strict)); self.assertEqual((said, self.code, self.err, len(asked)), ("Run CI | all (7) has already completed with '%s'\n" % end[1], code, "", 1))
+
+    def test_a_merge_after_gh_run_watch_goes_ahead_only_when_the_run_was_seen_to_end(self):
+        busy, good, bad = ("in_progress", None), ("completed", "success"), ("completed", "failure"); line = "gh run watch %s && echo MERGED"
+        self.assertIn("MERGED", self.watch(busy, good, line=line)); self.assertIn("MERGED", self.watch(busy, good, line=line, asks=("7", "-R", "o/r", "--exit-status")))
+        self.assertIn("MERGED", self.watch(busy, bad, line=line)); self.assertNotIn("MERGED", self.watch(busy, bad, line=line, asks=("7", "-R", "o/r", "--exit-status"))) # as gh's own
+        self.assertNotIn("MERGED", self.watch(busy, None, line=line)); self.assertEqual(self.code, 1); self.assertIn("NOT FINISHED", self.err); self.assertIn("502", self.err); self.assertEqual(len(asked), 11)
+        self.assertIn("MERGED", self.watch(busy, *[None] * 9, busy, *[None] * 9, good, line=line)) # bad moments don't end it
+
+    def test_a_failing_gh_is_waited_for_longer_than_an_allowance_takes_to_come_back(self):
+        busy, good = ("in_progress", None), ("completed", "success")
+        self.assertIn("completed with 'success'", self.watch(busy, *[None] * 25, good, GH_CACHE_WATCH_GIVES_UP="4200"))
+
+    def test_a_rerun_while_it_watches_is_waited_for(self):
+        self.watch(("in_progress", None), ("completed", "failure")); asked.clear()
+        run = lambda status, conclusion, attempt: (200, {}, {"status": status, "conclusion": conclusion, "run_attempt": attempt, "name": "CI"})
+        scripted[self.RUN] = [run("in_progress", None, 1), run("queued", None, 2), run("completed", "success", 2)]; scripted[self.RUN + "/attempts/1"] = [run("completed", "failure", 1)]; scripted[self.RUN + "/attempts/2"] = [run("in_progress", None, 2), run("completed", "success", 2)]
+        self.assertIn("completed with 'success'", self.shell("gh run watch 7 -R o/r", FAKE_RUN="1", FAKE_RERUN="", GH_CACHE_WATCH_SECONDS="0"))
+
+    def test_what_the_cheap_watch_cant_do_is_ghs_own(self):
+        for args in ([], ["7", "8"], ["x7"], ["7", "--new-flag"], ["7", "-R"], ["7", "-R", "ghe.example/o/r"], ["7", "-R", "o"], ["7", "-i", "1m"], ["--help"]): self.assertIn("args run watch%s pid" % "".join(" " + a for a in args), self.gh("run", "watch", *args), args)
+        self.assertIn("args run watch 7 pid", self.gh("run", "watch", "7", GH_CACHE_OFF="1")); self.assertIn("args run watch 7 pid", self.gh("run", "watch", "7", GH_HOST="ghe.example"))
+        scripted[self.RUN] = [(404, {}, {"message": "Not Found"})]; self.assertIn("args run watch 7 -R o/r pid", self.shell("gh run watch 7 -R o/r", FAKE_RUN="1", FAKE_RERUN="", GH_CACHE_WATCH_SECONDS="0", FAKE_EXIT="1")); self.assertEqual(self.code, 1)
+
+    def test_the_cheap_watch_works_without_the_rest_of_this(self):
+        for end, code in (("success", 0), ("failure", 1)):
+            said = self.watch(("in_progress", None), ("completed", end), asks=("7", "-R", "o/r", "--exit-status"), line="PATH=/usr/bin:/bin:%s; bash %s/run-watch.sh %s/real/gh run watch %%s" % (os.path.dirname(sys.executable), TOOL, self.home))
+            self.assertIn("completed with '%s'" % end, said); self.assertEqual(self.code, code); self.assertFalse(os.path.exists(self.home + "/.cache/gh-cache"))
+
+    def test_it_never_looks_faster_than_its_own_pace_and_leaves_nothing_behind(self):
+        busy = ("in_progress", None); scripted[self.RUN] = scripted[self.RUN + "/attempts/1"] = [(200, {}, {"status": "in_progress", "conclusion": None, "run_attempt": 1, "name": "CI"})]
+        for asks, pace in (("", 60), ("-i 5", 60), ("--interval 120", 120)):
+            p = subprocess.Popen(["/bin/bash", "-c", "exec gh run watch 7 -R o/r " + asks], env={**self.env, "FAKE_RUN": "1"}, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            self.assertIn("every %d seconds" % pace, p.stderr.readline()); deadline = time.time() + 20
+            while not (child := subprocess.run(["pgrep", "-P", str(p.pid), "sleep"], capture_output=True, text=True).stdout.split()) and time.time() < deadline: time.sleep(.05)
+            self.assertEqual(subprocess.run(["ps", "-o", "args=", "-p", child[0]], capture_output=True, text=True).stdout.split(), ["sleep", str(pace)])
+            p.terminate(); p.communicate(timeout=10); self.assertEqual(p.returncode, -signal.SIGTERM); time.sleep(.2)
+            self.assertEqual(subprocess.run(["ps", "-o", "stat=", "-p", child[0]], capture_output=True, text=True).stdout.strip()[:1].replace("Z", ""), "")
+
     def sign_in(self, **more):
         """gh's own list of its sign-ins, with one GitHub refused. The made-up token stands where gh says it puts none."""
         account = {"state": "error", "error": "HTTP 401: Bad credentials", "active": True, "login": "someone", "tokenSource": self.home + "/.config/gh/hosts.yml", "token": self.SECRET, **more}
