@@ -543,6 +543,7 @@ test("where PRs must be up to date and there is no queue, only the PR that lands
   const running = (number, over) => pr(number, { mergeStateStatus: "BLOCKED", ...over }, "PENDING", at("17"));
   const urgent = { labels: { nodes: [{ name: "priority" }] } };
   const redMain = { closingIssuesReferences: { nodes: [{ title: "main is red: Swift tests", labels: { nodes: [] } }] } };
+  const reportedRedMain = { closingIssuesReferences: { nodes: [{ title: "Main red: one suspect of several", labels: { nodes: [] } }] } };
   let refused;
   const writes = [];
   const comments = [];
@@ -567,6 +568,7 @@ test("where PRs must be up to date and there is no queue, only the PR that lands
   assert.deepEqual(updated(pr(1), running(2)), [], "one is already landing");
   assert.deepEqual(updated(pr(1), pr(2, { mergeStateStatus: "BLOCKED" }, null, at("17"))), [], "its checks haven't started yet");
   assert.deepEqual(updated(pr(1), pr(2), pr(3, redMain)), ["P3"], "a fix for a red main goes first");
+  assert.deepEqual(updated(pr(1), pr(2), pr(3, reportedRedMain)), ["P3"], "a fix for an unlabelled Main red issue goes first");
   assert.deepEqual(updated(pr(1), pr(3, urgent), running(2)), ["P3"], "an urgent fix doesn't wait for an ordinary one");
   assert.deepEqual(updated(pr(1, urgent), running(2, urgent)), [], "it waits for another urgent one");
   assert.deepEqual(updated(pr(1, {}, "FAILURE"), pr(2)), ["P2"], "one whose checks failed goes last");
@@ -1469,7 +1471,7 @@ test("only confirmed base conflicts leave a REBASE queue, without suggesting a m
   ]);
   assert.match(writes[1][1].b, /rebase onto `trunk`/i);
   assert.doesNotMatch(writes[1][1].b, /or merge|merge `trunk`/i);
-  assert.match(writes[1][1].b, /If you pushed this branch's last commit yourself, keep this pull request: .*--force-with-lease=fix:<the commit you last pushed> origin fix`\. If you only fetched that commit, open a replacement that says `Replaces #1`/, "its writer keeps the number (ouroboros#4394)");
+  assert.match(writes[1][1].b, /If you pushed this branch's last commit yourself, keep this pull request: .*--force-with-lease=fix:<the commit you last pushed> origin fix`\. If you only fetched that commit, open a replacement that says `Replaces #1` in its description, unless you took this one from an offer here/, "its writer keeps the number (ouroboros#4394)");
   assert.match(writes[3][1].b, /required checks failed/);
 });
 
@@ -1695,9 +1697,8 @@ test("a PR dropped over a conflict that nobody takes up is offered to a Dev Box 
   assert.deepEqual(writes.map(([op]) => op), ["addLabelsToLabelable", "addComment"]);
   assert.deepEqual(writes[0][1], { id: "out", l: "L" });
   const { b: text } = writes[1][1];
-  assert.match(text, /open one replacement, and don't push to this branch unless you pushed its last commit yourself\. A commit you only fetched isn't yours, even under our shared account's name/, "a worker who inherits a branch may not rewrite it (ouroboros#5169, #5294)");
-  assert.match(text, /If you did push it, keep this pull request: .*finish the rebase.*`git push --force-with-lease=<branch>:<the commit you last pushed there> origin <branch>`.*Open a replacement after all if .*refused as stale/, "its own writer keeps the number (ouroboros#4394)");
-  assert.match(text, /If you didn't push its last commit, never force-push it.*`Replaces #8`.*close this one without a comment/);
+  assert.match(text, /keep this pull request\. Nobody is on it, so whoever holds its claim may rebase its branch\. Claim it first, read which commit.*finish the rebase.*`git push --force-with-lease=<branch>:<the commit it was at when you claimed it> origin <branch>`\. Never name one you fetched later: it isn't yours, even under our shared account's name/, "whoever takes the offer keeps the number (ouroboros#4394)");
+  assert.match(text, /Open one replacement only if\*\* that push is refused as stale.*`Replaces #8`.*close this one without a comment/);
   assert.doesNotMatch(text, /origin HEAD/, "in a stopped rebase that would empty the pull request");
   assert.match(text, /gh ouro-pr claim https:\/\/github\.com\/o\/r\/issues\/8/);
   assert.doesNotMatch(text, /^Waiting on|Look again by/im, "it must not read as a hold");
@@ -1962,7 +1963,7 @@ test("a queued PR is told which one ahead it conflicts with, once for each (#115
   const [queued, merged] = text.split("**Once #7 has merged:**");
   assert.doesNotMatch(queued, /force/, "nobody pushes to it while it's queued");
   assert.match(merged, /Finish the cherry-pick, check that `git diff origin\/main\.\.\.<new branch>` shows this one's whole change and nothing else/, "an unfinished one would leave the pull request empty");
-  assert.match(merged, /If you pushed this pull request's last commit yourself, keep it\.\*\* A commit you only fetched isn't yours, even under our shared account's name\. Wait until it's out of the queue.*`git push --force-with-lease=<this one's branch>:<the commit you last pushed there> origin <new branch>:<this one's branch>`[^]*If you didn't, or that push is refused as stale,.*settle it again from this pull request's newest commit.*`Replaces #8`.*close this one without a comment/, "keeping it comes before replacing it");
+  assert.match(merged, /If you pushed this pull request's last commit yourself, or claimed it after an offer here, keep it\.\*\* Never name any other commit in the lease: a commit you only fetched isn't yours, even under our shared account's name\. Wait until it's out of the queue.*`git push --force-with-lease=<this one's branch>:<the commit you last pushed there, or the one it was at when you claimed it> origin <new branch>:<this one's branch>`[^]*If you didn't, or that push is refused as stale,.*settle it again from this pull request's newest commit.*`Replaces #8`.*close this one without a comment/, "keeping it comes before replacing it");
   assert.match(tell(behindOne(), [5, 6, 7]).writes[0][1].b, /conflicts with #5, #6 and #7, ahead of it.*one of them merges/);
   assert.deepEqual(tell(behindOne(says(clashNote()))).writes, []);
   assert.deepEqual(tell(behindOne(says(clashNote("6,7")))).writes, []);
