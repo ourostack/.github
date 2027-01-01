@@ -37,7 +37,7 @@ jobs:
     uses: ourostack/.github/.github/workflows/slow-checks-reusable.yml@main
 ```
 
-Don't add one where the app is installed: both would open issues.
+A repository whose checks want a commit there, as spoonjoy-v2's do, names the newest `slow-checks/v*` tag's. The script itself always comes from main. Don't add a caller where the app is installed: both would open issues.
 
 The measure reads the whole window, not just the API's newest 1,000 runs: it queries `created` ranges and halves any range that reports more than 1,000.
 
