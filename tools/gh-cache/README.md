@@ -59,6 +59,24 @@ If your shell doesn't find it, it's `~/.local/share/gh-cache/bin/gh-cache`.
 - **Kept answers belong to one sign-in.** When `gh` renews a short-lived sign-in, which ours needs every 8 hours, the next read of the same list counts again, logs included.
 - **It has no limit or budget.** When GitHub itself asks for a pause, it waits that long and goes on. A break in the network of up to 15 seconds is waited out. When one kind of address gives only errors, in one repository or everywhere, it reads the others and tries that kind again every few seconds. It leaves the rest unread only when going on can't help: GitHub refuses the sign-in, can't be reached, still gives only errors for one kind when the others are done and at least half a minute has passed, or has asked for ten pauses in a row and answered nothing in between. If nearly every address of one kind in a repository always fails, it can miss the few that work; the command it prints asks for those that failed last.
 
+## Reading the jobs of many runs
+
+```sh
+gh-cache jobs runs.txt > jobs.jsonl
+```
+
+This reads the jobs of 100 runs for about 2 points of the GraphQL allowance. One at a time through REST, that's 100 calls. `runs.txt` has a run's link or API address on each line, from as many repositories as you like; without a file it reads the list from its input. Every run becomes one line of output:
+
+```json
+{"address": "<your line>", "repository": "<owner>/<repo>", "run": 123, "jobs": [{"id": 456, "html_url": "…", "name": "build", "status": "completed", "conclusion": "failure", "started_at": "…", "completed_at": "…"}]}
+```
+
+`--steps` adds each job's steps, for about one more point per 100 jobs. Other fields, such as the runner's name, are only in REST, so use `gh-cache read` for those. Nothing is kept: reading the same runs again costs the same again.
+
+A run GraphQL can't give in full is read through REST, and it says how many were. Those are runs that were run again, have two jobs of the same name or have more than 100 jobs. If some can't be read, it names them and ends with 1.
+
+When `gh` has read the jobs of 10 different runs from one folder within ten minutes, it says so on its error output and names this command, once an hour.
+
 ## Filing an issue shows the closest open ones
 
 Agents file issues that an open one already covers, because nothing shows them that one. So `gh issue create --title ...` prints the five closest open issues with their links, and asks what's new about yours. Yours is filed either way. If one of the five covers your problem, comment there with whatever yours adds and close yours with `gh issue close <yours> --duplicate-of <that one>`.
