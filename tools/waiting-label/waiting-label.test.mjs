@@ -127,6 +127,10 @@ test("a time written into its own comment is when it asks next, because no drain
   assert.equal(judged("A bug.", [edited("2027-01-03T08:00Z")], { labelled: "2026-12-20T00:00:00Z" }).act, LEAVE);
   const got = judged("A bug.", [edited("2027-01-01T00:30Z")]);
   assert.deepEqual([got.act, got.asked], [LOOK, 1], "sooner than a day, once it has come");
+  const old = ours(comment({}, "2026-12-20T00:00:30Z").replace("2026-12-20T00:00Z", "2028-01-02T08:00Z"), "2026-12-20T00:00:30Z");
+  assert.equal(judged("A bug.", [old], { labelled: "2026-12-19T00:00:00Z" }).act, LOOK, "a wrong year holds it for a week at most");
+  for (const two of ["2027-01-01T00:30Z\nLook again by: 2027-01-03T08:00Z", "2027-01-03T08:00Z\nLook again by: 2027-01-01T00:30Z"]) assert.equal(judged("A bug.", [edited(two)]).act, LEAVE, "the later of two");
+  assert.equal(judged("A bug.", [ours(comment({}, "2026-12-31T20:01:30Z"), "2026-12-31T20:00:30Z")]).act, LEAVE, "a clock a minute ahead edits nothing");
   assert.match(comment({}, NOW), /in a comment of your own/);
 });
 

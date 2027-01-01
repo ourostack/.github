@@ -107,9 +107,14 @@ export function named({ issue, comments, now }) {
 
 const DAY_MS = 86_400_000;
 // Desk passes over a bot's comment that only repeats its last one, numbers aside, so each ask has words of its own.
-const ASKS = ["", "This is the second time I've asked here: somebody may have looked, but there's still no time where a drain reads it. ", "This is the third and last time I'll ask here: there's still no time where a drain reads it. "];
-// Whoever looks may write the next time into this pass's own comment (ourostack/ouroboros#5009). Desk reads none there, so this asks then.
-const nextAsk = ({ body, created_at: at }) => times(body).find((time) => Date.parse(time) > Date.parse(at)) ?? new Date(Date.parse(at) + DAY_MS).toISOString();
+const ASKS = ["", "This is the second time I've asked here: somebody may have looked, but there's still no time a drain can read. ", "This is the third and last time I'll ask here: there's still no time a drain can read. "];
+// Whoever looks may write the next time into this pass's own comment (ourostack/ouroboros#5009). Desk reads none there, so the next ask
+// comes then instead of after a day, and after a week at most, because nothing else would notice a wrong year.
+function nextAsk({ body, created_at: at }) {
+  const after = (ms) => new Date(Date.parse(at) + ms).toISOString();
+  const edited = times(body).filter((time) => isAhead(time, after(300_000))).sort().at(-1); // this pass's own time is from about then
+  return edited ? [edited, after(7 * DAY_MS)].sort()[0] : after(DAY_MS);
+}
 const FINISHED = /<!-- waiting-label: finished ([^>]*) -->/;
 const NO_TIME = "<!-- waiting-label: no time -->";
 /** Whether somebody has to be asked to look. `done` holds the named issues and pull requests that have finished. */
