@@ -6,6 +6,7 @@
 # What the caller decides, because it isn't in the issue:
 # - Say nothing when the comment has `<!-- ouro-claim` in it, or its own `Look again by:` line outside code and quotes.
 # - Ask once, for 10 seconds at most. Use the output only when gh ends with 0: otherwise it's GitHub's error.
+# - Capture the output: in a terminal, gh can open a pager. Add --hostname github.com when GH_HOST can name another host.
 # - Never change the comment's own output or exit code.
 # - gh follows an issue that moved, and the note then names its new place. waiting.py compares the two and says nothing.
 #
@@ -24,7 +25,7 @@ def other_hold:
 select(.state == "open" and (has("pull_request") | not))
 | [.labels[].name] as $labels
 | (first($labels[] | select(ascii_downcase == "waiting")) // empty) as $ours
-| (first($labels[] | clean | select(other_hold)) // null) as $other
+| (first($labels[] | select(other_hold or (clean | other_hold)) | clean) // null) as $other
 # Only names GitHub allows, so there's nothing to quote in the command in any shell.
 | ((.html_url // "") | capture("^https://github[.]com/(?<repo>[A-Za-z0-9_][A-Za-z0-9_-]*/[A-Za-z0-9._-]+)/issues/(?<number>[0-9]+)$")) as $at
 | "a comment of your own that says what it waits for and ends with `Look again by: <time, as 2027-01-05T10:00Z>`." as $renew

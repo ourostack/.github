@@ -740,5 +740,25 @@
    ]
   },
   "note": ""
+ },
+ {
+  "name": "another hold that gh's own spelling of a control character hides, shown without it",
+  "unread": false,
+  "issue": {
+   "number": 5,
+   "html_url": "https://github.com/o/r/issues/5",
+   "repository_url": "https://api.github.com/repos/o/r",
+   "state": "open",
+   "title": "Made up",
+   "labels": [
+    {
+     "name": "waiting"
+    },
+    {
+     "name": "^Hold"
+    }
+   ]
+  },
+  "note": "\nThis issue is still marked `waiting`, so nobody starts on it: https://github.com/o/r/issues/5\nIt also has the label `old`. If what you just posted is what the wait was for, whether it happened or failed, and something\nis still to come, set a new wait: a comment of your own that says what it waits for and ends with `Look again by: <time, as 2027-01-05T10:00Z>`.\nIf it isn't, leave the wait. A date or stop that a person gave stays as it is.\n"
  }
 ]

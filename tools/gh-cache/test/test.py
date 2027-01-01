@@ -567,6 +567,7 @@ ended({"data": {"nodes": nodes}, **({"errors": errors} if errors else {})}, code
         say = ("issue", "comment", "5", "-R", "o/r", "-b", "x"); self.waits("Waiting"); self.gh(*say, FAKE_RERUN="1"); self.assertIn("--remove-label Waiting\n", self.err)
         self.waits("waiting"); there = answers[self.ISSUE]; answers[self.ISSUE] = self.env["GH_CACHE_API"] + "/repositories/9/issues/5"
         for link in ("https://github.com/o/new/issues/5", "https://github.com/o/r/issues/6", "https://github.com/o/r/issues/55"): asked.clear(); answers["/repositories/9/issues/5"] = {**there, "html_url": link}; self.quiet(*say, calls=2) # gh follows a redirect
+        self.waits("waiting"); self.gh("issue", "comment", "005", "-R", "o/r", "-b", "x", FAKE_RERUN="1"); self.assertIn("edit 5 -R", self.err)
         self.waits("waiting", html_url="https://github.com/O/R/issues/5"); self.gh(*say, FAKE_RERUN="1"); self.assertIn("edit 5 -R O/R --remove", self.err) # the same one, in GitHub's own letters
 
     def test_waiting_jq_alone_gives_every_note_as_it_was(self):
@@ -637,6 +638,18 @@ ended({"data": {"nodes": nodes}, **({"errors": errors} if errors else {})}, code
             except ProcessLookupError: break
         else: os.kill(gh, signal.SIGKILL); self.fail("gh went on, and would post what its caller takes for failed")
         p.stderr.close()
+
+    def test_killing_the_command_while_it_looks_stops_the_lookup_too(self):
+        scripted[self.ISSUE] = [(200, {}, lambda: time.sleep(60) or {})]
+        p = subprocess.Popen(["gh", "issue", "comment", "5", "-R", "o/r", "-b", "x"], executable=self.cache_gh, env={**self.env, "FAKE_RERUN": "1"}, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        for _ in range(400):
+            if asked: break
+            time.sleep(.05)
+        gh = int(open(self.home + "/lookup").read()); os.kill(gh, 0); p.kill(); p.wait(20); p.stderr.close()
+        for _ in range(100):
+            try: os.kill(gh, 0); time.sleep(.1)
+            except ProcessLookupError: break
+        else: os.kill(gh, signal.SIGKILL); self.fail("the lookup went on")
 
     def test_a_comment_still_goes_through_the_cache_and_is_noted_once(self):
         picker = self.home + "/.local/bin/gh"; scripted[self.ISSUE] = [(200, {}, {"html_url": "https://github.com/o/r/issues/5", "state": "open", "labels": [{"name": "waiting"}]})]

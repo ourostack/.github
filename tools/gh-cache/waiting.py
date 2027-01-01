@@ -11,6 +11,9 @@ SECONDS = 10  # a caller with a time limit of its own may take a comment that en
 API = {"-X": "--method", "-f": "--raw-field", "-F": "--field", "-H": "--header", "-q": "--jq", "-t": "--template", "-p": "--preview"}
 COMMENT = {"-b": "--body", "-F": "--body-file", "-R": "--repo"}
 
+# Runs a command that ends, with all it started, when this process does, however that ends: its standard input is then closed.
+TIED = 'exec 3<&0; (read -r x <&3; kill -9 0) >/dev/null 2>&1 & exec "$@" 3<&- </dev/null'
+
 
 def parse(args, names, others):
     """The words, and each flag with its value, in any of the ways gh takes them. A flag's value is never read as a flag."""
@@ -137,12 +140,12 @@ def question(real, repo, number, text):
     with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "waiting.jq"), encoding="ascii") as file:
         words = file.read()
     # gh follows an issue that moved, and what was asked about is no longer there.
-    here = json.dumps(("https://github.com/%s/issues/%s" % (repo, number)).lower())
+    here = json.dumps(("https://github.com/%s/issues/%s" % (repo, number.lstrip("0"))).lower())
     program = "select((.html_url // \"\" | ascii_downcase) == %s) | (\n%s\n)" % (here, words)
     env = {name: value for name, value in os.environ.items() if name not in ("WAITING_UNREAD", "GH_FORCE_TTY", "GH_DEBUG", "DEBUG")}
     # A program in front of gh can come back to the cache, which would start Python twice more for this one answer.
     env.update(GH_CACHE_OFF="1", GH_CACHE_FILTERING="1", **({"WAITING_UNREAD": "1"} if text is None else {}))
-    return [real, "api", "--hostname", "github.com", "--jq", program, "repos/%s/issues/%s" % (repo, number)], env
+    return [real, "api", "--hostname", "github.com", "--jq", program, "repos/%s/issues/%s" % (repo, number.lstrip("0"))], env
 
 
 def run(command):
@@ -178,7 +181,7 @@ def main(command):
     except Exception:
         run(command)
     guard = watch(child.pid)
-    posted, lookups = threading.Event(), []
+    posted = threading.Event()
 
     def look():
         try:
@@ -190,10 +193,10 @@ def main(command):
                 return
             ask, env = question(real, *where, text)
             posted.wait()
-            lookups.append(subprocess.Popen(ask, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                                            start_new_session=True))  # so that whatever a program in front of gh started ends with it
-            said = lookups[0].communicate()[0].decode("utf-8", "replace")
-            if said and lookups[0].returncode == 0:
+            lookup = subprocess.Popen(["/bin/sh", "-c", TIED, "sh"] + ask, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                      stderr=subprocess.DEVNULL, start_new_session=True)
+            said = lookup.stdout.read().decode("utf-8", "replace")  # communicate() would close its input
+            if lookup.wait() == 0 and said:
                 rerun.tell(said[:-1])  # from here, because an error stream that's full and that nobody reads would hold it for ever
         except Exception:
             pass
@@ -210,13 +213,7 @@ def main(command):
         rerun.end(child, before)
 
     def stop(*_):
-        for lookup in lookups:
-            if lookup.returncode is None:
-                try:
-                    os.killpg(lookup.pid, signal.SIGKILL)
-                except OSError:
-                    pass
-        os._exit(status)  # without waiting for a lookup that's still going
+        os._exit(status)  # without waiting for a lookup that's still going, which ends with this
     # The comment is there, so a signal from here on ends only the lookup: ending by it would make the comment look failed.
     for s in before:
         signal.signal(s, signal.SIG_IGN if before[s] == signal.SIG_IGN else stop)
