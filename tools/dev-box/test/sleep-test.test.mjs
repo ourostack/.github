@@ -17,22 +17,21 @@ function freeze(pid, on) {
   execFileSync("powershell", ["-NoProfile", "-Command", `Add-Type -Name N -Namespace W -MemberDefinition '[DllImport("ntdll.dll")] public static extern int ${call}(IntPtr h);'; $p = Get-Process -Id ${pid}; exit [W.N]::${call}($p.Handle)`])
 }
 
-test("it stops when a first push doesn't go through", async (t) => {
-  const dir = mkdtempSync(path.join(os.tmpdir(), "sleep-test-"))
-  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 60, retryDelay: 500 }))
-  const origin = path.join(dir, "origin")
-  execFileSync("git", ["init", "-q", "-b", "main", origin])
-  git(origin, "commit", "-q", "--allow-empty", "-m", "start")
-  git(origin, "branch", "late")
-  git(origin, "checkout", "-q", "late")
-  git(origin, "commit", "-q", "--allow-empty", "-m", "left from an earlier run")
-  git(origin, "checkout", "-q", "main")
-  const done = spawnSync(process.execPath, [WORKER, path.join(dir, "w"), "o/r#1", "late"], { encoding: "utf8", env: { ...process.env, SLEEP_TEST_REMOTE: origin, SLEEP_TEST_GH: standIn(dir, 0) } })
-  const log = readFileSync(path.join(dir, "w", "agent.log"), "utf8")
-  assert.equal(done.status, 1, done.stderr)
-  assert.match(log, /first push to late: REFUSED[^]*STOPPED/u)
-  assert.doesNotMatch(log, /ready/u)
-})
+for (const [why, branch] of [["is the default one", "main"], ["is there already", "late"]]) {
+  test(`it touches nothing when its branch ${why}`, async (t) => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "sleep-test-"))
+    t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 60, retryDelay: 500 }))
+    const origin = path.join(dir, "origin")
+    execFileSync("git", ["init", "-q", "-b", "main", origin])
+    git(origin, "commit", "-q", "--allow-empty", "-m", "start")
+    git(origin, "branch", "late")
+    const before = git(origin, "for-each-ref")
+    const done = spawnSync(process.execPath, [WORKER, path.join(dir, "w"), "o/r#1", branch], { encoding: "utf8", env: { ...process.env, SLEEP_TEST_REMOTE: origin, SLEEP_TEST_GH: standIn(dir, 0) } })
+    assert.equal(done.status, 1, done.stderr)
+    assert.match(readFileSync(path.join(dir, "w", "agent.log"), "utf8"), /STOPPED: the branches .* must be new ones/u)
+    assert.equal(git(origin, "for-each-ref"), before)
+  })
+}
 
 /** Stands in for gh: writes down what it was asked, and takes `slow` milliseconds for a comment or a merge. */
 function standIn(dir, slow) {
