@@ -2500,6 +2500,7 @@ check "takes it out of the queue" logged "id=PR_5 -f query=mutation"
 check "and says so" outputs "It is out of the merge queue."
 order=$(grep -nE 'disable-auto|isInMergeQueue|dequeuePullRequest|pr comment' "$work/stub/log" | sed -E 's/.*(disable-auto|isInMergeQueue|dequeuePullRequest|pr comment).*/\1/' | uniq | tr '\n' ,)
 check "auto-merge goes off before the look, and the comment comes last" test "$order" = "disable-auto,isInMergeQueue,dequeuePullRequest,isInMergeQueue,pr comment,"
+rm -f "$work/stub/after-dequeue"
 stub ""; waiting_pr; entry OPEN true >"$work/stub/merge-status"; refuse 'dequeuePullRequest'
 expect 1 "a wait that GitHub won't take out of the queue is an error" wait_wrong
 check "and says it can still merge" outputs "STILL IN THE MERGE QUEUE"
@@ -2520,7 +2521,8 @@ expect 1 "a wait that can't see the queue is an error" wait_wrong
 check "and says it may still merge" outputs "COULD NOT SEE"
 stub ""; waiting_pr; entry OPEN true >"$work/stub/merge-status"
 expect 0 "a dry run of a wait" wait_wrong --dry-run
-check "doesn't say it left the queue" lacks_out "out of the merge queue"
+check "says what it would do" outputs "This would take it out of the merge queue, which restarts every build behind it"
+check "doesn't say it left the queue" lacks_out "It is out of the merge queue"
 check "or that it waits" lacks_out "now waits on"
 check "and takes nothing out" lacks "dequeuePullRequest"
 rm -f "$work/stub/merge-status"
@@ -3568,5 +3570,55 @@ JS
   echo "ok   instruction size: a pull request over its repository's own limit is told as it opens, and still opens"
 )
 size_tests || fails=1
+
+# spoonjoy-v2#1902, 1 January 2027: a description passed the claims lint as it opened, and failed it in CI once gh pr edit had changed it.
+edit_tests() (
+  set -euo pipefail
+  fail() { echo "FAIL: $*" >&2; sed 's/^/     /' "$tmp/out" >&2; exit 1; }
+  tmp="$work/edit"; NAMES_TOOLS=$(cd "$(dirname "$script")/../internal-names" && pwd)
+  mkdir -p "$tmp/bin" "$tmp/work" "$tmp/elsewhere"
+  cat >"$tmp/bin/gh" <<'GH'
+#!/usr/bin/env bash
+case "$*" in
+  "pr view "*"--json url,title,body") echo '{"url":"https://github.com/ourostack/example/pull/5","title":"Old title","body":"Old body."}' ;;
+  "pr view "*"--json title,body"*) echo 'titled "x", and its description starts "y"' ;;
+  "pr edit https://github.com/ourostack/example/pull/5 --title "*) echo "$4 $5" >"$EDITED" ;;
+  "pr edit https://github.com/ourostack/example/pull/5 --body-file "*) { echo "$4"; cat "$5"; } >"$EDITED" ;;
+  "api repos/ourostack/example --jq .private") echo false ;;
+  *contents/tools/internal-names/check.mjs) cat "$NAMES_TOOLS/check.mjs" ;;
+  *contents/tools/internal-names/hashes.txt) printf 'made-up-app' | shasum -a 256 | cut -c1-64 ;;
+  *) echo "unexpected: $*" >&2; exit 1 ;;
+esac
+GH
+  chmod +x "$tmp/bin/gh"
+  export PATH="$tmp/bin:$PATH" OURO_PR_MAIN=1 NAMES_TOOLS EDITED="$tmp/edited"
+  git init -q "$tmp/elsewhere"; git init -q "$tmp/work"; cd "$tmp/work"
+  git remote add origin https://github.com/Ourostack/example.git
+  # The repositories' own lint, cut down to one word.
+  echo '{"scripts":{"claims:lint":"node lint.mjs"}}' >package.json
+  echo 'import { readFileSync } from "node:fs"; const a = process.argv; process.exitCode = /every/.test(a[a.indexOf("--title") + 1] + readFileSync(a[a.indexOf("--body-file") + 1], "utf8")) ? 1 : 0' >lint.mjs
+  edit() { bash "$script" edit 5 "$@" >"$tmp/out" 2>&1; }
+  refused() {
+    if edit "${@:2}"; then fail "$1 was published"; fi
+    [ ! -e "$EDITED" ] || fail "$1 reached GitHub"
+  }
+  refused "a description the lint fails" --body-file - <<<"Checks every case."
+  grep -q "claims lint fails" "$tmp/out" || fail "it doesn't say why"
+  refused "a title the lint fails" --title "Check every case"
+  refused "an internal name" --body-file - <<<"For made-up-app."
+  grep -q "named in the body (line 1)" "$tmp/out" || fail "it doesn't say where the name is"
+  refused "an empty description" --body-file - <<<" "
+  refused "no new text"
+  if bash "$script" edit "" --title "New title" >"$tmp/out" 2>&1 || [ -e "$EDITED" ]; then fail "an empty number edited this branch's own pull request"; fi
+  edit --body-file - <<<"New body." || fail "good text was refused"
+  [ "$(cat "$EDITED")" = $'--body-file\nNew body.' ] || fail "GitHub got: $(cat "$EDITED")"
+  edit --title "New title" || fail "a good title was refused"
+  [ "$(cat "$EDITED")" = "--title New title" ] || fail "GitHub got: $(cat "$EDITED")"
+  cd "$tmp/elsewhere"
+  edit --body-file - <<<"Checks every case." || fail "another repository's folder stopped it"
+  grep -q "isn't a clone of ourostack/example" "$tmp/out" || fail "it doesn't say the lint didn't run"
+  echo "ok   edit: new text for an open pull request passes the checks a new one's gets before GitHub has it"
+)
+edit_tests || fails=1
 
 exit $fails

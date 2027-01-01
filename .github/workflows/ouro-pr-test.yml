@@ -3,12 +3,17 @@ name: ouro-pr tests
 on:
   push:
     branches: [main]
-    paths: ["tools/ouro-pr/**", "tools/internal-names/**", "tools/no-ai-trailer/**", "tools/pr-clock/**", "tools/red-main/**", "tools/infra/**", ".github/workflows/auto-revert*.yml", ".github/workflows/ouro-pr*.yml"]
+    paths: ["tools/ouro-pr/**", "tools/internal-names/**", "tools/no-ai-trailer/**", "tools/pr-clock/**", "tools/red-main/**", "tools/infra/**", "tools/rearm-merges/retry-note.mjs", ".github/workflows/auto-revert*.yml", ".github/workflows/ouro-pr*.yml"]
   pull_request:
-    paths: ["tools/ouro-pr/**", "tools/internal-names/**", "tools/no-ai-trailer/**", "tools/pr-clock/**", "tools/red-main/**", "tools/infra/**", ".github/workflows/auto-revert*.yml", ".github/workflows/ouro-pr*.yml"]
+    paths: ["tools/ouro-pr/**", "tools/internal-names/**", "tools/no-ai-trailer/**", "tools/pr-clock/**", "tools/red-main/**", "tools/infra/**", "tools/rearm-merges/retry-note.mjs", ".github/workflows/auto-revert*.yml", ".github/workflows/ouro-pr*.yml"]
 
 permissions:
   contents: read
+
+# A new push to a pull request stops the tests of the one before. Every push to main keeps its own.
+concurrency:
+  group: ouro-pr-tests-${{ github.run_attempt == 1 && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
 
 jobs:
   test:
@@ -19,12 +24,13 @@ jobs:
         include:
           - { script: run, os: ubuntu-latest }
           - { script: claims, os: ubuntu-latest }
-          - { script: claims, os: macos-15 }
+          - { script: queue, os: ubuntu-latest }
           - { script: watch, os: ubuntu-latest }
-          - { script: watch, os: macos-15 } # agents run it on Macs, with their bash 3.2 and BSD tools
+          - { script: jq, os: ubuntu-latest }
+          - { script: jq, os: windows-latest } # Dev Boxes run it in Git for Windows, without jq
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20 # the Mac needs about 9
-    steps:
+    timeout-minutes: 20
+    steps: &steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         id: checkout
         timeout-minutes: 1
@@ -33,6 +39,7 @@ jobs:
           sparse-checkout: tools
       - name: The checkout failed or hung, so move it aside and try once more
         if: steps.checkout.outcome != 'success'
+        shell: bash
         run: mkdir "$RUNNER_TEMP/stalled" && find . -mindepth 1 -maxdepth 1 -exec mv {} "$RUNNER_TEMP/stalled/" \;
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: steps.checkout.outcome != 'success'
@@ -42,5 +49,25 @@ jobs:
       - if: runner.os == 'macOS'
         run: bash tools/ouro-pr/test/mac-ruby.sh
       - run: bash tools/ouro-pr/test/${{ matrix.script }}.sh
+        shell: bash
       - if: matrix.script == 'claims' # the shorter of the two Mac jobs
         run: bash tools/ouro-pr/test/wait.sh
+
+  # Agents run these on Macs, with their bash 3.2 and BSD tools. Everyone's merges wait for the same few Macs
+  # (#922), so a Mac is asked for only once Linux has passed, and on main only the newest waiting push gets one.
+  mac:
+    needs: test
+    name: ${{ matrix.script }} (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { script: claims, os: macos-15 }
+          - { script: queue, os: macos-15 }
+          - { script: watch, os: macos-15 }
+    concurrency:
+      group: ouro-pr-tests-mac-${{ matrix.script }}-${{ github.event_name == 'push' && github.run_attempt == 1 && 'main' || github.run_id }}
+      cancel-in-progress: false
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30 # "watch" needs about 20
+    steps: *steps

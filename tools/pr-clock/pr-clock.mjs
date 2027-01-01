@@ -12,7 +12,7 @@
 // Needs GH_TOKEN. The workflow's own token reads every public repository; a GitHub App token
 // (see .github/workflows/pr-clock.yml) also covers private ones.
 
-import { hoursToClear, isSlow, keepIssues, paceQuery, readPace, WINDOW_H } from "./queue-pace.mjs";
+import { CHECK_FIELDS, finishedPace, hoursToClear, isSlow, keepIssues, paceQuery, readPace, WINDOW_H } from "./queue-pace.mjs";
 import { readAllGoLive, renderGoLive } from "./go-live.mjs";
 import { pathToFileURL } from "node:url";
 import { readSeats, seatLine } from "./seat-guard.mjs";
@@ -114,6 +114,8 @@ function holding(pr, now) {
   const waits = standingWaits(pr).map((w) => (w.length > 160 ? `${w.slice(0, 159)}…` : w));
   if (waits.length) return { kind: "waiting", text: `don't merge yet: ${waits.join("; ").replace(/\|/g, "\\|")}` };
   if (waitingOnAri) return { kind: "ari", text: "waiting on Ari" };
+  // Ouro Current merges its updates only once every check has passed, those nothing requires included (ourostack/ouro-ui#7772).
+  if (pr.author?.login === "ouro-current" && red.length) return { kind: "red", text: `red: ${namesOf(red)}` };
   const advisory = red.length ? ` (advisory red: ${namesOf(red, 1)})` : "";
   // UNSTABLE: the required checks pass but another is red or still running. Wait for a running one.
   if (pr.mergeStateStatus === "UNSTABLE" && pending.length)
@@ -165,7 +167,8 @@ const ORDER = ["green", "red", "conflict", "behind", "waiting", "ari", "review",
 // A PR that could merge itself when green but was published without auto-merge is a finding of
 // its own. Repositories where GitHub offers no auto-merge (private, free plan) are exempt.
 export function autoMergeOff(pr) {
-  return !pr.isDraft && !standingWaits(pr).length && !pr.mergeQueueEntry && !pr.autoMergeRequest && pr.repository?.autoMergeAllowed !== false;
+  return !pr.isDraft && !standingWaits(pr).length && !pr.mergeQueueEntry && !pr.autoMergeRequest && pr.repository?.autoMergeAllowed !== false
+    && pr.author?.login !== "ouro-current"; // Ouro Current merges its own, so auto-merge is off there on purpose.
 }
 
 export function late(prs, now) {
@@ -181,8 +184,8 @@ export function late(prs, now) {
 // merged 01:47Z next day), so the commit date alone reported a merging queue as stalled for 8h 20m.
 const landedAt = (commit) => (commit.associatedPullRequests?.nodes ?? []).map((p) => p.mergedAt).filter(Boolean).sort()[0] ?? commit.committedDate;
 
-// Default branches red now, by tools/red-main's rule: a workflow failed on a push to it and hasn't passed on one since. `red`
-// is what redNow gives for the branch.
+// Default branches red now, by tools/red-main's rule: a workflow failed on a push to it and hasn't passed on it since,
+// whatever started the pass. `red` is what redNow gives for the branch.
 export function redMains(mains, now) {
   return mains
     .filter((main) => main.red?.length)
@@ -248,9 +251,9 @@ export function render(allPrs, now, seats, allMains = [], goLive = []) {
   const slow = everySlow.filter((m) => !m.repository?.isPrivate);
   const hiddenSlow = everySlow.length - slow.length;
   if (slow.length) {
-    out.push(`## 🟣 Finished work isn't landing in ${slow.length} repositor${slow.length === 1 ? "y" : "ies"}`, "", "How long the merge queue would take to clear at the pace of the last three hours. Each has an issue here, labelled `queue-pace`.", "");
+    out.push(`## 🟣 Finished work isn't landing in ${slow.length} repositor${slow.length === 1 ? "y" : "ies"}`, "", "How long finished work would take to land at the pace of the last three hours, with or without a merge queue. Each has an issue here, labelled `queue-pace`.", "");
     out.push(`| Would clear in | Repository | Queued | Landed in ${WINDOW_H} h |`, "| --: | --- | --: | --: |");
-    for (const m of slow) out.push(`| ${m.pace.landed ? `${Math.round(hoursToClear(m.pace))} h` : "never"} | [${m.repository.nameWithOwner}](https://github.com/${m.repository.nameWithOwner}/queue/${m.name}) | ${m.pace.queued} | ${m.pace.landed} |`);
+    for (const m of slow) out.push(`| ${m.pace.landed ? `${Math.round(hoursToClear(m.pace))} h` : "never"} | [${m.repository.nameWithOwner}](https://github.com/${m.repository.nameWithOwner}/${m.pace.withoutQueue ? "pulls" : `queue/${m.name}`}) | ${m.pace.queued} | ${m.pace.landed} |`);
     out.push("");
   }
   if (hiddenSlow) out.push(`🔒 Finished work isn't landing in ${hiddenSlow} private repositor${hiddenSlow === 1 ? "y" : "ies"}, not named here.`, "");
@@ -297,14 +300,13 @@ export function render(allPrs, now, seats, allMains = [], goLive = []) {
 
 // PR fields, read per repository. (GitHub's search API returns nothing outside the workflow
 // token's own repository, so the clock lists repositories and reads each one instead.)
-const CHECKS = `pageInfo{hasNextPage endCursor} nodes{__typename
-... on CheckRun{name status conclusion startedAt} ... on StatusContext{context state createdAt}}`;
+const CHECKS = CHECK_FIELDS;
 const PR_FIELDS = `id number title url createdAt isDraft body headRefName headRepository{nameWithOwner} headRefOid baseRefName baseRefOid isMergeQueueEnabled author{login} repository{nameWithOwner autoMergeAllowed isPrivate}
 mergeable mergeStateStatus reviewDecision autoMergeRequest{enabledAt} mergeQueueEntry{state position enqueuedAt}
 assignees(first:5){nodes{login}} labels(first:10){nodes{name}}
 reviewRequests(first:10){nodes{requestedReviewer{... on User{login}}}}
 comments(last:100){nodes{body authorAssociation author{login} url}}
-commits(last:1){nodes{commit{oid message statusCheckRollup{contexts(first:100){${CHECKS}}}}}}`;
+commits(last:1){nodes{commit{oid message author{name} parents(first:1){totalCount nodes{oid}} statusCheckRollup{contexts(first:100){${CHECKS}}}}}}`;
 
 // GitHub 5xx and network errors are transient: retry them with backoff (1s, 2s, 4s, 8s) before failing.
 export async function fetchRetry(url, init, { tries = 5, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), doFetch = fetch } = {}) {
@@ -490,7 +492,7 @@ async function explainRemovals(prs, stalls, now, run, rules) {
       }
       if (methods.get(path) !== "REBASE") continue;
       const base = pr.baseRefName.replace(/`/g, "'").replace(/\|/g, "\\|");
-      pr.replay = `REBASE can skip the merge that resolved the conflict. Whoever pushed its last commit makes the branch one commit on the latest \`${base}\` and retests; anyone else opens a replacement ([how](${RULE_URL}#a-conflict-keeps-its-pull-request)).`;
+      pr.replay = `REBASE can skip the merge that resolved the conflict. Whoever pushed its last commit, or claimed it after an offer, makes the branch one commit on the latest \`${base}\` and retests; anyone else opens a replacement ([how](${RULE_URL}#a-conflict-keeps-its-pull-request)).`;
       const removal = stalled.get(repo)?.removals?.find((r) => r.number === pr.number && r.createdAt === event.createdAt && r.reason === event.reason);
       if (removal && minutesBetween(pr.createdAt, now) < LIMIT_MIN) removal.advice = `[${repo}#${pr.number}](${pr.url}) is MERGEABLE. ${pr.replay}`;
     }
@@ -552,6 +554,14 @@ export async function fetchState(repoList, run = async (query) => (await gh("/gr
     try {
       const { repository } = await run(paceQuery(...m.repository.nameWithOwner.split("/")));
       m.pace = readPace(repository, m.name, now);
+    } catch (err) {
+      console.error(`could not read how fast ${m.repository.nameWithOwner} lands: ${err.message}`);
+    }
+  }
+  for (const m of mains.filter((x) => !x.queue && !x.repository.isPrivate)) {
+    try {
+      const waiting = prs.filter((p) => p.repository?.nameWithOwner === m.repository.nameWithOwner && !standingWaits(p).length);
+      m.pace = await finishedPace(m.repository.nameWithOwner, m.name, waiting, now, run, rules);
     } catch (err) {
       console.error(`could not read how fast ${m.repository.nameWithOwner} lands: ${err.message}`);
     }

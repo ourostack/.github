@@ -158,7 +158,7 @@ case "$*" in
   "api repos/ourostack/example/pulls?"*"&page="*)
     [ ! -f "$STUB_DIR/fail" ] || exit 1
     # A $STUB_DIR/open-pulls file has them as GitHub does, and the script's own jq reads it.
-    if [ -f "$STUB_DIR/open-pulls" ]; then gh_jq "${@: -1}" "$STUB_DIR/open-pulls"; else echo last; cat "$STUB_DIR/pushes"; fi ;;
+    if [ -f "$STUB_DIR/open-pulls" ]; then gh_jq "${@: -1}" "$STUB_DIR/open-pulls"; else jq -Rn '[inputs | split("\t") | select(length > 2) | {html_url: .[0], body: "Relates to #7", head: {ref: .[2], repo: {full_name: .[1]}}}]' "$STUB_DIR/pushes" | gh_jq "${@: -1}"; fi ;;
   "api --paginate repos/ourostack/example/issues/5/comments?per_page=100") cat "$STUB_DIR/rest-comments" 2>/dev/null ||
     jq '[.comments[]? | {node_id: .id, body, html_url: .url, author_association: .authorAssociation, user: {login: .author.login}}]' "$STUB_DIR/pr" 2>/dev/null || echo "[]" ;;
   # 21 is an open pull request in every repository, and 22 a closed one.
@@ -283,6 +283,11 @@ case "$*" in
     fi
     printf 'HTTP/2.0 200 OK\r\n\r\ntotal 0\n' ;;
   "api -i repos/ourostack/example/commits/head1/status"*) printf 'HTTP/2.0 200 OK\r\n\r\n' ;;
+  # Where it is in its queue, and what is behind: only the pull requests asked about, and nothing when a number isn't one.
+  "api graphql "*"entries(first:100)"*)
+    [[ ! "$*" =~ pullRequest\(number:(0|[^\)]*[^0-9\)]) ]] || exit 1
+    asked=$(grep -oE 'p[0-9]+:pullRequest' <<<"$*" | cut -d: -f1 || true)
+    jq --arg asked "$asked" '($asked | split("\n")) as $asked | .data.repository |= with_entries(select(.key == "nameWithOwner" or (.key | IN($asked[]))))' "$STUB_DIR/queue-place" 2>/dev/null || exit 1 ;;
   # Taking a pull request out of the merge queue leaves it as $STUB_DIR/after-dequeue says.
   "api graphql "*dequeuePullRequest*) [ ! -f "$STUB_DIR/after-dequeue" ] || mv "$STUB_DIR/after-dequeue" "$STUB_DIR/merge-status" ;;
   "api graphql --paginate "*'object(oid:'*) gh_jq "${@: -1}" "$STUB_DIR/queue-checks" ;;

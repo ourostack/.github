@@ -51,14 +51,15 @@ export function checkBaseConflict(dir, base, head, { queueMethod, deadline = Dat
 export const isKnownClean = (entry, onBase) => entry.state !== "UNMERGEABLE" && onBase.has(entry.pullRequest?.id);
 
 // One blobless fetch per repository, with a separate deadline so a slow remote cannot hold the next one.
-export function baseConflictChecker(entries, { now = Date.now, token = process.env.GH_TOKEN, runGit = git, onBase = new Set() } = {}) {
+export function baseConflictChecker(entries, { now = Date.now, token = process.env.GH_TOKEN, runGit = git, onBase = new Set(), fits = new Set() } = {}) {
   const started = now();
   const repos = new Map();
   // GitHub can call a PR MERGEABLE, which is about its base, while it can't build it in the queue (ourostack/ouroboros#5510).
   const candidates = entries.filter((e) => (e.state === "UNMERGEABLE" || ["UNKNOWN", "CONFLICTING"].includes(e.pullRequest?.mergeable)) && !BUILDING.has(e.state) && !isKnownClean(e, onBase));
-  // What an entry GitHub couldn't build may clash with. One that can't be built either is in nobody's way: GitHub builds without it.
+  // What an entry GitHub couldn't build may clash with. One that can't be built either is in nobody's way, because GitHub
+  // builds without it, unless nothing but GitHub's mark says so (queue-clashes.mjs, fits): that mark can pass, and then it merges.
   const aheadOf = (entry) => entry.state !== "UNMERGEABLE" ? [] : entries.slice(0, entries.indexOf(entry))
-    .filter((e) => e.repo === entry.repo && e.base === entry.base && e.state !== "UNMERGEABLE" && OID.test(e.pullRequest?.headRefOid ?? ""));
+    .filter((e) => e.repo === entry.repo && e.base === entry.base && (e.state !== "UNMERGEABLE" || fits.has(e.pullRequest?.id)) && OID.test(e.pullRequest?.headRefOid ?? ""));
   const repoCount = new Set(candidates.map((e) => e.repo)).size || 1;
   const repoBudget = Math.min(REPO_BUDGET_MS, Math.floor(RUN_BUDGET_MS / repoCount));
   const dirs = [];

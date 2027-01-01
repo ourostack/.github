@@ -107,7 +107,14 @@ export function named({ issue, comments, now }) {
 
 const DAY_MS = 86_400_000;
 // Desk passes over a bot's comment that only repeats its last one, numbers aside, so each ask has words of its own.
-const ASKS = ["", "This is the second time I've asked here: somebody may have looked, but there's still no time. ", "This is the third and last time I'll ask here: there's still no time. "];
+const ASKS = ["", "This is the second time I've asked here: somebody may have looked, but there's still no time a drain can read. ", "This is the third and last time I'll ask here: there's still no time a drain can read. "];
+// Whoever looks may write the next time into this pass's own comment (ourostack/ouroboros#5009). Desk reads none there, so the next ask
+// comes then instead of after a day, and after a week at most, because nothing else would notice a wrong year.
+function nextAsk({ body, created_at: at }) {
+  const after = (ms) => new Date(Date.parse(at) + ms).toISOString();
+  const edited = times(body).filter((time) => isAhead(time, after(300_000))).sort().at(-1); // this pass's own time is from about then
+  return edited ? [edited, after(7 * DAY_MS)].sort()[0] : after(DAY_MS);
+}
 const FINISHED = /<!-- waiting-label: finished ([^>]*) -->/;
 const NO_TIME = "<!-- waiting-label: no time -->";
 /** Whether somebody has to be asked to look. `done` holds the named issues and pull requests that have finished. */
@@ -125,7 +132,7 @@ export function judge({ issue, comments, labelled, claim, done, now }) {
   const told = new Set(mine.flatMap(({ body }) => body?.match(FINISHED)?.[1].split(" ") ?? []));
   const asks = mine.filter((c) => c.body?.includes(NO_TIME) && c.created_at >= labelled);
   // Once for what has finished, whoever puts which time beside it afterwards. Three times for no time, at least a day apart.
-  if (finished ? names.every((name) => told.has(name)) : asks.length >= ASKS.length || asks.some((c) => Date.parse(now) - Date.parse(c.created_at) < DAY_MS)) return leave("a look has been asked for");
+  if (finished ? names.every((name) => told.has(name)) : asks.length >= ASKS.length || asks.some((c) => isAhead(nextAsk(c), now))) return leave("a look has been asked for");
   if (Date.parse(now) - Date.parse(labelled) < GRACE_MS) return leave("the label has only just gone on");
   if (!["free", "lapsed"].includes(claim.state)) return leave(claim.state === "claimed" ? "somebody has it" : `who has it couldn't be read: ${claim.error}`);
   // A release kept in git isn't among the comments, and it's the newest word.
@@ -150,7 +157,7 @@ export function comment({ names, waits = [], asked = 0 }, now) {
 That doesn't mean it's free, so look before you build: read the newest comments and the last release, which \`gh ouro-pr status <this issue>\` shows, and look for an open pull request that fixes this.
 
 - **Nothing holds it:** say so, take the label off, and carry on or leave it free.
-- **It still waits:** say what for, such as \`The wait ends when owner/repo#12 merges.\`, with a new time on the next line, in the form below.
+- **It still waits:** say what for in a comment of your own, such as \`The wait ends when owner/repo#12 merges.\`, with a new time on the next line, in the form below. Don't change the time here: no drain reads it in this comment.
 
 Look again by: ${now.slice(0, 16)}Z
 

@@ -37,7 +37,8 @@ const FAILED = new Set(["failure", "timed_out"]);
 const QUEUE_BRANCH = /^gh-readonly-queue\/(.+)\/pr-(\d+)-([0-9a-f]{40})$/;
 const said = (error) => plain(String(error.stderr || error.message).trim());
 // GitHub's own trouble, and an allowance that's used up: the next run does the same work.
-const passing = (error) => TRANSIENT_TEXT.test(error.message) || /rate limit/i.test(error.message);
+const usedUp = (error) => /rate limit/i.test(error.message);
+const passing = (error) => TRANSIENT_TEXT.test(error.message) || usedUp(error);
 
 const iso = (ms) => new Date(ms).toISOString().replace(/\.\d+Z$/, "Z");
 export const testsIn = (log) => [...whatFailed(log)].filter(isTest);
@@ -102,7 +103,8 @@ function reader(api, repo) {
     jobs: (run) => once(jobs, run.id, () => {
       const all = [];
       for (let page = 1; ; page++) {
-        const got = api.get(`repos/${repo}/actions/runs/${run.id}/jobs?filter=all&per_page=100&page=${page}`);
+        // 50, not 100: GitHub answers 502 every time for page 3 of 100 of a run with about 300 jobs (ourostack/desk run 53000329403).
+        const got = api.get(`repos/${repo}/actions/runs/${run.id}/jobs?filter=all&per_page=50&page=${page}`);
         all.push(...got.jobs);
         if (!got.jobs.length || all.length >= got.total_count) break;
       }
@@ -269,7 +271,7 @@ export function lookAt(api, repo, { since, now, queue = true, dryRun = false, lo
   const worth = runs.filter((r) => FAILED.has(r.conclusion) || r.conclusion === "cancelled" || r.run_attempt > 1)
     .map((run) => ({ run, later: passedLater(run) })).filter((w) => w.run.run_attempt > 1 || w.later.length);
   // Not one from a fork: a stranger would choose what the issue says.
-  const again = runsFor(api, repo, "pull_request", since - RERUN_LOOKBACK_MS, now).filter((r) => r.run_attempt > 1 && r.head_repository?.full_name === repo);
+  const again = runsFor(api, repo, "pull_request", since - RERUN_LOOKBACK_MS, now).filter((r) => r.run_attempt > 1 && r.head_repository?.full_name === repo && !(Date.parse(r.updated_at) < since));
   if (worth.length || again.length || runs.length) log(`${repo}: ${runs.length} queue runs, ${worth.length} that may have failed and later passed; ${again.length} pull request runs that were run again`);
   const needed = new Set(worth.flatMap(({ run, later }) => [run.id, ...later.map(({ build }) => build.id)]));
   read.prefetchJobs(runs.filter((run) => needed.has(run.id)));
@@ -313,9 +315,10 @@ export function lookAt(api, repo, { since, now, queue = true, dryRun = false, lo
         }
       }
     } catch (error) {
-      if (passing(error)) throw error;
+      // GitHub can answer 502 each time it's asked for a big run's jobs, and that mustn't hide the runs after it.
+      if (usedUp(error)) throw error;
       warn(`::warning::${repo} run ${run.id}: ${said(error)}`);
-      done.failed = true;
+      if (!passing(error)) done.failed = true;
     }
   }
   return done;

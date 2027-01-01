@@ -49,7 +49,7 @@ const isNew = (pr, repo) => pr.files?.some((f) => f.filename === CI) && repo.mai
 // A GitHub that keeps the state of these pull requests, all labelled unless `labelled`, `issues` or `queued` say otherwise.
 // `answer` can fail a call, before or after it takes effect. `repo` maps a branch or commit to its files, for the
 // pull requests that edit a workflow, and GitHub refuses those whose merge makes a new version of one.
-function github({ fixes, builds, repo = same, answer = () => null, labelled = fixes, issues = [], hit = [], queued = [], relating = [[]], open = {}, ran = {}, merged = {}, history = [[]], clashes = () => new Map(), comments = {}, jobLogs = {} }) {
+function github({ fixes, builds, repo = same, answer = () => null, labelled = fixes, issues = [], reportedIssues = issues, hit = [], queued = [], relating = [[]], open = {}, ran = {}, merged = {}, history = [[]], clashes = () => new Map(), comments = {}, jobLogs = {} }) {
   const calls = [];
   const logs = [];
   const seen = { looks: 0, comments: 0, logs: [] };
@@ -93,7 +93,7 @@ function github({ fixes, builds, repo = same, answer = () => null, labelled = fi
         if (no) throw new Error(no.worked);
         if (kind === "search") {
           seen.looks++;
-          return { labelled: { nodes: labelled.map((pr) => ({ id: pr.id })) }, titled: { nodes: issues }, filed: { nodes: issues }, hit: { nodes: hit }, queued: { nodes: queued } };
+          return { labelled: { nodes: labelled.map((pr) => ({ id: pr.id })) }, titled: { nodes: issues }, reported: { nodes: reportedIssues }, filed: { nodes: issues }, hit: { nodes: hit }, queued: { nodes: queued } };
         }
         if (kind === "relating") {
           const page = Number(vars.after ?? 0);
@@ -1490,8 +1490,9 @@ test("the read asks who moved each entry, and why it left", async () => {
 
 test("a pull request that closes an open issue about its repository's red main goes first without a label", async () => {
   const elsewhere = { closedByPullRequestsReferences: { nodes: [{ id: "pr9", repository: { nameWithOwner: "ourostack/other" } }] } };
-  const issues = [redMain([7]), redMain([8], { title: "Main red: #5 broke CI", labels: { nodes: [{ name: "fixes-main" }] } }), redMain([], elsewhere), redMain([6], { title: "Say when the main is redrawn" })];
-  const g = github({ fixes: [fix(6, 50), fix(7, 56), fix(8, 61), fix(9, 70)], labelled: [], issues, builds: [build(1, 0)] });
+  const issues = [redMain([7]), redMain([], elsewhere), redMain([6], { title: "Say when the main is redrawn" })];
+  const reportedIssues = [redMain([8], { title: "Main red: #5 broke CI" })];
+  const g = github({ fixes: [fix(6, 50), fix(7, 56), fix(8, 61), fix(9, 70)], labelled: [], issues, reportedIssues, builds: [build(1, 0)] });
   await main(nine, g.deps);
   assert.deepEqual(g.calls, ["out pr7", "front pr7", "out pr8", "front pr8"]);
 });
@@ -1538,6 +1539,7 @@ test("the search for labelled pull requests and issues asks for `priority`", asy
   const asked = [];
   await main([], { ...g.deps, gql: (query, vars) => { asked.push(query); return g.deps.gql(query, vars); } });
   assert.match(asked[0], /labelled:search\(query:"[^"]* is:pr label:[^"\s]*\bpriority\b/);
+  assert.match(asked[0], /reported:search\(query:"[^"]* is:issue in:title \\"main red\\""/);
   assert.match(asked[0], /hit:search\(query:"[^"]* is:issue label:priority"/);
 });
 
@@ -1563,7 +1565,7 @@ test("a change made through the real gh command doesn't end the run", async () =
   const path = process.env.PATH;
   const out = fix(7, 0, { isInMergeQueue: false, mergeQueueEntry: null, comments: { totalCount: 1, nodes: [note("head7", ago(HOUR))] },
     timelineItems: { nodes: [removedBy("ouro-merge-keeper", ago(HOUR))] } });
-  writeFileSync(join(dir, "answer.json"), JSON.stringify({ data: { labelled: { nodes: [out] }, titled: { nodes: [] }, filed: { nodes: [] }, hit: { nodes: [] }, queued: { nodes: [] }, relating: { nodes: [], pageInfo: {} }, nodes: [out] } }));
+  writeFileSync(join(dir, "answer.json"), JSON.stringify({ data: { labelled: { nodes: [out] }, titled: { nodes: [] }, reported: { nodes: [] }, filed: { nodes: [] }, hit: { nodes: [] }, queued: { nodes: [] }, relating: { nodes: [], pageInfo: {} }, nodes: [out] } }));
   writeFileSync(join(dir, "gh"), `#!/bin/sh
 case "$2" in
   graphql) cat "${dir}/answer.json" ;;

@@ -16,6 +16,7 @@ on:
       - Actions cache prune tests
       - Canary tests
       - Deploy site tests
+      - Dev Box starter
       - gh-cache tests
       - Internal names tests
       - Lockfile check tests
