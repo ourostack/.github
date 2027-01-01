@@ -7,7 +7,7 @@
 //
 // It asks for a look in a comment. Desk's drains wake for a bot's comment that says something new. Programs that read the newest `Look
 // again by:` in the comments find this one's, which has come. Dev Boxes do neither, so nothing is built until somebody has looked.
-//   no time    nothing on the issue gives a time a program can read
+//   no time    nothing on the issue gives a time a program can read, or a `Waits for` line that Desk follows without one
 //   finished   the newest time is still ahead, often as a guess, but all that the line beside it waits for has merged or closed
 //   news       the time is still ahead, but somebody has commented since the wait was written, maybe with what it waits for (#1415).
 //              One look for each wait, and none where a person's words may have set the date or the stop
@@ -85,6 +85,12 @@ function onlyRefs(sentence, repo) {
 const TWO_FORMS = /^ {0,3}Look again by:[ \t]*\d{4}-\d\d-\d\d(T\d\d:\d\dZ| \d\d:\d\d(Z| UTC))\s*$/;
 /** Whether each of a text's times is in a form Desk's drains read, so that one brings them when it comes. */
 const wakes = (body) => prose(body).every((line) => !times(line).length || TWO_FORMS.test(line));
+
+const AWAITED = String.raw`(?:R(?: to (?:be )?(?:merged?|closed?|released in \S+))?|https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/actions\/runs\/\d+(?: to (?:end|finish))?|\d{4}-\d\d-\d\d(?:[T ]\d\d:\d\d)?(?:Z| UTC)?)`;
+const FOLLOWED = new RegExp(`^waits for ${AWAITED}(?:(?:,? and |, )${AWAITED})*\\.?$`, "i");
+/** Whether a line of its own says what the issue waits for in the words Desk follows, such as `Waits for owner/repo#12 to close`. Desk
+ * starts somebody when that has happened, so it needs no time. */
+const followed = (body) => prose(body).some((line) => FOLLOWED.test(line.replace(/\*\*|`/g, "").trim().replace(REF, "R")));
 
 // Agents post from the same account as the person they work for, so only the words tell that a person gave a date. That date stands.
 const PERSON = /\b(person|people|owner|maintainer|human|operator)('s)?\b.*\b(gave|set|said|says|asks?|asked|decided?|decision|wants?|answer|approval|yes|stop)\b|\b(?!(?:Nobody|Somebody|Whoever|Anyone|It|This|That|What|GitHub|Desk)\b)[A-Z][a-z]+ ((has|had) )?(said|asked|decided|chose|picked|wants|wanted|gave|set|told)\b|\b(?!It's)[A-Z][a-z]+'s (date|day|call|yes|answer|decision|word|request)\b|\b[Pp]er [A-Z][a-z]|^[A-Z][a-z]+: (not|no|only|wait|hold|leave)\b/;
@@ -197,6 +203,7 @@ function judgeWait({ issue, comments, labelled, claim, done, now }) {
   const ahead = all.length > 0 && isAhead(all.at(-1), now);
   if (ahead && !finished) return leave("its time is ahead");
   if (!finished && all.length && notes.filter((body) => times(body).includes(all.at(-1))).some(wakes)) return leave("its time has passed, which brings somebody by itself");
+  if (!all.length && notes.some(followed)) return leave("Desk follows what it waits for");
   const told = new Set(mine.flatMap(({ body }) => body?.match(FINISHED)?.[1].split(" ") ?? []));
   const asks = mine.filter((c) => c.body?.includes(NO_TIME) && c.created_at >= labelled);
   // Once for what has finished, whoever puts which time beside it afterwards. Three times for no time, at least a day apart.
