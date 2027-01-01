@@ -1,31 +1,29 @@
 #!/usr/bin/env node
-// Takes the `waiting` label off an open issue that nothing holds any more: ourostack/.github#1350. Every program that starts
-// work skips that label, so one left behind keeps the issue from everybody, and each reader thinks another one has it.
+// Brings somebody to an open issue whose `waiting` label would otherwise keep it from everybody: ourostack/.github#1350. Every
+// program that starts work skips that label until a `Look again by:` time comes. So where there's no such time, each thinks another one has it.
 //
 //   node tools/waiting-label/waiting-label.mjs --dry-run   print what it would do
 //   node tools/waiting-label/waiting-label.mjs             do it, in every public repository of ourostack
 //
-// It takes the label off for two reasons only, and says which in one comment:
-//   given back   the last release offers the issue to whoever comes, came after the label went on, and nothing says what it waits for
-//   finished     all that its wait names has merged or closed since the label went on, whatever time stands beside it
-// Both need words that say so. People write "stop" in more ways than any list holds, so a text that isn't clear keeps the label.
-// A passed `Look again by:` time is neither. It says somebody should look, and without the label a program may start building at
-// once. Desk's drains wake for that time themselves. One with no time a program can read wakes nobody, so that gets one comment
-// that asks for a look, and keeps its label. When it can't tell, or can't read something, it leaves the label.
+// It asks for a look, in one comment whose own `Look again by:` time has come, which is what those programs act on:
+//   no time    nothing on the issue gives a time a program can read
+//   finished   the newest time is still ahead, often as a guess, but all that the line beside it waits for has merged or closed
+// It never takes the label off. Without it a program may start building at once, and no list of words tells every wait and every person's
+// stop: ourostack/ouroboros#5009 looked free on 1 January 2027, and its finished fix was in a draft that waited for another one.
+// Whoever looks can read all of that. A time that has passed is left alone, because it brings somebody by itself.
 import { execFile } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { gh } from "../pr-clock/pr-clock.mjs";
 import { InfraError, exitInfra } from "../infra/infra.mjs";
 
-export const OFF = "off", LOOK = "look", LEAVE = "leave";
+export const LOOK = "look", LEAVE = "leave";
 const ORG = "ourostack";
 const LABEL = "waiting";
 const GRACE_MS = 2 * 3_600_000; // whoever puts the label on may still be writing why
 const MAX_WRITES = 20; // GitHub stops an account that posts too much, so the next hour gets the rest
 const BOT = "ouro-merge-keeper[bot]";
-const mark = (act) => `<!-- waiting-label: ${act} -->`;
-// These say more than "waiting", and some are a person's.
+// These hold an issue for more than a wait, and some are a person's.
 const OTHER_HOLD = /\b(hold|blocked|paused?|parked|probe|needs?|do[- ]not|don'?t|question|decision|human|person)\b|\bwaiting\b.*\w/i;
 
 /** The text a reader sees as the writer's own: no code, quotes or hidden notes. */
@@ -61,24 +59,8 @@ const WAITS = new RegExp([
   String.raw`\b(can't|cannot|can not|don't|do not|mustn't|must not|nothing can|nobody can)( \w+)? (start|be started|begin|build|publish|merge|take|pick|hand|close)\b`,
   String.raw`\bdepends? on\b`,
 ].join("|"), "i");
-// An order of work that may be all an issue says: "Install it after the source change lands".
-const AFTER = /\b(after|once|until|when|as soon as|needs|requires)\b.{1,120}\b(lands?|landed|merges?|merged|ships?|shipped|releases?|released|published|(is|are|has|have) (in|out|on|done|ready|live|finished))\b/i;
 /** The sentences that say what the issue waits for. */
 export const waitsIn = (body) => sentences(body).filter((sentence) => WAITS.test(bare(sentence)));
-
-// A person's stop or date. Agents post from the same account as the person, so only the words can tell.
-const PERSON = /\bhold:|\bdo not publish\b|\b(person|people|owner|maintainer|human|operator)('s)?\b.*\b(set|said|says|asks?|asked|decides?|decided|decision|wants?|answers?|approv\w+|yes|stop|date)\b|\b(needs?|wait\w*|await\w*|until|pending|without|before|for)\b.{0,40}\b(decision|approval|go-ahead|permission|a yes)\b|\bsign-?off\b|\b(has|have) to (choose|decide|say)\b|\bI('ll| will) say\b|\blet me (look|see|check)\b|\bI want to\b/i;
-// Where a capital tells a name.
-const NAMED = /\b([Qq]uestion|[Aa]sk) for [A-Z]|\b(?!(?:Nobody|Somebody|Whoever|Anyone|Drain|It|This|That|He|She|They|What|GitHub|Desk)\b)[A-Z][a-z]+ (said|asked|decides?|decided|wants?|wanted|told|looks|has to)\b|\b[A-Z][a-z]+'s (call|yes|say|choice|decision|answer)\b/;
-// Other ways to say "not now". In a comment they count anywhere. An issue's own text describes a fault in the same words ("hold the
-// save for a day"), so there they count only where they're said of the work: at the start of a sentence.
-const STOP = String.raw`hold off|(please )?leave (this|it|that)|park|pause|not (now|before|yet|until)|let's not|stop (work|here|this)|nobody (should|may|must)|no (building|work|more)|(please )?(don't|do not|never) (touch|work|build|start|pick|take|publish|merge|begin)|won't (start|be)|(still )?(needs?|requires?)|awaiting|pending|status:|(we|i|everything|nothing|the (fix|work|rest|build))('re|'m| are| am| is| has to| have to)? (here )?(waits?|waiting)|this (issue )?has to wait|blocked|on hold|waits? (for|on)|waiting (for|on)`;
-const STOP_FIRST = new RegExp(`^(\\w+: )?(${STOP})\\b`, "i"), STOP_ANYWHERE = new RegExp(`\\b(${STOP})\\b`, "i");
-const stopped = ({ body, issue }) => prose(body).some((line) => (PERSON.test(line) || NAMED.test(line))) || sentences(body).some((sentence) => (issue ? STOP_FIRST : STOP_ANYWHERE).test(bare(sentence)));
-const personal = ({ body }) => prose(body).some((line) => (PERSON.test(line) || NAMED.test(line)));
-// A release that offers the issue, and holds nothing back.
-const OFFERS = /\b(anyone|anybody|whoever|somebody else|the next (session|agent|worker)|machines|it) can (take|start|pick|carry|wait in line)\b|\bfree to (take|start|pick)\b/i;
-const HOLDS_BACK = new RegExp(String.raw`\b(${STOP}|needs?|block\w*|until|unless|once|parked|paused|can't|cannot|depends?|only)\b|\bwait(s|ing)?\b(?! in line)|\blabel|#\d`, "i");
 
 const URL_REF = /https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/(?:issues|pull)\/(\d+)(?![\w#/?])/;
 const REF = new RegExp(`\\[[^\\]]*\\]\\(${URL_REF.source}\\)|${URL_REF.source}|(?<![\\w/])([\\w.-]+/[\\w.-]+)?#(\\d+)\\b`, "g");
@@ -93,97 +75,65 @@ function onlyRefs(sentence, repo) {
   return lead && ONLY.test(text.slice(lead.length).replace(REF, "R").trim()) ? refsIn(text, repo) : undefined;
 }
 
-// Who looks, beside what ends the wait: "Whoever finds this due builds it." More than that is another thing to wait for.
-const WHO_LOOKS = /^(then )?(whoever [\w\s'-]{1,60}?|anyone|the next hand-?out|the hand-?out run|the [\w-]+ drain|`?[a-z0-9]+(-[a-z0-9]+)+`?)( then)? (looks?|checks?|can (take|start|build|carry)|takes|starts|builds|carries)( it| this| on| again| then| here)*[.!]?$/i;
-/** What a text waits for, if it says so in full: each paragraph with a wait holds only that, its time and who looks. */
-function saidInFull(body, repo) {
-  const names = [];
-  for (const paragraph of prose(body).join("\n").split(/\n\s*\n/)) {
-    if (!waitsIn(paragraph).length) {
-      if (times(paragraph).length) return undefined; // a time beside something that doesn't read as a wait
-      continue;
-    }
-    for (const sentence of sentences(paragraph)) {
-      const these = onlyRefs(sentence, repo);
-      if (these) names.push(...these);
-      else if (!WHO_LOOKS.test(bare(sentence))) return undefined;
-    }
-  }
-  return names.length ? names : undefined;
-}
+// Agents post from the same account as the person they work for, so only the words tell that a person gave a date. That date stands.
+const PERSON = /\b(person|people|owner|maintainer|human|operator)('s)?\b.*\b(gave|set|said|says|asks?|asked|decided?|decision|wants?|answer|approval|yes|stop)\b|\b(?!(?:Nobody|Somebody|Whoever|Anyone|It|This|That|What|GitHub|Desk)\b)[A-Z][a-z]+ (said|asked|decided|wants|wanted|gave|set|told)\b/;
 
 const isClaim = ({ body }) => /<!-- ouro-claim(-release)?: /.test(body ?? "");
 const ours = ({ user }) => user?.login === BOT;
 // GitHub calls a private member of the organization NONE for some tokens, so our agents' account counts by name, as in tools/ouro-pr.
 const writes = ({ user, author_association: as }) => ["OWNER", "MEMBER", "COLLABORATOR"].includes(as) || user?.login === "arimendelow";
 
-/** Each text on the issue, oldest first. A claim's words are its session's, so only a time in it counts. */
-function textsOf({ issue, comments, claim }, now) {
-  const said = [{ body: `${issue.title}\n\n${issue.body ?? ""}`, issue: true, writer: true, at: "" },
-    ...comments.filter((c) => !ours(c)).map((c) => ({ body: c.body, writer: writes(c), claim: isClaim(c), at: c.created_at })),
-    { body: claim?.says, writer: true, claim: true, at: claim?.at ?? "" }];
-  return said.filter(({ body }) => body).map((text) => {
-    const due = times(text.body);
-    const ahead = due.some((time) => Date.parse(time) > Date.parse(now));
-    return { ...text, due, ahead, unread: prose(text.body).filter((line) => TIME_LINE.test(line)).length > due.length, waits: text.claim && !ahead ? [] : waitsIn(text.body) };
-  });
+const isAhead = (time, now) => Date.parse(time) > Date.parse(now);
+/** What the newest note with a time ahead waits for, if each wait in it names only issues and pull requests, and nobody else gave a later time. */
+export function named({ issue, comments, now }) {
+  const ahead = [{ body: issue.body, writer: true }, ...comments.filter((c) => !ours(c)).map((c) => ({ body: c.body, writer: writes(c) }))].filter(({ body }) => times(body).some((time) => isAhead(time, now)));
+  const note = ahead.at(-1);
+  if (!note?.writer || ahead.some(({ body }) => prose(body).some((line) => PERSON.test(line)))) return [];
+  const waits = ahead.flatMap(({ body }) => waitsIn(body)).map((wait) => onlyRefs(wait, issue.repo));
+  return waits.every(Boolean) ? [...new Set(waits.flat())] : [];
 }
 
-/** What has to be read before the issue can be judged. */
-export function refsToRead({ issue, comments, claim, now = new Date().toISOString() }) {
-  return [...new Set(textsOf({ issue, comments, claim }, now).flatMap(({ body, waits }) => [...(saidInFull(body, issue.repo) ?? []), ...waits.flatMap((wait) => onlyRefs(wait, issue.repo) ?? [])]))];
-}
-
-const DAY_MS = 86_400_000;
-/** Whether the label comes off, stays and needs a look, or is left alone. `refs` has what each named issue or pull request has come to. */
-export function judge({ issue, comments, labelled, claim, refs, now }) {
+const key = (names) => `<!-- waiting-label: finished ${names.join(" ")} -->`;
+const NO_TIME = "<!-- waiting-label: no time -->";
+/** Whether somebody has to be asked to look. `done` holds the named issues and pull requests that have finished. */
+export function judge({ issue, comments, labelled, claim, done, now }) {
   const leave = (why) => ({ act: LEAVE, why });
   const other = issue.labels.map(({ name }) => name).find((name) => OTHER_HOLD.test(name));
   if (other) return leave(`it also has the label ${other}`);
+  const asked = (note, after = "") => comments.some((c) => ours(c) && c.body?.includes(note) && c.created_at >= after);
+  const all = [issue.body, ...comments.filter((c) => !ours(c)).map(({ body }) => body)].flatMap(times).sort();
+  const names = named({ issue, comments, now });
+  const finished = names.length > 0 && names.every((name) => done.has(name));
+  if (all.length && !finished) return leave(isAhead(all.at(-1), now) ? "its time is ahead" : "its time has passed, which brings somebody by itself");
+  // Once for what has finished, whoever puts which time beside it afterwards. Once for each time the label goes on without one.
+  if (finished ? asked(key(names)) : asked(NO_TIME, labelled)) return leave("a look has been asked for");
   if (Date.parse(now) - Date.parse(labelled) < GRACE_MS) return leave("the label has only just gone on");
-  if (!["free", "lapsed"].includes(claim.state)) return leave(claim.state === "claimed" ? "somebody has it" : `who has it couldn't be read${claim.error ? `: ${claim.error}` : ""}`);
-  const texts = textsOf({ issue, comments, claim }, now);
-  const since = (act, after) => comments.some((c) => ours(c) && c.body?.includes(mark(act)) && (after ? c.created_at >= labelled : c.created_at < labelled));
-  // Whoever put it back after this took it off knows something this doesn't, so it never comes off twice.
-  const mayComeOff = claim.state === "free" && !issue.assignees.length && !since(OFF, false) && !texts.some(personal);
-
-  const ahead = texts.filter((text) => text.ahead);
-  const noted = texts.filter(({ waits, due, claim: claimed }) => waits.length && (!claimed || due.length));
-  // The newest note says what it waits for now. The issue's own text, which has no date, has to agree.
-  const newest = noted.filter((text) => !text.issue).at(-1);
-  const waiting = noted.filter((text) => text.issue || text.ahead || text === newest);
-  const over = (text) => text.writer && saidInFull(text.body, issue.repo)?.every((name) => refs.get(name)?.done && refs.get(name).at > labelled);
-  const later = (text) => !text.issue && !text.claim && newest && text.at > newest.at;
-  const due = texts.some((text) => !waiting.includes(text) && (text.due.length || text.unread));
-  if (waiting.length && mayComeOff && !due && waiting.every((text) => !text.unread && over(text)) && !texts.some((text) => later(text) || (!waiting.includes(text) && !text.claim && stopped(text))))
-    return { act: OFF, why: "finished", finished: [...new Set(waiting.flatMap((text) => saidInFull(text.body, issue.repo)))] };
-  if (ahead.length) return leave(`its time is ahead: ${ahead.flatMap(({ due: all }) => all).sort().at(-1)}`);
-  if (texts.some((text) => text.due.length)) return leave("its time has passed, so somebody has to look");
-
-  const named = waiting.flatMap(({ waits }) => waits.map((wait) => onlyRefs(wait, issue.repo)));
-  if (named.length && named.every(Boolean)) {
-    if (named.flat().some((name) => !refs.get(name))) return leave("what it names couldn't be read");
-    if (named.flat().some((name) => !refs.get(name).done && !refs.get(name).ended)) return leave("what it names is still open");
-  }
-  // A reason for the label stands near it or after it. With none there, the release's own offer is the newest word.
-  const order = sentences(issue.body).filter((sentence) => AFTER.test(sentence) && !waiting.length);
-  const reason = texts.some((text) => !text.issue && !text.claim && Date.parse(text.at) > Date.parse(labelled) - DAY_MS);
-  if (mayComeOff && !waiting.length && !order.length && !reason && claim.at > labelled && OFFERS.test(claim.says) && !HOLDS_BACK.test(claim.says) && !texts.some((text) => text.unread || (!text.claim && stopped(text))))
-    return { act: OFF, why: "given back", claim, labelled };
-  if (since(LOOK, true)) return leave("a look has been asked for");
-  return { act: LOOK, why: "no time a program can read", waits: [...waiting.flatMap(({ waits }) => waits), ...order] };
+  if (!["free", "lapsed"].includes(claim.state)) return leave(claim.state === "claimed" ? "somebody has it" : `who has it couldn't be read: ${claim.error}`);
+  if (finished) return { act: LOOK, why: "what it waits for has finished", names };
+  if (times(claim.says).length) return leave("its last release gives a time"); // one kept in git isn't among the comments
+  return { act: LOOK, why: "no time", waits: [issue.body, ...comments.filter((c) => !ours(c) && !isClaim(c)).map(({ body }) => body), claim.says].flatMap(waitsIn) };
 }
 
-const AGAIN = "If it does still wait, put the label back, say what for, and add a line of its own such as `Look again by: 2027-01-05T10:00Z`.";
 const link = (name) => `https://github.com/${name.replace("#", "/issues/")}`;
-/** The comment for a label that came off. */
-export const off = ({ why, finished, claim, labelled }) => `${why === "finished"
-  ? `**I've taken the \`waiting\` label off: what this waited for has finished.** ${finished.map(link).join(" and ")} ${finished.length > 1 ? "have" : "has"} merged or closed. A time written beside it no longer counts.`
-  : `**I've taken the \`waiting\` label off: nothing here says what it still waits for.** The label went on at ${labelled.slice(0, 16)}Z and the issue was [given back after that](${claim.url}). Programs that start work skip the label, so nobody was offered this.`} Anyone can take it.\n\n${AGAIN}\n\n${mark(OFF)}`;
-/** The comment for one somebody has to look at. */
-export const look = ({ waits }) => `**Time to look: this has the \`waiting\` label, and no time that a program can read, so nothing brings it back.** That doesn't mean the wait is over, so don't start building yet.\n\n${waits.length
-  ? `It says:\n\n${waits.slice(0, 4).map((wait) => `> ${wait.replace(/^(?:[-*+]|\d+[.)]|#+)\s+/, "").slice(0, 400)}`).join("\n>\n")}\n\nNobody has checked whether that has happened.`
-  : "I found nothing that says what it waits for."} Whoever looks: if it's over, say so and take the label off. If not, say here what it waits for, with a line of its own such as \`Look again by: 2027-01-05T10:00Z\`.\n\n${mark(LOOK)}`;
+// A mention here would call somebody a second time.
+const quote = (said) => `> ${said.replace(/^(?:[-*+]|\d+[.)]|#+)\s+/, "").slice(0, 400).replace(/@(?=\w)/g, "@\u200b")}`;
+/** The comment. Its time has come already: that is the line the programs read. */
+export function comment({ names, waits = [] }, now) {
+  const why = names
+    ? `**Time to look: what this says it waits for has finished.** ${names.map(link).join(" and ")} ${names.length > 1 ? "have" : "has"} merged or closed, and the time here may only have been a guess.`
+    : "**Time to look: this has the `waiting` label, and no time that a program can read, so nothing would bring anybody back to it.**";
+  const said = !names && waits.length ? `\n\nThis is what it says:\n\n${waits.slice(-4).map(quote).join("\n>\n")}` : "";
+  return `${why}${said}
+
+That doesn't mean it's free, so look before you build: read the newest comments and the last release, which \`gh ouro-pr status <this issue>\` shows, and look for an open pull request that fixes this.
+
+- **Nothing holds it:** say so, take the label off, and carry on or leave it free.
+- **It still waits:** say what for, such as \`The wait ends when owner/repo#12 merges.\`, with a new time on the next line, in the form below.
+
+Look again by: ${now.slice(0, 16)}Z
+
+${names ? key(names) : NO_TIME}`;
+}
 
 async function pages(path, read) {
   const all = [];
@@ -194,13 +144,11 @@ async function pages(path, read) {
   }
 }
 
-/** What a named issue or pull request has come to, or nothing when it can't be read. */
-async function outcomeOf(name, read) {
+/** Whether a named pull request has merged, or a named issue was closed as done. One that can't be read hasn't. */
+async function finishedFrom(name, read) {
   const [repo, number] = name.split("#");
   const it = await read(`/repos/${repo}/issues/${number}`).catch(() => undefined);
-  if (!it) return undefined;
-  const ended = it.state === "closed";
-  return { ended, at: it.closed_at, done: it.pull_request ? Boolean(it.pull_request.merged_at) : ended && !["not_planned", "duplicate"].includes(it.state_reason) };
+  return it?.pull_request ? Boolean(it.pull_request.merged_at) : it?.state === "closed" && !["not_planned", "duplicate"].includes(it.state_reason);
 }
 
 const run = promisify(execFile);
@@ -208,55 +156,50 @@ const run = promisify(execFile);
 export async function claimFrom(repo, number, ask = run) {
   const script = fileURLToPath(new URL("../ouro-pr/ouro-pr.sh", import.meta.url));
   const { stdout, stderr } = await ask("bash", [script, "status", `https://github.com/${repo}/issues/${number}`], { timeout: 120_000, maxBuffer: 1 << 24 }).catch((error) => error);
-  const [, state, at, url] = (stdout ?? "").match(/^(free|lapsed|claimed|closed)\b(?: released-by \S+ at (\S+) comment (\S+))?/) ?? [];
+  const [, state] = (stdout ?? "").match(/^(free|lapsed|claimed|closed)\b/) ?? [];
   const says = (stderr ?? "").match(/\bsays:\n([\s\S]*)/)?.[1];
-  // A release whose words are missing may be one that says what the issue waits for.
-  return { state: at && !says ? "unknown" : state ?? "unknown", at, url, says, error: state ? undefined : (stderr || "no answer").trim().split("\n").at(-1).slice(0, 200) };
+  return { state: state ?? "unknown", says, error: state ? undefined : (stderr || "no answer").trim().split("\n").at(-1).slice(0, 200) };
 }
 
-/** Every open issue with the label: judge it, and unless `dry`, do it. */
+/** Every open issue with the label: judge it, and unless `dry`, ask for the look. */
 export async function sweep({ now = new Date().toISOString(), read = gh, claimOf = claimFrom, dry = false, log = console.log } = {}) {
   const repos = (await pages(`/orgs/${ORG}/repos?type=public`, read)).filter(({ archived, has_issues: has }) => !archived && has !== false);
   const queue = [], rows = [];
   for (const { full_name: repo } of repos) for (const item of await pages(`/repos/${repo}/issues?state=open&labels=${LABEL}`, read)) if (!item.pull_request) queue.push({ ...item, repo });
-  let left = MAX_WRITES;
   const known = new Map(); // many issues wait for the same few
-  const outcome = (name) => known.get(name) ?? known.set(name, outcomeOf(name, read)).get(name);
+  const outcome = (name) => known.get(name) ?? known.set(name, finishedFrom(name, read)).get(name);
+  let left = MAX_WRITES;
   const one = async (issue) => {
     const path = `/repos/${issue.repo}/issues/${issue.number}`;
-    // Most are settled by their labels and words, so what takes more calls is only read when it would matter.
-    if (issue.labels.some(({ name }) => OTHER_HOLD.test(name))) return judge({ issue });
+    if (issue.labels.some(({ name }) => OTHER_HOLD.test(name))) return judge({ issue, comments: [] });
     const comments = await pages(`${path}/comments`, read);
-    const refs = new Map();
-    for (const name of refsToRead({ issue, comments, now })) refs.set(name, await outcome(name));
-    const guess = judge({ issue, comments, refs, now, claim: { state: "free" }, labelled: issue.created_at });
-    if (guess.act === LEAVE) return guess;
+    const done = new Set();
+    for (const name of named({ issue, comments, now })) if (await outcome(name)) done.add(name);
+    // Who has an issue, and since when it's labelled, take more calls. So first see whether they'd matter.
+    const facts = { issue, comments, done, now };
+    const guess = judge({ ...facts, labelled: issue.created_at, claim: { state: "free" } });
+    if (guess.act === LEAVE && guess.why !== "a look has been asked for") return guess;
     const labelled = (await pages(`${path}/events`, read)).filter(({ event, label }) => event === "labeled" && label?.name?.toLowerCase() === LABEL).at(-1)?.created_at;
-    if (!labelled) return { act: LEAVE, why: "when the label went on couldn't be read" };
-    const facts = { issue, comments, labelled, now };
-    if (judge({ ...facts, refs, claim: { state: "free" } }).act === LEAVE) return judge({ ...facts, refs, claim: { state: "free" } });
-    const claim = await claimOf(issue.repo, issue.number);
-    for (const name of refsToRead({ issue, comments, claim, now })) if (!refs.has(name)) refs.set(name, await outcome(name));
-    const got = judge({ ...facts, refs, claim });
+    if (!labelled) return { act: LEAVE, why: "when the label went on couldn't be read", failed: true };
+    const again = judge({ ...facts, labelled, claim: { state: "free" } });
+    if (again.act === LEAVE) return again;
+    const got = judge({ ...facts, labelled, claim: await claimOf(issue.repo, issue.number) });
     if (got.act === LEAVE || dry) return got;
-    if (left-- <= 0) return { act: LEAVE, why: `this run has written ${MAX_WRITES} times, so the next one does it` };
+    if (left-- <= 0) return { act: LEAVE, why: `this run has asked ${MAX_WRITES} times, so the next one does it` };
     const fresh = await read(path);
-    if (fresh.state !== "open" || fresh.updated_at !== issue.updated_at || !fresh.labels.some(({ name }) => name.toLowerCase() === LABEL)) return { act: LEAVE, why: "it changed while this was reading it" };
-    const told = comments.some((c) => ours(c) && c.body?.includes(mark(got.act)) && c.created_at >= labelled);
-    if (!told) await read(`${path}/comments`, { method: "POST", body: { body: got.act === OFF ? off(got) : look(got) } });
-    if (got.act === OFF) await read(`${path}/labels/${LABEL}`, { method: "DELETE" });
+    if (fresh.state !== "open" || fresh.updated_at !== issue.updated_at) return { act: LEAVE, why: "it changed while this was reading it" };
+    await read(`${path}/comments`, { method: "POST", body: { body: comment(got, now) } });
     return got;
   };
   await Promise.all(Array.from({ length: 4 }, async () => {
     for (let issue; (issue = queue.shift());) {
-      const got = await one(issue).catch((error) => ({ act: LEAVE, why: `couldn't read it: ${error.message}`, failed: true }));
+      const got = await one(issue).catch((error) => ({ act: LEAVE, why: `couldn't read or write it: ${error.message}`, failed: true }));
       rows.push({ issue: `${issue.repo}#${issue.number}`, ...got });
     }
   }));
-  const say = { [OFF]: dry ? "Would take the label off" : "Took the label off", [LOOK]: dry ? "Would ask for a look" : "Asked for a look", [LEAVE]: "Left alone" };
-  for (const act of [OFF, LOOK, LEAVE]) {
+  for (const act of [LOOK, LEAVE]) {
     const these = rows.filter((row) => row.act === act).sort((a, b) => a.why.localeCompare(b.why) || a.issue.localeCompare(b.issue));
-    log(`## ${say[act]}: ${these.length}\n\n${these.map(({ issue, why }) => `- ${issue}: ${why}`).join("\n")}\n`);
+    log(`## ${act === LEAVE ? "Left alone" : dry ? "Would ask for a look" : "Asked for a look"}: ${these.length}\n\n${these.map(({ issue, why }) => `- ${issue}: ${why}`).join("\n")}\n`);
   }
   return rows;
 }
@@ -264,7 +207,9 @@ export async function sweep({ now = new Date().toISOString(), read = gh, claimOf
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
     const rows = await sweep({ dry: process.argv.includes("--dry-run") });
-    if (rows.length && rows.every(({ failed }) => failed)) throw new Error("no issue could be read");
+    const failed = rows.filter((row) => row.failed);
+    if (failed.length) console.log(`::warning title=Waiting labels::${failed.length} issue(s) couldn't be read or written, so the next run tries again: ${failed.map(({ issue }) => issue).join(", ")}`);
+    if (rows.length && failed.length === rows.length) throw new Error("no issue could be read");
   } catch (error) {
     if (!(error instanceof InfraError)) throw error;
     exitInfra(error);

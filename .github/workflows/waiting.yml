@@ -2,7 +2,7 @@ name: Waiting too long
 
 # Keeps one issue current: what has waited over 8 hours for an answer in our public repositories, oldest first.
 # It only shows, and no check depends on it. tools/waiting/waiting.mjs says how it decides.
-# A second job takes the `waiting` label off issues nothing holds any more: tools/waiting-label/waiting-label.mjs (#1350).
+# A second job brings somebody to issues whose `waiting` label would keep them from everybody: tools/waiting-label/waiting-label.mjs (#1350).
 # The tests of both run in brand-audit.yml's red-main-tests, before a merge. Here a failing one would stop the jobs (#1263).
 on:
   schedule:
@@ -63,7 +63,7 @@ jobs:
         timeout-minutes: 1
         with:
           sparse-checkout: tools
-      # The workflow's own token can write to this repository only. This app can label and comment on issues in each of ours.
+      # The workflow's own token can write to this repository only. This app can comment on issues in each of ours.
       - name: Sign in as the Ouro Merge Keeper app
         id: app
         uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
@@ -74,7 +74,7 @@ jobs:
           permission-contents: read
           permission-pull-requests: read
           permission-issues: write
-      - name: Take the label off what nothing holds
+      - name: Ask for a look where nothing would bring anybody
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
         shell: bash
