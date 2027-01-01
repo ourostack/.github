@@ -1510,7 +1510,7 @@ test("a PR the keeper took out gets its auto-merge back once its conflict is set
 });
 
 test("an Ouro Current update gets its auto-merge back only once every check has passed (ouro-ui#7772)", (t) => {
-  const update = (state) => takenOut({ author: { login: "ouro-current" }, body: "Your checks decide: Ouro Current merges this.", commits: { nodes: [{ commit: { oid: "new", committedDate: "2026-12-29T03:00:00Z", statusCheckRollup: { state } } }] } });
+  const update = (state) => takenOut({ author: { login: "ouro-current" }, body: "Somebody turned auto-merge off, so this pull request waits.", commits: { nodes: [{ commit: { oid: "new", committedDate: "2026-12-29T03:00:00Z", statusCheckRollup: { state } } }] } });
   let status = "COMPLETED";
   recordMutations(t, () => actions("new", status));
   assert.deepEqual(["PENDING", "FAILURE", "SUCCESS"].map((state) => owedAutoMerge(update(state))), [false, false, true]);

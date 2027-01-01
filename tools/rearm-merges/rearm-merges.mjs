@@ -237,8 +237,9 @@ const pushedAt = (pr) => Math.max(...[headCommit(pr)?.committedDate, headCommit(
 export function owedAutoMerge(pr, now = Date.now()) {
   const method = pr.mergeQueue?.configuration?.mergeMethod;
   return pr.mergeable === "MERGEABLE" && Boolean(method) && leftToKeeper(pr, now) && !queueGaveUp(pr) && !whyNotKeeper(pr, method)
-    // Auto-merge waits only for required checks, so an update gets it back once the others have passed too.
-    && (!isUpdate(pr) || passedEverything(pr, now));
+    // Auto-merge waits only for required checks, so an update gets it back once the others have passed too. Not by isUpdate:
+    // Ouro Current takes the keeper's removal for somebody's choice, and rewrites the description to say so (ourostack/ouroboros#5506).
+    && (pr.author?.login !== "ouro-current" || passedEverything(pr, now));
 }
 
 // Why the keeper can't put a PR back itself, or null. Throws when GitHub is briefly unable to say.
