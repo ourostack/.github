@@ -48,7 +48,7 @@
 #
 # Claim an issue before you build it, so two sessions never build the same fix:
 #   gh ouro-pr status <issue>                            # claim, lapse, or the last release
-#   gh ouro-pr status <issue-or-pr> --claim              # for programs: "ouro-claim-reader 1", then the claim line an issue gets
+#   gh ouro-pr status <issue-or-pr> --claim              # for programs: "ouro-claim-reader 2", then the claim line an issue gets
 #   gh ouro-pr claim <issue> [--as name]                  # assigns you to it and keeps your claim in git, without a comment
 #   gh ouro-pr claim <issue> --handing-out                # claims it to find a worker for it: the claim says nobody has started
 #   gh ouro-pr claim <issue> --renew                      # renews your own claim after checking the worker
@@ -613,7 +613,12 @@ utc_when() {
 claim_lapse_seconds=7200
 # The first line of status --claim, "ouro-claim-reader <n>". It goes up whenever what decides the claim line changes (who holds a claim,
 # what counts as a sign of life, the lapse, or the line's words), so a program that reads twice can tell both came from the same rules.
-claim_reader_version=1
+claim_reader_version=2
+# The newest push in a branch's activity that is somebody's work, as "epoch|date". The merge keeper merges the default branch into open pull
+# requests by itself, so its pushes show nothing about the worker (#1456). "unread" when it made every one of a full page: an older one may be the worker's.
+# shellcheck disable=SC2016 # jq variables, not shell ones
+worked_jq='([.[] | select(.activity_type != "branch_deletion" and .actor.login != "ouro-merge-keeper[bot]")] | first) as $push
+  | if $push then $push.timestamp | [(fromdateiso8601), .] | join("|") elif length >= 100 then "unread" else empty end'
 # What a claim says from --handing-out or release --to until its holder claims it itself (#1179). comment_events finds it by these words.
 not_begun="eing handed to a worker, which has yet to say it has started."
 # How long such a claim keeps an issue from everybody else. After it, whoever can start takes it (arimendelow/desk#891). UNSTARTED_MS in tools/pr-clock/red-owner.mjs is the same.
@@ -792,7 +797,7 @@ open_pr_pushes() {
     [ "${3:-}" != checked ] || printf 'checked|%s|%s|0||\n' "$ref" "$head_repo"
     # Asked of GitHub every time, as every_page's lists are: claim reads the pushes again seconds before it claims (still_free).
     # shellcheck disable=SC2016 # jq variables, not shell ones
-    dated=$(MS_DESK_GH_CACHE_TTL=1 gh api --method GET "repos/$head_repo/activity" -f ref="refs/heads/$ref" -F per_page=1 --jq '.[0].timestamp // empty | [(fromdateiso8601), .] | join("|")') || { printf 'unread|%s||0||%s\n' "$how" "$url"; continue; }
+    dated=$(MS_DESK_GH_CACHE_TTL=1 gh api --method GET "repos/$head_repo/activity" -f ref="refs/heads/$ref" -F per_page=100 --jq "$worked_jq") && [ "$dated" != unread ] || { printf 'unread|%s||0||%s\n' "$how" "$url"; continue; }
     [ -n "$dated" ] || { printf 'quiet|%s||0||%s\n' "$how" "$url"; continue; }
     printf 'push|%s||%s|%s\n' "$how" "$dated" "$url"
   done <<<"$refs"
@@ -871,7 +876,7 @@ issue_events() {
         *$'\n'"live $ref"$'\n'*) break ;;
         *$'\n'"old $ref"$'\n'*) continue ;;
       esac
-      dated=$(MS_DESK_GH_CACHE_TTL=1 gh api --method GET "repos/$name/activity" -f ref="refs/heads/$ref" -F per_page=10 --jq '[.[] | select(.activity_type != "branch_deletion")][0].timestamp // empty | [(fromdateiso8601), .] | join("|")' 2>/dev/null </dev/null) || {
+      dated=$(MS_DESK_GH_CACHE_TTL=1 gh api --method GET "repos/$name/activity" -f ref="refs/heads/$ref" -F per_page=100 --jq "$worked_jq" 2>/dev/null </dev/null) && [ "$dated" != unread ] || {
         printf 'unread|||0||\n'; seen+="old $ref"$'\n'; continue
       }
       [ -n "$dated" ] || { seen+="old $ref"$'\n'; continue; }

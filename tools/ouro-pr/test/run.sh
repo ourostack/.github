@@ -254,6 +254,10 @@ pushed_at "$RECENT|$RECENT_ISO"
 expect 0 "status reads a branch link from a real comment" ouro "$work/c1/clone" "" status 7
 check "the linked branch push is reported" outputs "claimed session-a since $OLD_ISO comment https://example.test/c1 last-activity $RECENT_ISO"
 check "the linked branch ref is requested" logged "ref=refs/heads/feature/work"
+jq -n --arg old "$OLD_ISO" --arg recent "$RECENT_ISO" '[{activity_type: "push", timestamp: $recent, actor: {login: "ouro-merge-keeper[bot]"}}, {activity_type: "push", timestamp: $old, actor: {login: "alice"}}]' >"$work/stub/activity"
+expect 0 "status when only the merge keeper pushed to the linked branch since" ouro "$work/c1/clone" "" status 7
+check "the keeper's push keeps nobody's claim" outputs "lapsed session-a since $OLD_ISO"
+rm "$work/stub/activity"
 rm "$work/stub/comments"
 stub "$({ claim7 session-a "$OLD" "$OLD_ISO"; ev branch feature%2Fwork ourostack/example "$RECENT" "$RECENT_ISO" https://example.test/note; })"
 pushes $'https://github.com/ourostack/example/pull/4\tourostack/example\tfeature/work'

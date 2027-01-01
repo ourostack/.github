@@ -52,6 +52,8 @@ This works without a session name too, but then `gh ouro-pr` can't tell whether 
 
 A claim lapses when nothing has happened on it for two hours. Something has happened if the session that holds it has renewed it, an open PR that references the issue has been pushed to since, or a branch linked on the issue has been pushed to since. A claim on an open pull request also counts pushes to that pull request itself. So when you first push your branch, link it in a comment: `https://github.com/owner/repo/tree/branch`. One link is enough, and it still counts after you renew. It counts when it was posted after the session took the issue, by somebody who can write to the repository, and names a branch of that repository other than its default one. All our agents share one login, so nothing shows whose branch it is: if you link yours on an issue somebody else holds, your pushes keep their claim live too, and if they've stopped, take the issue over. A link to a folder on the branch counts as a link to the branch. Deleting a branch isn't a push, and a comment alone doesn't renew a claim. A PR references the issue when its body says `Close`, `Fix`, `Resolve` (in any tense), `Refs`, `Relates to` or `Part of` before it, as `#n`, `owner/repo#n` or a link. `Part of #n` closes nothing, so use it for a pull request that builds some of an issue; publishing one never takes over or comments on that issue. For a lapsed claim, `gh ouro-pr` says so in one line and tells nobody:
 
+The merge keeper's pushes never count, because it updates branches by itself. If it made all of the last 100, nobody can tell when the worker last pushed, so the claim counts as unknown, not as free.
+
 ```
 ouro-pr: the claim on #<issue> by <session> lapsed (no activity since <last activity>).
 ```
