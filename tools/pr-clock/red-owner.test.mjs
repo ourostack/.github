@@ -121,7 +121,30 @@ test("it reads the issue and the pushes to its pull requests", async () => {
   const rest = inRef([], async (path) => { asked.push(path); return [{ timestamp: "2026-12-27T03:30:00Z" }]; });
   await findOwners([m], [{ repository: { nameWithOwner: "ourostack/x" }, headRepository: { nameWithOwner: "ourostack/x" }, headRefName: "fix/a", body: "Fixes #26" }, { repository: { nameWithOwner: "ourostack/x" }, headRepository: { nameWithOwner: "ourostack/x" }, headRefName: "b", body: "Fixes #267" }], NOW, answers, rest);
   assert.equal(m.who, `\`drain-1\` has it: ${LINK}`);
-  assert.deepEqual(asked, ["/repos/ourostack/x/activity?ref=refs%2Fheads%2Ffix%2Fa&per_page=1"]);
+  assert.deepEqual(asked, ["/repos/ourostack/x/activity?ref=refs%2Fheads%2Ffix%2Fa&per_page=100"]);
+});
+
+test("a push by the merge keeper is no sign of life", async () => {
+  const keeper = { timestamp: "2026-12-27T03:45:00Z", activity_type: "push", actor: { login: "ouro-merge-keeper[bot]" } };
+  const worker = (timestamp) => ({ timestamp, activity_type: "push", actor: { login: "arimendelow" } });
+  const who = async (pushes) => {
+    const m = main();
+    await findOwners([m], [{ repository: { nameWithOwner: "ourostack/x" }, headRepository: { nameWithOwner: "ourostack/x" }, headRefName: "fix/a", body: "Fixes #26" }], NOW, answers, inRef([], async () => pushes), () => {});
+    return m.who;
+  };
+  assert.match(await who([keeper, worker("2026-12-27T01:10:00Z")]), /stopped/);
+  assert.match(await who([keeper, worker("2026-12-27T03:30:00Z")]), /has it/);
+  assert.match(await who([keeper]), /stopped/);
+  assert.doesNotMatch(await who(Array(100).fill(keeper)), /stopped/);
+  // A branch linked on the issue counts the same way.
+  const linked = async (query) => (query.includes("issue(number:26)") ? { repository: { issue: issue([said(`${claim("drain-1").body}\n\nhttps://github.com/ourostack/x/tree/fix/b`, "2026-12-27T01:00:00Z")]) } } : answers(query));
+  const by = async (pushes) => {
+    const m = main();
+    await findOwners([m], [], NOW, linked, inRef([], async () => pushes), () => {});
+    return m.who;
+  };
+  assert.match(await by([keeper, worker("2026-12-27T01:10:00Z")]), /stopped/);
+  assert.match(await by([keeper, worker("2026-12-27T03:30:00Z")]), /has it/);
 });
 
 const unclaimed = async (query) => (query.includes("issue(number:26)") ? { repository: { issue: issue() } } : answers(query));

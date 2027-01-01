@@ -204,6 +204,7 @@ export function whoHas(issues, now, pushedAt = () => null, unread = () => false)
   return nobody?.line ?? others[0] ?? NOBODY;
 }
 
+const KEEPER = "ouro-merge-keeper[bot]";
 const TEXT = "body createdAt updatedAt authorAssociation author{login} userContentEdits(first:50){nodes{diff}}";
 
 // Reads the issues about each public red main, and leaves the answer on it as `who`. `rest` reads a REST path. A main
@@ -219,10 +220,13 @@ export async function findOwners(mains, prs, now, run, rest, log = console.error
       const issues = [];
       const pushes = new Map();
       const unread = new Set();
-      // A branch's newest activity that `counts`, or undefined. One that can't be read is said, and leaves the rest to be read.
-      const active = async (number, repo, ref, per, counts) => {
+      // When somebody last pushed to a branch, or undefined. One that can't be read is said, and leaves the rest to be read. The merge keeper
+      // updates branches by itself, so its pushes don't count, as in gh ouro-pr (worked_jq). A full page of them leaves the worker's unknown.
+      const active = async (number, repo, ref) => {
         try {
-          const at = (await rest(`/repos/${repo}/activity?ref=${encodeURIComponent(`refs/heads/${ref}`)}&per_page=${per}`)).find(counts)?.timestamp;
+          const all = await rest(`/repos/${repo}/activity?ref=${encodeURIComponent(`refs/heads/${ref}`)}&per_page=100`);
+          const at = all.find((a) => a.activity_type !== "branch_deletion" && a.actor?.login !== KEEPER)?.timestamp;
+          if (!at && all.length >= 100) throw new Error("the merge keeper made all of the newest 100");
           if (at && !(pushes.get(number) > at)) pushes.set(number, at);
           return at;
         } catch (err) {
@@ -240,7 +244,7 @@ export async function findOwners(mains, prs, now, run, rest, log = console.error
         // The words and forms gh ouro-pr counts (open_pr_pushes in tools/ouro-pr/ouro-pr.sh).
         const names = new RegExp(`\\b(close[sd]?|fix(e[sd])?|resolve[sd]?|refs|relates[ \\t]+to|part[ \\t]+of)(:[ \\t]*|[ \\t]+)((${repo})?#|https://github\\.com/${repo}/issues/)${number}(?!\\d)`, "i");
         for (const pr of prs.filter((p) => p.repository?.nameWithOwner === full && p.headRepository?.nameWithOwner?.toLowerCase() === full.toLowerCase() && names.test(p.body ?? ""))) {
-          await active(number, pr.headRepository.nameWithOwner, pr.headRefName, 1, () => true);
+          await active(number, pr.headRepository.nameWithOwner, pr.headRefName);
         }
         // Linked branches are read only for a claim that would otherwise have lapsed.
         const claim = claimOn([issue, ...comments].filter(mayDecide).map((c) => ({ ...c, body: c.body ?? "" })));
@@ -269,7 +273,7 @@ export async function findOwners(mains, prs, now, run, rest, log = console.error
           // that branch may be gone, and a shorter name may be the branch now.
           // Git allows no branch under another's name, so a folder of the default branch is none, nor is a part of its name.
           for (const ref of names.filter((name) => !`${name}/`.startsWith(`${main.name}/`) && !`${main.name}/`.startsWith(`${name}/`))) {
-            if (!seen.has(ref)) seen.set(ref, await active(number, full, ref, 10, (a) => a.activity_type !== "branch_deletion"));
+            if (!seen.has(ref)) seen.set(ref, await active(number, full, ref));
             if (seen.get(ref) && recent(seen.get(ref))) break;
           }
         }

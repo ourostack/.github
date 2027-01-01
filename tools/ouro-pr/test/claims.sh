@@ -849,6 +849,25 @@ expect 1 "nor when b pushes while it claims" ouro a claim "$ISSUE"
 same "which keeps nothing in git" 1 "$(commits)"
 has "and says why" "b's claim on #7 is live again: it has been active since this run found it lapsed, so nothing was claimed."
 same "so b's push stays its last sign of life" "claimed b since 2027-01-15T05:00:00Z last-activity 2027-01-15T08:00:00Z" "$(ouro "" status "$ISSUE" 2>/dev/null | cut -d' ' -f1-4,7-)"
+# The merge keeper updates open pull requests by itself, so its push is no sign of life. Whoever pushed before or after it still counts (#1456).
+pushes() { # pushes <who> <minutes ago> ...: the branch's pushes, newest first
+  while [ $# -gt 0 ]; do jq -nc --arg who "$1" --argjson at $((NOW - $2 * 60)) '{activity_type: "push", timestamp: ($at | todateiso8601), actor: {login: $who}}'; shift 2; done | jq -s . >"$work/stub/activity"
+}
+keeper="ouro-merge-keeper[bot]"
+own_push 10 7; pushes "$keeper" 10 alice 170
+same "a push by the merge keeper keeps nobody's claim" "lapsed b since 2027-01-15T05:00:00Z last-activity 2027-01-15T05:10:00Z" "$(ouro "" status "$ISSUE" 2>/dev/null | cut -d' ' -f1-4,7-)"
+pushes "$keeper" 10 alice 20
+same "one by anybody else still does, before the keeper's" "claimed b since 2027-01-15T05:00:00Z last-activity 2027-01-15T07:40:00Z" "$(ouro "" status "$ISSUE" 2>/dev/null | cut -d' ' -f1-4,7-)"
+pushes "$keeper" 10
+same "nor does one that is all there is" "lapsed b" "$(standing)"
+pushes alice 10 "$keeper" 20
+same "or after it" "claimed b since 2027-01-15T05:00:00Z last-activity 2027-01-15T07:50:00Z" "$(ouro "" status "$ISSUE" 2>/dev/null | cut -d' ' -f1-4,7-)"
+# shellcheck disable=SC2046 # a word each
+pushes $(for i in $(seq 100); do echo "$keeper $i"; done)
+expect 1 "when the keeper made every push that was read, status doesn't say the claim lapsed" ouro "" status "$ISSUE"
+same "but that it's unknown" 1 "$(grep -c 'has lapsed is unknown' "$work/out")"
+pushes "$keeper" 10 alice 170
+expect 0 "and a claim with only the keeper's push since goes to another session" ouro a claim "$ISSUE"
 own_push 10 7; echo /activity >"$work/stub/refuse"
 expect 1 "when that push can't be read, status doesn't say the claim lapsed" ouro "" status "$ISSUE"
 same "but that it's unknown" 1 "$(grep -c 'has lapsed is unknown' "$work/out")"
@@ -896,13 +915,13 @@ PULL=https://github.com/ourostack/example/pull/7
 claim_answer() { ouro "" status "$@" 2>/dev/null; }
 as_issue() { rm -f "$work/stub/is-pull"; ouro "" status "$ISSUE" 2>/dev/null; }
 own_push 170 7; open_pull
-same "a lapsed claim on a pull request, with its own push as the last sign of life" "ouro-claim-reader 1
+same "a lapsed claim on a pull request, with its own push as the last sign of life" "ouro-claim-reader 2
 lapsed b since 2027-01-15T05:00:00Z comment https://github.com/ourostack/example/commit/$(tip) last-activity 2027-01-15T05:10:00Z" "$(claim_answer "$ISSUE" --claim)"
 same "is the line the same claim gets on an issue" "$(as_issue)" "$(: >"$work/stub/is-pull"; claim_answer "$ISSUE" --claim | sed 1d)"
 same "from its pull request link too" "$(claim_answer "$ISSUE" --claim)" "$(claim_answer "$PULL" --claim)"
 same "and with --claim first" "$(claim_answer "$ISSUE" --claim)" "$(claim_answer --claim "$PULL")"
 own_push 10 7; open_pull
-same "a live one" "ouro-claim-reader 1
+same "a live one" "ouro-claim-reader 2
 claimed b since 2027-01-15T05:00:00Z comment https://github.com/ourostack/example/commit/$(tip) last-activity 2027-01-15T07:50:00Z" "$(claim_answer "$PULL" --claim)"
 expect 0 "without --claim, status on it still says how it merges" ouro "" status "$PULL"
 same "and no line for programs" "0 1" "$(grep -c 'ouro-claim-reader\|last-activity' "$work/out") $(grep -c 'is set to merge once green' "$work/out")"
@@ -912,10 +931,10 @@ same "and prints nothing for programs" "" "$(claim_answer "$PULL" --claim)"
 new_issue; open_pull; in_ref "$(claimed b)" 5; echo git/ref/ouro-claims >"$work/stub/refuse"
 expect 1 "when its claims can't be read, it fails" nogit "" status "$PULL" --claim
 echo closed >"$work/stub/state"
-same "a closed one is closed" "ouro-claim-reader 1
+same "a closed one is closed" "ouro-claim-reader 2
 closed ourostack/example#7" "$(claim_answer "$PULL" --claim)"
 new_issue; open_pull
-same "one nobody claimed is free" "ouro-claim-reader 1
+same "one nobody claimed is free" "ouro-claim-reader 2
 free no-release" "$(claim_answer "$PULL" --claim)"
 new_issue; expect 2 "--claim needs an issue or pull request" ouro "" status main --claim
 
