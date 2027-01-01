@@ -33,11 +33,12 @@ export function copilot(found, exists = existsSync) {
   throw new Error('Copilot CLI isn\'t on the PATH as copilot.exe or as npm\'s copilot.cmd. Install it, or set "agent" in box.json.')
 }
 
-export function configFor({ repositories, hostname, agent, version, own = {} }) {
+/** `own` is the box's own box.json. Its `repositories` only narrows the shared list, so who wrote an issue still counts, and emptying the shared list still stops this box. */
+export function configFor({ repositories, hostname, agent, version, own: { repositories: only, ...own } = {} }) {
   return {
     // Claims are public, so this box's real name stays out of them.
     host: `dev-box-${createHash("sha256").update(hostname).digest("hex").slice(0, 6)}`,
-    issues: issuesFor(repositories),
+    issues: issuesFor(only === undefined ? repositories : repositories.filter((name) => Array.isArray(only) && only.includes(name))), // anything but a list takes nothing
     room: [process.execPath, path.join(here, "room.mjs")],
     agent: [...agent, "--yolo", "--no-ask-user", "-p", "{brief}"],
     claim: ["gh", "ouro-pr", "claim", "{issue}", "--as", "{worker}"],
@@ -77,7 +78,11 @@ function main() {
     const { repositories } = JSON.parse(readFileSync(path.join(here, "repositories.json"), "utf8"))
     const version = createHash("sha256").update(readFileSync(path.join(here, "start.mjs"))).digest("hex")
     const text = `${JSON.stringify(configFor({ repositories, hostname: os.hostname(), agent, version, own }), null, 2)}\n`
-    if (!existsSync(file) || readFileSync(file, "utf8") !== text) writeFileSync(file, text)
+    if (!existsSync(file) || readFileSync(file, "utf8") !== text) {
+      const unknown = own.repositories === undefined ? [] : [own.repositories].flat().filter((name) => !Array.isArray(own.repositories) || !repositories.includes(name) || LABEL_ONLY.includes(name))
+      if (unknown.length > 0) log(`box.json: nothing is taken for ${JSON.stringify(unknown)}. Write "repositories" as a list of names as they stand in repositories.json.\n`)
+      writeFileSync(file, text)
+    }
   }
   try {
     update()
