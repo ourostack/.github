@@ -19,13 +19,13 @@ The list holds names only, in small letters, each once, 50 at most. If it can't 
 
 [`start.mjs`](start.mjs) runs [Desk's `work`](https://github.com/ourostack/desk/blob/main/plugins/desk/docs/work.md) on a box. It opens an agent for every ready issue in the listed repositories, newest first, `dev-box` label or not, while the box has memory, processor and disk to spare. Each agent claims its issue with `gh ouro-pr claim` before it starts. It takes only issues written by our own accounts and bots, because agents act on what an issue says and a box holds sign-ins. Pull requests, and issues in `friends`, still go by the label.
 
-The box needs Node 22 or newer, Git, `gh` signed in with the `gh ouro-pr` alias, and Copilot CLI signed in. In PowerShell, as the user who is signed in to those:
+The box needs Node 22.18 or newer, Git, `gh` signed in with the `gh ouro-pr` alias, and Copilot CLI signed in. In PowerShell, as the user who is signed in to those:
 
 ```powershell
 git clone --filter=blob:none --sparse https://github.com/ourostack/.github.git "$env:LOCALAPPDATA\dev-box-work\.github"
 cd "$env:LOCALAPPDATA\dev-box-work\.github"; git sparse-checkout add agents tools
 node tools/dev-box/start.mjs --ready   # what it could take now; starts nothing
-pwsh tools/dev-box/install.ps1         # starts it, and keeps it running while that user is signed in
+powershell -ExecutionPolicy Bypass -File tools/dev-box/install.ps1   # starts it, and keeps it running while that user is signed in
 ```
 
 It updates Desk and this repository by itself. In `%LOCALAPPDATA%\dev-box-work`, `serve.log` says what it opened and how each one ended. A `box.json` there replaces any key of that box's config, such as `agent` for another model or `room` for another check.

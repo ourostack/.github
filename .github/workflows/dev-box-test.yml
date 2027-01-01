@@ -49,7 +49,8 @@ jobs:
           New-Item -ItemType Directory -Force $box | Out-Null
           # A harmless agent, and no issues: the task has no GitHub sign-in here.
           '{ "agent": ["node", "--version"], "issues": "" }' | Set-Content "$box\box.json"
-          tools/dev-box/install.ps1
+          powershell -ExecutionPolicy Bypass -File tools/dev-box/install.ps1
+          if ($LASTEXITCODE) { throw "install.ps1 failed" }
           foreach ($i in 1..120) { if (Test-Path "$box\config.json") { break }; Start-Sleep 1 }
           Get-Content "$box\serve.log" -ErrorAction SilentlyContinue
           if (-not (Test-Path "$box\config.json")) { Get-ScheduledTaskInfo dev-box-work; throw "the scheduled task did not run start.mjs" }

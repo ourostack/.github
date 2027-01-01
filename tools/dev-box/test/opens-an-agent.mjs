@@ -8,7 +8,7 @@ const home = process.env.DEV_BOX_WORK_HOME
 const got = path.join(home, "got.txt")
 const agent = path.join(home, "agent.mjs")
 writeFileSync(agent, `import { writeFileSync } from "node:fs"; writeFileSync(${JSON.stringify(got)}, process.argv[2]); setTimeout(() => {}, 600_000)`)
-writeFileSync(path.join(home, "box.json"), JSON.stringify({ agent: [process.execPath, agent, "{brief}"], claim: [process.execPath, "-e", ""], room: [process.execPath, "-e", ""] }))
+writeFileSync(path.join(home, "box.json"), JSON.stringify({ issues: "repo:ourostack/desk repo:ourostack/ouroboros", agent: [process.execPath, agent, "{brief}"], claim: [process.execPath, "-e", ""], room: [process.execPath, "-e", ""] }))
 const box = spawn(process.execPath, ["tools/dev-box/start.mjs"], { stdio: "inherit" })
 const until = Date.now() + 240_000
 while (!existsSync(got) && box.exitCode === null && Date.now() < until) await new Promise((resolve) => setTimeout(resolve, 1000))

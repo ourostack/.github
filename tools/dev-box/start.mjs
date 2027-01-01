@@ -5,7 +5,7 @@
 //   node tools/dev-box/start.mjs --ready   show what this box could take now, and start nothing
 import { spawn, spawnSync } from "node:child_process"
 import { createHash } from "node:crypto"
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
@@ -60,11 +60,17 @@ function main() {
   const git = (...args) => {
     const done = spawnSync("git", args, { encoding: "utf8", env: { ...process.env, GIT_TERMINAL_PROMPT: "0" }, timeout: 600_000, windowsHide: true })
     if (done.status !== 0) log(`git ${args.join(" ")}: ${done.error?.message ?? done.stderr.trim()}\n`)
+    return done.status === 0
   }
   const update = () => {
     git("-C", here, "pull", "-q", "--ff-only")
     if (existsSync(desk)) git("-C", desk, "pull", "-q", "--ff-only")
-    else git("clone", "-q", "--depth", "1", "--branch", process.env.DEV_BOX_DESK_BRANCH ?? "release", DESK, desk)
+    else {
+      // Renamed once it's whole, so a clone that was cut off is made again.
+      const fresh = `${desk}.new`
+      rmSync(fresh, { recursive: true, force: true })
+      if (git("clone", "-q", "--depth", "1", "--branch", process.env.DEV_BOX_DESK_BRANCH ?? "release", DESK, fresh)) renameSync(fresh, desk)
+    }
     const ownFile = path.join(home, "box.json")
     const own = existsSync(ownFile) ? JSON.parse(readFileSync(ownFile, "utf8")) : {}
     const agent = own.agent ? [] : copilot(spawnSync("where.exe", ["copilot"], { encoding: "utf8", windowsHide: true }).stdout?.split(/\r?\n/u).filter(Boolean) ?? [])
@@ -73,7 +79,13 @@ function main() {
     const text = `${JSON.stringify(configFor({ repositories, hostname: os.hostname(), agent, version, own }), null, 2)}\n`
     if (!existsSync(file) || readFileSync(file, "utf8") !== text) writeFileSync(file, text)
   }
-  update()
+  try {
+    update()
+  } catch (error) {
+    log(`${new Date().toISOString()} couldn't start: ${error.message}\n`)
+    process.exitCode = 1
+    return
+  }
   const script = path.join(desk, "plugins", "desk", "mcp", "src", "runtime", "run.mjs")
   const ready = process.argv.includes("--ready")
   const child = spawn(process.execPath, [script, "work", ready ? "ready" : "serve", "--config", file], { stdio: ready ? "inherit" : ["ignore", "pipe", "pipe"], windowsHide: true })
