@@ -1414,17 +1414,32 @@ open_pr() {
 # answer is kept for say_assigned. A token that belongs to no user, such as GitHub Actions', has nobody to assign.
 user_login="" assign_got=""
 # Where gh itself is a wrapper that picks the account by the folder's repository, a claim made from any other folder would name, sign and assign
-# another account than the one that makes it. So it's asked in a folder that belongs to $1's owner. That's the same folder each time, because such a
-# gh can also refuse a session that asks who it is too often, and counts a new folder as a new question. Without an answer it's the name gh gives git.
+# another account than the one that makes it. So it's asked in a repository of $1's owner, and never where this was run. That's the same folder each
+# time, because such a gh can refuse a session that asks who it is too often, and takes a new folder for a new question: then a claim had no name
+# to be kept in git with. It's made beside its place and moved there whole, and a folder that isn't right is left alone.
 read_user() {
-  local dir="${HOME:-}/.cache/ouro-pr-user/${1%%/*}"
+  local kept="${HOME:-/nowhere}/.cache/ouro-pr-user/${1%%/*}" dir="" new=""
   [ -z "$user_login" ] || return 0
-  # A Git hook sets GIT_DIR to the caller's own repository, and this must not write there.
-  user_login=$(unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE
-    { mkdir -p "$dir" && cd "$dir" && { [ -e .git ] || git init -q .; } && git config --local remote.origin.url "https://github.com/$1.git"; } >/dev/null 2>&1 || true
-    gh api user --jq .login 2>/dev/null ||
-      printf 'protocol=https\nhost=github.com\npath=%s.git\n\n' "$1" | gh auth git-credential get 2>/dev/null | sed -n 's/^username=//p') || user_login=""
-  [ "$user_login" != x-access-token ] || user_login="" # a token that belongs to no user
+  if mkdir -p "${kept%/*}" 2>/dev/null; then
+    if [ ! -e "$kept" ] && new=$(mktemp -d "$kept.XXXXXX" 2>/dev/null); then
+      # Another run may have moved its own there meanwhile, and then this one lands inside it.
+      if own_folder "$new" "$1"; then mv "$new" "$kept" 2>/dev/null || true; fi
+      rm -rf "$new" "$kept/${new##*/}"
+    fi
+    [[ $(git --git-dir="$kept/.git" config remote.origin.url 2>/dev/null) != "https://github.com/${1%%/*}/"* ]] || dir=$kept
+  fi
+  if [ -z "$dir" ]; then
+    new=$(claims_dir) || return 0
+    if own_folder "$new" "$1"; then dir=$new; fi
+  else new=""; fi
+  # An answer that is an error has the error's text on standard output too.
+  if [ -n "$dir" ]; then user_login=$(unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE; cd "$dir" && gh api user --jq .login 2>/dev/null) || user_login=""; fi
+  [ -z "$new" ] || rm -rf "$new"
+}
+# Makes folder $1 a repository of $2. A Git hook sets GIT_DIR to the caller's own repository, and this must not write there.
+own_folder() {
+  (unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE
+    git init -q "$1" && git --git-dir="$1/.git" config remote.origin.url "https://github.com/$2.git") >/dev/null 2>&1
 }
 assign_user() {
   assign_got=""

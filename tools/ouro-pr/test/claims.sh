@@ -444,11 +444,17 @@ has "and assigns that one" "assigned #7 to alice"
 expect 0 "a release from there" ouro a release "$ISSUE" "nothing was started"
 has "takes it off again" "unassigned alice from #7"
 same "the folder it asked in is there for the next time" https://github.com/ourostack/example.git "$(git -C "$work/home/.cache/ouro-pr-user/ourostack" config remote.origin.url)"
-# A gh that refuses a repeated question: a claim must not become a comment for want of a name.
-new_issue; echo '^api user ' >"$work/stub/refuse"; echo username=alice >"$work/stub/git-user"
-expect 0 "a claim when gh won't say who it is" ouro a claim "$ISSUE"
-same "is still kept in git, in the name gh gives git" "claimed a 0 alice" "$(standing) $(comments) $(github log -1 --format=%an refs/ouro-claims/7)"
-has "and assigned" "assigned #7 to alice"
+kept=$work/home/.cache/ouro-pr-user
+same "and nothing else is" ourostack "$(ls "$kept")"
+# Folders that can't be used: half made, in a home folder that is a repository itself, or none to write in.
+new_issue; : >"$work/stub/by-folder"; rm -rf "$kept"; mkdir -p "$kept/ourostack/.git"; git init -q "$work/home"; git -C "$work/home" config remote.origin.url git@example.test:me/home.git
+expect 0 "a claim with a half-made folder" ouro a claim "$ISSUE"
+same "asks in another one" "claimed a 0 alice" "$(standing) $(comments) $(github log -1 --format=%an refs/ouro-claims/7)"
+same "and leaves the home folder's origin alone" git@example.test:me/home.git "$(git -C "$work/home" config remote.origin.url)"
+rm -rf "$work/home"; : >"$work/home"; new_issue; : >"$work/stub/by-folder"
+expect 0 "a claim with no home folder to write in" ouro a claim "$ISSUE"
+same "asks in another one too" "claimed a 0 alice" "$(standing) $(comments) $(github log -1 --format=%an refs/ouro-claims/7)"
+rm "$work/home"
 git init -q "$work/mine"; git -C "$work/mine" config remote.origin.url git@example.test:me/mine.git
 GIT_DIR="$work/mine/.git" expect 0 "a claim from a Git hook, which names the caller's repository" ouro a claim "$ISSUE"
 same "leaves that repository's origin alone" git@example.test:me/mine.git "$(git -C "$work/mine" config remote.origin.url)"

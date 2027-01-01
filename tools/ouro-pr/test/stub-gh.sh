@@ -131,7 +131,6 @@ case "$*" in
   "api -i repos/ourostack/.github")
     [ ! -f "$STUB_DIR/allowance" ] || printf 'HTTP/2.0 200 OK\r\nX-Ratelimit-Limit: 15000\r\nX-Ratelimit-Remaining: %s\r\nX-Ratelimit-Reset: 1767272280\r\n\r\n{}\n' "$(cat "$STUB_DIR/allowance")" ;;
   "api repos/ourostack/example/commits/"*"/pulls "*) [ ! -f "$STUB_DIR/commit-pulls-refused" ] || exit 1; (cat "$STUB_DIR/commit-pulls" 2>/dev/null || echo '[]') | gh_jq "${@: -1}" ;;
-  "auth git-credential get") [ -f "$STUB_DIR/git-user" ] && cat "$STUB_DIR/git-user" || echo username=x-access-token ;;
   "api user "*) # by-folder: a gh that picks the account by the folder's repository
     if [ -f "$STUB_DIR/by-folder" ] && [[ $(git remote get-url origin 2>/dev/null) != https://github.com/ourostack/example.git ]]; then echo somebody-else; else echo alice; fi ;;
   "api -i rate_limit") printf 'HTTP/2.0 200 OK\r\nDate: %s\r\n\r\n{}\n' "$(jq -nr '(env.OURO_PR_NOW // "1800000000") | tonumber | strftime("%a, %d %b %Y %H:%M:%S GMT")')" ;;
