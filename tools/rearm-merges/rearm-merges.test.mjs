@@ -1657,18 +1657,23 @@ function readRef(query, refs) {
   return refs[n].slice((page - 1) * 100, page * 100);
 }
 // What offerDropped wrote, as [operation, variables]. issue: what #5 has. prs: the PRs that mention #5. refs: the claims kept as commits, by number. mentions: the PRs that mention this one.
-function offers(t, prs, { now = "2026-12-29T03:05:00Z", issue = [], refs = {}, mentions = [], prs: forIssue = [], dependencies = {}, labelId = "L", ...opts } = {}) {
+function offers(t, prs, { now = "2026-12-29T03:05:00Z", issue = [], refs = {}, mentions = [], prs: forIssue = [], dependencies = {}, reads = [], results = [], labelId = "L", ...opts } = {}) {
   const writes = recordMutations(t, (query, vars) => {
+    reads.push([query, vars]);
     if (query.startsWith("GET ")) return readRef(query, refs);
     if (query.includes("label(name")) return { repository: { label: labelId && { id: labelId } } };
-    if (query.includes("issue(number") && query.includes("{state}")) return { repository: { issue: { state: dependencies[vars.n] ?? "CLOSED" } } };
+    if (query.includes("issueOrPullRequest(number")) {
+      if (dependencies[vars.n] instanceof Error) throw dependencies[vars.n];
+      return { repository: { issueOrPullRequest: { state: dependencies[vars.n] ?? "CLOSED" } } };
+    }
+    if (query.includes("issue(number") && query.includes("{state}")) throw Object.assign(new Error("NOT_FOUND"), { stderr: `Could not resolve to an Issue with the number of ${vars.n}.` });
     if (!query.includes("issue(number")) return { node: { timelineItems: { nodes: mentions.map((source) => ({ source: { number: 9, state: "OPEN", title: "T", repository: { nameWithOwner: "o/r" }, ...source } })) } } };
     assert.equal(vars.n, 5);
     if (query.includes("CROSS_REFERENCED")) return { repository: { issue: { timelineItems: { nodes: forIssue.map((source) => ({ source: { number: 9, state: "OPEN", body: "Fixes #5", updatedAt: "2026-12-29T02:00:00Z", repository: { nameWithOwner: "o/r" }, ...source } })) } } } };
     if (issue instanceof Error) throw issue;
     return { repository: { issue: { comments: { nodes: issue } } } };
   });
-  offerDropped([].concat(prs), { now: Date.parse(now), log: () => {}, repos: ["o/r"], ...opts });
+  results.push(offerDropped([].concat(prs), { now: Date.parse(now), log: () => {}, repos: ["o/r"], ...opts }));
   return writes;
 }
 
@@ -1836,10 +1841,10 @@ test("an existing offer pauses for a live issue claim or an open dependency and 
   const release = writer("Released by issue-worker.\n\n<!-- ouro-claim-release: issue-worker -->", "2026-12-29T03:20:00Z");
   const offered = (...more) => dropped({ ...and(offerNote, ...more), ...offeredBy("2026-12-29T03:05:00Z") });
   const run = (pr, options) => offers(t, pr, { now: "2026-12-29T03:30:00Z", ...options }).map(([op]) => op);
-  assert.deepEqual(run(offered(), { issue: [claim] }), ["removeLabelsFromLabelable"], "a live linked-issue claim withdraws an existing offer");
-  assert.deepEqual(run(offered(), { issue: Object.assign(new Error("unreadable"), { stderr: "HTTP 403" }) }), ["removeLabelsFromLabelable"], "an unreadable blocker state pauses an existing offer");
+  assert.deepEqual(run(offered(), { issue: [claim] }), ["addComment", "removeLabelsFromLabelable"], "a live linked-issue claim withdraws an existing offer");
+  assert.deepEqual(run(offered(), { issue: Object.assign(new Error("unreadable"), { stderr: "HTTP 403" }) }), ["addComment", "removeLabelsFromLabelable"], "an unreadable blocker state pauses an existing offer");
   const ended = (...more) => dropped({
-    ...and(offerNote, ...more),
+    ...and(offerNote, keeperSaid("Offer paused.\n\n<!-- ourostack:rearm-merges:paused -->", "2026-12-29T03:05:30Z"), ...more),
     labels: { nodes: [] },
     unlabelled: { nodes: [{ createdAt: "2026-12-29T03:06:00Z", actor: { login: "ouro-merge-keeper" }, label: { name: "dev-box" } }] },
   });
@@ -1852,10 +1857,33 @@ test("an existing offer pauses for a live issue claim or an open dependency and 
   }), { issue: [claim, release] }), [], "a manual label removal is not a keeper pause");
 
   const dependency = writer("Released by devbox-r-8-r1: Unfinished: implementation remains (#7).\n\nLook again by: 2026-12-29T10:00Z\n\n<!-- ouro-claim-release: devbox-r-8-r1 -->", "2026-12-29T03:10:00Z");
-  assert.deepEqual(run(offered(dependency), { dependencies: { 7: "OPEN" } }), ["removeLabelsFromLabelable"], "an open prerequisite withdraws an existing offer");
+  assert.deepEqual(run(offered(dependency), { dependencies: { 7: "OPEN" } }), ["addComment", "removeLabelsFromLabelable"], "an open prerequisite withdraws an existing offer");
   assert.deepEqual(run(ended(dependency), { dependencies: { 7: "CLOSED" } }), ["addLabelsToLabelable", "addComment"], "a closed prerequisite lets the still-needed PR return");
+  assert.deepEqual(run(ended(dependency), { dependencies: { 7: "MERGED" } }), ["addLabelsToLabelable", "addComment"], "a merged pull-request prerequisite lets the PR return");
+  assert.deepEqual(run(ended(dependency), { dependencies: { 7: "OPEN" } }), [], "a paused offer stays paused while its prerequisite is open");
 
   assert.deepEqual(run(offered(boxClaim("2026-12-29T03:06:00Z")), {}), [], "a worker who stopped halfway leaves the offer for the next box");
+});
+
+test("pull-request dependency reads do not fail the keeper, and shared blockers are read once per tick", (t) => {
+  const dependency = writer("Released by devbox-r-8-r1: Unfinished: work remains (#7).\n\n<!-- ouro-claim-release: devbox-r-8-r1 -->", "2026-12-29T03:10:00Z");
+  const prs = Array.from({ length: 70 }, (_, n) => dropped({ id: `p${n}`, number: 80 + n, ...and(offerNote, dependency), ...offeredBy("2026-12-29T03:05:00Z") }));
+  const reads = [];
+  const results = [];
+  const writes = offers(t, prs, { reads, results, dependencies: { 7: "OPEN" } });
+  assert.equal(results[0].failed, 0, "pull-request dependencies do not fail the keeper");
+  assert.equal(writes.filter(([op]) => op === "removeLabelsFromLabelable").length, 70);
+  assert.equal(writes.filter(([op, vars]) => op === "addComment" && vars.b.includes("<!-- ourostack:rearm-merges:paused -->")).length, 70, "blocker withdrawals record their reason");
+  assert.equal(reads.filter(([q]) => q.includes("issueOrPullRequest")).length, 1);
+  assert.equal(reads.filter(([q]) => q.includes("comments(last:100)")).length, 1);
+  assert.equal(reads.filter(([q]) => q.startsWith("GET ")).length, 1);
+  assert.equal(reads.filter(([q]) => q.includes("CROSS_REFERENCED")).length, 0, "standing offers only need claim and dependency checks");
+  const second = [];
+  offers(t, prs.slice(0, 1), { reads: second, dependencies: { 7: "MERGED" } });
+  assert.equal(second.filter(([q]) => q.includes("issueOrPullRequest")).length, 1, "a new tick reads fresh state");
+  const unreadable = [];
+  offers(t, prs, { reads: unreadable, issue: Object.assign(new Error("unreadable"), { stderr: "HTTP 403" }) });
+  assert.equal(unreadable.filter(([q]) => q.includes("comments(last:100)")).length, 1, "failed shared reads are cached too");
 });
 
 // One the queue dropped at that time.
@@ -2131,6 +2159,13 @@ test("the offer of a queued PR ends when GitHub builds it after all, or it joins
   assert.deepEqual(over({}), [], "one look that couldn't test it, or found it waiting for a build, doesn't end it");
   assert.deepEqual(over({ building: new Set(["out"]) }), ["removeLabelsFromLabelable"]);
   assert.deepEqual(over({}, "2026-12-29T01:00:00Z"), ["removeLabelsFromLabelable"]);
+  const ended = behindOne({
+    ...says(clashNote("7", "2026-12-29T02:10:00Z"), keeperSaid("<!-- ourostack:rearm-merges:offered -->", "2026-12-29T02:10:02Z")),
+    labels: { nodes: [] },
+    unlabelled: { nodes: [{ createdAt: "2026-12-29T02:20:00Z", actor: { login: "ouro-merge-keeper" }, label: { name: "dev-box" } }] },
+  });
+  assert.deepEqual(offers(t, ended, { ...clash(), building: new Set(["out"]) }), [], "a settled offer must not be offered again");
+  assert.deepEqual(offers(t, ended, clash()), [], "a keeper removal without a blocker marker is not a pause");
 });
 
 test("the offer ends once the conflict is settled, but not while a box may have more to do (#1155)", (t) => {

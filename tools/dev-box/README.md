@@ -11,6 +11,8 @@ Both sides read this one file, so adding a repository takes one change:
 
 **A queued pull request that conflicts with one ahead of it gets the label once that one is being built, or GitHub can't build this one,** while it stays queued. An urgent one also gets it when it conflicts with one that stays ahead of it: another urgent one, or one already moved to the front. The keeper first names the other one in a comment, with how to get the settled version ready on a branch of its own. A box pushes that branch and stops. Whoever takes the pull request after the one ahead has merged finishes it. If GitHub builds the pull request after all, or nothing ahead conflicts with it any more, the keeper takes the label off.
 
+**A blocker pause is recorded before its label is removed.** Only that recorded pause can undo an earlier offer for the same conflict; a queued offer ended because GitHub is building it does not return. A prerequisite can be an issue or a pull request, and a merged pull request clears it. Standing offers share linked-issue claim and prerequisite reads within each keeper run, including failed reads, but the next run reads fresh state. Replacement checks remain part of selecting new offers, rather than being repeated for every standing offer.
+
 **Add a repository once a worker on a box can get through its checks:** run them there, or push and read them on GitHub. Say in the pull request what you saw. To stop boxes working in a repository, take its name out; workers already running finish.
 
 The list holds names only, in small letters, each once, 50 at most. If it can't be read, the pickup keeps using the last good copy.
