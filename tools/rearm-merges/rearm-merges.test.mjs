@@ -1800,6 +1800,10 @@ test("one that the queue dropped only because a job ran out of time is put back 
   for (const [why, over] of Object.entries({
     "a test failed before the time was up": failing("   \u001b[31m×\u001b[39m adds a row 12ms"),
     "a file had a failed test": failing(" \u001b[31m❯\u001b[39m src/b.test.ts (4 tests | 1 failed) 90ms"),
+    "a test failed in a file that hadn't ended": failing("[ouro-ui] Vitest: src/b.test.ts > adds a row failed after 40 ms: AssertionError"),
+    "a file didn't load": failing(" \u001b[31m❯\u001b[39m src/b.test.ts (0 test) 50ms"),
+    "a file's set-up failed": failing(" \u001b[31m❯\u001b[39m src/b.test.ts (2 tests | 2 skipped) 50ms"),
+    "only a checkout ran out of time": { jobs: [job("browser (6/18)", "FAILURE", "The action 'Checkout' has timed out after 1 minutes.", "Process completed with exit code 1."), ci] },
     "nothing ran out of time": { jobs: [ci] },
     "another browser job failed": { jobs: [slow, job("browser (7/18)", "FAILURE", "Process completed with exit code 1."), ci] },
     "a browser job was stopped for another reason": { jobs: [slow, job("browser (7/18)", "CANCELLED", "The operation was canceled."), ci] },

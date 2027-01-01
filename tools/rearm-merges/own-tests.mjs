@@ -183,9 +183,11 @@ export const pullDiff = ({ url }) => readText("-H", "Accept: application/vnd.git
 export const SLOW_QUEUES = {
   "ourostack/ouro-ui": { tests: /^browser \(\d+\/\d+\)$/, repeats: /^(coverage|ci)$/ },
 };
-// Vitest's lines for a failed test or file while the run is still going. whatFailed reads only its closing summary.
-const FAILING = /^(?:\S+Z )?\s*(?:[×✗✖]\s|.*\(\d+ tests? \|.*\b\d+ failed\b)/m;
-const OUT_OF_TIME = /^(?:The action '.+' has timed out after \d+ minutes?\.|The job .*has exceeded the maximum execution time of .+)$/;
+// Lines for a failed test or file while the run is still going: Vitest's own, where ❯ before a file means it failed, and the ones
+// ouro-ui prints at once because Vitest waits for the file to end. whatFailed reads only the closing summary.
+const FAILING = /^(?:\S+Z )?\s*(?:[×✗✖]\s|❯ .*\(\d+ tests?\b|\[ouro-ui\] Vitest: .+ failed(?: after \d+ ms)?: )/m;
+// Another step's time limit, such as a checkout that was tried again, doesn't say why the job failed.
+const OUT_OF_TIME = /^(?:The action 'Browser tests' has timed out after \d+ minutes?\.|The job .*has exceeded the maximum execution time of .+)$/;
 // GitHub ends a job at its own time limit as cancelled, and only its annotation says why.
 const UNFINISHED = `query($owner:String!,$name:String!,$oid:GitObjectID!){repository(owner:$owner,name:$name){object(oid:$oid){... on Commit{checkSuites(first:100){pageInfo{hasNextPage}
   nodes{checkRuns(first:50,filterBy:{checkType:LATEST,conclusions:[FAILURE,TIMED_OUT,CANCELLED]}){pageInfo{hasNextPage} nodes{id name conclusion detailsUrl}}}}}}}}`;
