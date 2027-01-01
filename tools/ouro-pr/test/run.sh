@@ -2980,6 +2980,57 @@ check "an existing hold does not ask for another" silent "This description seems
 expect 0 "the wait is ended with what came of it" ouro "$clone" s merge 5 --done-waiting "ten of ten passed"
 check "the end is on the pull request" logged "No longer waiting: ten of ten passed"
 check "and it merges" logged "pr merge --squash"
+# "Waiting for" holds with a time to look again on a line of its own, wherever that is: people also write "Waiting for CI" and mean no hold.
+# Three drafts in ourostack/desk have it on their third, fourth and fifth line (#4470, #4114, #4061). A time that has passed ends nothing.
+time_line="Look again by: 2027-01-15T07:00Z"
+for rest in $'\n\n'"$time_line"$'\nWho looks: its owner' $'\n\nIts parent landed.\n'"$time_line" $'\n\nIt met 27 of 27.\n\n'"$time_line"$'  \r\nThe drain checks.' $'\n\n```\nexample\n```\n'"$time_line"; do
+  stub ""; waiting_pr "OWNER|Waiting for the change in group 18$rest"
+  expect 1 "one that says Waiting for, with a time, isn't merged" ouro "$clone" s merge 5
+  check "it says what it waits for" outputs "Waiting for the change in group 18"
+done
+# gh reads the comments with a jq of its own, which refuses some patterns that jq takes, and the tests' gh answers with jq. So this asks the real one.
+mkdir "$work/no-sign-in"
+own_jq() { # own_jq: the holds on the stub's pull request as gh's own jq finds them
+  (cd "$clone" && export OURO_PR_LIB=1 OURO_PR_MAIN=1 GH_CONFIG_DIR="$work/no-sign-in" && unset GH_TOKEN GITHUB_TOKEN && bash -c 'source "$1"; real=$2 pr=$3
+    gh() { [ "$1 $2" = "pr view" ] || return 1; local filter; for filter; do :; done; "$real" auth status --json hosts --jq "$(cat "$pr") | $filter"; }
+    holds https://github.com/ourostack/example/pull/5' _ "$script" "$real_gh" "$work/stub/pr" 2>&1)
+}
+stub ""; waiting_pr "OWNER|Waiting on ten runs" $'OWNER|Waiting for #9\n\n```\nx\n```\n'"$time_line" "OWNER|Waiting for CI" "OWNER|No longer waiting for CI" $'OWNER|No longer waiting: done\n\n<!-- ouro-hold-ended: 101 -->'
+same "gh's own jq finds the holds too" $'on 102 Waiting for #9 ("No longer waiting for CI" came later, and ended nothing because it does not say which wait it means)\noff 101 Waiting on ten runs' "$(own_jq | grep -v '^is ')"
+stub ""; waiting_pr $'OWNER|_Waiting for_ #9\n\n'"$time_line"
+expect 1 "in italics too" ouro "$clone" s merge 5
+# Only a closed code block is left out. What can't be told from text counts, because a hold that is missed can't be undone.
+for rest in $'\n\n```npm test``` fails\n'"$time_line" $'\n\n- ```\n  x\n  ```\n'"$time_line" $'\n\n```\nx\n'"$time_line"; do
+  stub ""; waiting_pr "OWNER|Waiting for #9$rest"
+  expect 1 "text that isn't a closed code block holds: $rest" ouro "$clone" s merge 5
+done
+# An end names the hold of the marker on a line of its own. One it only shows, in code or in a sentence, lifted the wrong hold.
+for end in "No longer waiting for the look" "No longer waiting on the look" "No longer waiting: seen"; do
+  for shown in $'\n\n```\n<!-- ouro-hold-ended: 101 -->\n```\n' $', unlike <!-- ouro-hold-ended: 101 -->\n\n'; do
+    stub ""; waiting_pr "OWNER|Waiting on ten runs" "OWNER|Waiting on a look" "OWNER|$end$shown<!-- ouro-hold-ended: 102 -->"
+    expect 1 "one that shows a marker and has another: $end$shown" ouro "$clone" s merge 5
+    check "the one it shows still holds" outputs "- Waiting on ten runs"
+    check "the one it has is over" lacks_out "- Waiting on a look"
+    stub ""; waiting_pr "OWNER|Waiting on ten runs" "OWNER|$end$shown"
+    expect 1 "one that only shows a marker ends nothing: $end$shown" ouro "$clone" s merge 5
+    check "and says so" outputs "ended nothing because it does not say which wait it means"
+  done
+done
+for text in "Waiting for CI" "Waiting for #9, because this needs it. $time_line" $'Waiting for CI\n\nLook again by: tomorrow' $'Waiting for CI\n\n'"$time_line or so" \
+  $'Waiting for #9\n\n'"$time_line"$'\n\n<!-- ouro-claim: session-a -->' $'Waiting for CI\n\n> '"$time_line" $'Waiting for CI\n\n```\n'"$time_line"$'\n```' $'Waiting forever is no plan\n\n'"$time_line"; do
+  stub ""; waiting_pr "OWNER|$text"
+  expect 0 "no hold: $text" ouro "$clone" s merge 5
+done
+for held in "Waiting on ten runs, because it failed once" $'**Waiting for** #9 to merge\n\n'"$time_line"; do
+  stub ""; waiting_pr "OWNER|$held" "MEMBER|No longer waiting for CI"
+  expect 1 "No longer waiting for, which names no hold, ends none: $held" ouro "$clone" s merge 5
+  check "says that it ended none" outputs '("No longer waiting for CI" came later, and ended nothing because it does not say which wait it means)'
+  check "and gives the command that does" outputs '--which 101 --done-waiting'
+  stub ""; waiting_pr "OWNER|$held" $'MEMBER|No longer waiting for it\n\n```\n<!-- ouro-hold-ended: 101 -->\n```'
+  expect 1 "nor does one that only shows it: $held" ouro "$clone" s merge 5
+  stub ""; waiting_pr "OWNER|$held" $'MEMBER|No longer waiting for it\n\n<!-- ouro-hold-ended: 101 -->'
+  expect 0 "and ends the one it names: $held" ouro "$clone" s merge 5
+done
 stub ""; waiting_pr "OWNER|**Waiting on** ten runs, because it failed once" "MEMBER|No longer waiting: ten of ten passed"
 expect 0 "an ended wait holds nothing" ouro "$clone" s merge 5
 
@@ -3041,7 +3092,7 @@ check "the older hold shows" outputs "Waiting on ten runs, because it failed onc
 check "and the newer one" outputs "Waiting on GitHub Support's answer"
 check "each with its own way to end it" outputs "pull/5 --which 101 --done-waiting"
 expect 1 "two holds: ending one says which" ouro "$clone" s merge 5 --done-waiting "ten of ten passed"
-check "so neither is ended" lacks "No longer waiting"
+check "so neither is ended" lacks "No longer waiting: ten of ten"
 expect 1 "one of two holds is ended" ouro "$clone" s merge 5 --which 101 --done-waiting "ten of ten passed"
 check "its comment records which" logged "<!-- ouro-hold-ended: 101 -->"
 check "the other still shows" outputs "Waiting on GitHub Support's answer"
@@ -3080,6 +3131,28 @@ expect 0 "so it holds nothing afterwards" ouro "$clone" s merge 5
 same "and the PR clock reads it as one that ended, with its own words" $'true Waiting on #9 to merge, because its test fails\nWaiting on #9 to merge, because its test fails\n\nWhat ends the wait:\n- #9 merging' \
   "$(clock_reads)"
 first_read=$(clock_reads)
+stub ""; waiting_pr "OWNER|${wait_text/Waiting on/Waiting for}|alice"; refuse '^pr comment'
+expect 0 "one that says Waiting for ends there too" ouro "$clone" s merge 5 --done-waiting "#9 merged"
+same "and the PR clock reads that" "${first_read//Waiting on/Waiting for}" "$(clock_reads)"
+# What came of it may be several lines, with code in them. Put before the marker, a fence hid it, and the wait stood on or another ended.
+bt='```'
+for came in "$bt"$'\n9 passed\n'"$bt" "$bt"$'\n9 passed' $'all passed\n\n'"$bt"$'\n<!-- ouro-hold-ended: 102 -->\n'"$bt"$'\n\n> as it said' $'like <!-- ouro-hold-ended: 102 -->\n<!-- ouro-hold-ended: 102 -->'; do
+  for way in "its own comment" "a new one"; do
+    # A wait somebody typed is ended by a new comment. Its own text has code too, and another wait stands.
+    if [ "$way" = "a new one" ]; then stands=$'Waiting on my look\n\n'"$bt"$'\nx\n'"$bt"; else stands=${wait_text/- #9 merging/"$bt"$'\nmake test\n'"$bt"$'\n- #9 merging'}; fi
+    stub ""; waiting_pr "OWNER|$stands|alice" "$answer"
+    expect 1 "one of two waits ends in $way, and what came of it has code: $came" ouro "$clone" s merge 5 --which 101 --done-waiting "$came"
+    check "that one has ended" lacks_out "- ${stands%%$'\n'*}"
+    check "and not the other" outputs "- Waiting on GitHub Support's answer"
+    same "the PR clock agrees" "true false" "$(clock_reads | grep -oE '^(true|false) Waiting' | cut -d' ' -f1 | sort -r | tr '\n' ' ' | sed 's/ $//')"
+    check "and every word of it is there" awk -v want="$(tail -n 1 <<<"$came" | sed 's/<!-- ouro-/<!-- ouro /')" 'index($0, want) { found = 1 } END { exit !found }' "$work/stub/pr"
+  done
+done
+# Where it isn't clear which wait an end means, they stand, and it says so.
+stub ""; waiting_pr "OWNER|Waiting on ten runs" "OWNER|Waiting on a look" "OWNER|No longer waiting: done"
+expect 1 "an end that could mean either of two" ouro "$clone" s merge 5
+check "ends neither, and says so" outputs '- Waiting on ten runs ("No longer waiting: done" came later, and ended nothing'
+check "nor the other" outputs '- Waiting on a look ("No longer waiting: done" came later, and ended nothing'
 stub ""; waiting_pr "OWNER|$wait_text|alice" "$answer"; refuse '^pr comment'
 expect 1 "one of two waits ends in its own comment" ouro "$clone" s merge 5 --which 101 --done-waiting "#9 merged"
 same "the other's stays as it was" "${answer#*|}" "$(comment_of 102)"

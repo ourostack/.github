@@ -81,6 +81,29 @@ test("every hold on a PR shows until it ends (housesitter#1625)", () => {
   assert.deepEqual(standingWaits(said(a, b, ended(2), "No longer waiting on #749: they said yes")), [a], "a second note about b leaves a");
 });
 
+test("Waiting for holds with a time to look again on a line of its own, and only then", () => {
+  const said = (...bodies) => standingWaits(pr({ comments: { nodes: bodies.map((body, i) => ({ authorAssociation: "MEMBER", body, url: `https://github.com/o/r/pull/1#issuecomment-${i + 1}` })) } }));
+  const [on, what, time] = ["Waiting on the App run, because it is new", "Waiting for the change in group 18", "Look again by: 2020-01-02T00:00Z"]; // long past, which ends nothing
+  for (const rest of [`\n\n${time}\nWho looks: its owner`, `\n\nIts parent landed.\n${time}`, `\n\nIt met 27 of 27.\n\n${time}  \r\nThe drain checks.`, `\n\n\`\`\`\nexample\n\`\`\`\n${time}`])
+    assert.deepEqual(said(on, what + rest), [on, what], rest);
+  for (const rest of ["", `. ${time}`, "\n\nLook again by: tomorrow", `\n\n${time} or so`, `\n\n> ${time}`, `\n\n\`\`\`\n${time}\n\`\`\``])
+    assert.deepEqual(said(what + rest), [], rest);
+  assert.equal(said(`_Waiting for_ #9\n\n${time}`).length, 1);
+  for (const rest of ["```npm test``` fails", "- ```\n  x\n  ```", "```\nx"]) assert.equal(said(`Waiting for #9\n\n${rest}\n${time}`).length, 1, "only a closed code block is left out");
+  for (const end of ["No longer waiting for the look", "No longer waiting on the look", "No longer waiting: seen"]) for (const shown of ["\n\n```\n<!-- ouro-hold-ended: 1 -->\n```\n", ", unlike <!-- ouro-hold-ended: 1 -->\n\n"]) {
+    assert.deepEqual(said(on, "Waiting on a look", `${end}${shown}<!-- ouro-hold-ended: 2 -->`), [on], "the one on a line of its own is meant");
+    assert.deepEqual(said(on, end + shown), [on], "one it only shows ends nothing");
+  }
+  assert.deepEqual(said(`Waiting forever is no plan\n\n${time}`), []);
+  assert.deepEqual(said(`${what}\n\n${time}\n\n<!-- ouro-claim: a -->`), [], "a claim's wait keeps the claim, and holds no merge");
+  for (const held of [on, `${what}\n\n${time}`]) {
+    assert.equal(said(held, "No longer waiting for CI").length, 1, "it names no hold, so it may mean another");
+    assert.deepEqual(said(held, "No longer waiting for it\n\n<!-- ouro-hold-ended: 1 -->"), []);
+    assert.equal(said(held, "No longer waiting for it\n\n```\n<!-- ouro-hold-ended: 1 -->\n```").length, 1, "an example names none");
+  }
+  assert.deepEqual(said(on, `${what}\n\n${time}`, "No longer waiting: done\n\n<!-- ouro-hold-ended: 2 -->"), [on]);
+});
+
 test("a wait that ended in its own comment has ended, and ends no other (#963)", () => {
   const said = (...bodies) => pr({ comments: { nodes: bodies.map((body, i) => ({ authorAssociation: "MEMBER", body, createdAt: NOW, url: `https://github.com/o/r/pull/1#issuecomment-${i + 1}` })) } });
   const [a, b] = ["Waiting on #9, because it is new", "Waiting on #749, because nobody knows"];
@@ -89,6 +112,16 @@ test("a wait that ended in its own comment has ended, and ends no other (#963)",
   assert.deepEqual(standingWaits(said(a, edited(2, b))), [a]);
   assert.deepEqual(standingWaits(said(edited(1, a), b)), [b]);
   assert.deepEqual(standingWaits(said(edited(1, a), b, "No longer waiting on #9: it merged")), [b], "a second note about the first leaves the other");
+});
+
+test("an end that gh ouro-pr wrote ends its wait, whatever code stands above the marker", () => {
+  const said = (...bodies) => pr({ comments: { nodes: bodies.map((body, i) => ({ authorAssociation: "MEMBER", body, createdAt: NOW, url: `https://github.com/o/r/pull/1#issuecomment-${i + 1}` })) } });
+  const [a, b] = ["Waiting on #9, because it is new", "Waiting on #749, because nobody knows"];
+  for (const came of ["```\npassed\n```", "```\npassed", "passed\n\n> ```\n> as it said"]) {
+    assert.deepEqual(standingWaits(said(a, b, `No longer waiting: ${came}\n\nThat ends [this wait](https://github.com/o/r/pull/1#issuecomment-1).\n\n<!-- ouro-hold-ended: 1 -->`)), [b], came);
+    const own = said(`No longer waiting: ${came}\n\n<!-- ouro-hold-ended: 1 -->\n\nThis wait ended at 2026-12-31T09:41Z. It was:\n\n> ${a}\n> \n> \`\`\`\n> make test`, b);
+    assert.deepEqual(everyWait(own).map(({ said, ended }) => [said, ended]), [[a, true], [b, false]], came);
+  }
 });
 
 test("UNSTABLE with a check still running waits for it instead of saying merge now", () => {
