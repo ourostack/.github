@@ -174,7 +174,7 @@ export function jobLogPath(url) {
 export function jobLog(url) {
   return readText(jobLogPath(url));
 }
-const pullDiff = ({ url }) => readText("-H", "Accept: application/vnd.github.v3.diff", url.replace("https://github.com/", "repos/").replace("/pull/", "/pulls/"));
+export const pullDiff = ({ url }) => readText("-H", "Accept: application/vnd.github.v3.diff", url.replace("https://github.com/", "repos/").replace("/pull/", "/pulls/"));
 
 // Whether a diff brings a Rust test that wasn't there before. The test has to be in a file its module can be in, because others may
 // share its last name. When that file loses a function too, it may be the same test under a new name, so that doesn't count.
