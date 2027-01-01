@@ -17,8 +17,10 @@ type() { if [ "$*" = "-P jq" ]; then return 1; else builtin type "$@"; fi; } # n
 case $(uname -s) in
   MINGW*|MSYS*|CYGWIN*) ;;
   *)
-    (command() { [ "$*" != "-v jq" ]; }; jq_ready) 2>"$work/said"; same "without jq, a Mac or Linux stops" 1 $?
+    bare() { (command() { [ "$*" != "-v jq" ] && builtin command "$@"; }; export -f command; OURO_PR_LIB="" OURO_PR_MAIN=1 bash "$here/../ouro-pr.sh" "$@"); }
+    bare status https://github.com/o/r/issues/7 >"$work/said" 2>&1; same "without jq, a Mac or Linux stops" 1 $?
     same "and says what to install" 1 "$(grep -c 'Install jq' "$work/said")"
+    bare claim --help >"$work/help" 2>&1; same "help needs no jq" 0 $?
     uname() { echo MINGW64_NT-10.0; }
     builtin type -P sha256sum >/dev/null || sha256sum() { shasum -a 256; }
     # As jq for Windows does: \r\n, unless it's given -b.
@@ -32,9 +34,14 @@ esac
 
 jq_ready; same "a missing jq is fetched" 0 $?
 same "and only it is kept" "jq-$jq_version.exe" "$(ls "$work/cache/ouro-pr")"
+same "a watch, which is another bash, gets it too" 1 "$(bash -c 'jq -n 1')"
 IFS=$'\t' read -r _ last <<<"$(jq -r '[.a, .b] | @tsv' <<<'{"a":"x","b":"fixes"}')"
 same "its lines have no \\r" fixes "$last"
 OURO_PR_JQ_FROM="file://$work/nowhere" jq_ready; same "the next run uses the one it kept" 0 $?
+
+printf '#!/bin/sh\necho "Unknown option: $1" >&2; exit 2\n' >"$work/old"; chmod +x "$work/old"
+type() { if [ "$*" = "-P jq" ]; then echo "$work/old"; else builtin type "$@"; fi; }
+jq_ready; same "an installed jq older than 1.7 is passed over" "0 jq-$jq_version.exe" "$? ${jq_program##*/}"
 
 # What went wrong: a claim older than the lapse, on an issue that an open pull request names.
 gh() {
