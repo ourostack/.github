@@ -4314,6 +4314,18 @@ export async function report(repo, c, { run, minutes, apply, a = api, log = cons
   if (!apply) return null;
   const open = await openList(a, `/repos/${repo}/issues?state=open&per_page=100`, lists);
   let had = open.find((i) => !i.pull_request && String(i.body ?? "").includes(REPORT_MARKER) && i.title.startsWith(`Main red: #${c.pr} broke `));
+  // A guess adds nothing to an issue somebody filed by hand, and sends a second worker to the wrong pull request.
+  const guesses = c.failures.filter((x) => x.unproven);
+  const news = had ? unnamed(guesses, String(had.body ?? ""), run.name) : guesses;
+  if (news.length) {
+    const left = await notByHand(repo, news, { run, all, open, a, src, cache, now });
+    const taken = news.filter((x) => !left.includes(x));
+    if (taken.length) {
+      log(`  not blaming #${c.pr}, unproven, for what an issue filed by hand has: ${taken.map((x) => x.failure.key).join(", ")}`);
+      c = { ...c, failures: c.failures.filter((x) => !taken.includes(x)) };
+      if (!c.failures.length) return null;
+    }
+  }
   // Filed before its cause was known (unknownIssue): the pull request's comment names that issue, which
   // gains the culprit's other failures, and no second one opens. A culprit with none of its failures there gets its own.
   const nameless = had ? null : openUnknown(open, run.name);
@@ -4382,17 +4394,6 @@ export async function report(repo, c, { run, minutes, apply, a = api, log = cons
   // One held below is kept (--cache) for this run and these failures, so a main that stays red doesn't read it again each tick.
   const held = `${repo}#${c.pr}|${run.id}|${c.failures.map((x) => x.failure.key).sort().join("|")}`;
   if (cache?.handled?.[held]) return log(`  not reported again: #${c.pr}'s closed report covers it`);
-  // A guess adds nothing to an issue somebody filed by hand, and sends a second worker to the wrong pull request.
-  const guesses = c.failures.filter((x) => x.unproven);
-  if (guesses.length) {
-    const left = await notByHand(repo, guesses, { run, all, open, a, src });
-    const taken = guesses.filter((x) => !left.includes(x));
-    if (taken.length) {
-      log(`  not blaming #${c.pr}, unproven, for what an issue filed by hand has: ${taken.map((x) => x.failure.key).join(", ")}`);
-      const failures = c.failures.filter((x) => !taken.includes(x));
-      return failures.length ? report(repo, { ...c, failures }, { run, minutes, apply, a, log, src, lists, cache, all, now }) : null;
-    }
-  }
   const shut = await closedReport(repo, c, run, { a, src });
   if (shut) {
     if (cache) (cache.handled ??= {})[held] = now;
@@ -4514,17 +4515,21 @@ const byHand = (i, x, all, ids) => {
 // Whether issue `i` was closed after `run` began, by a person or by a fix `run` doesn't have. A merge closes its issue within
 // moments of starting its own run on main, and that run judges the fix.
 const closedAfter = (repo, i, run, later) => !(ms(i.closed_at) - ms(run.created_at) <= CLOSED_WITH_MS) || later.some((m) => fixesIssue(repo, i.number).test(`${m.subject}\n${m.body ?? ""}`));
-// Those of `xs` that no issue somebody else filed has: one of `open`, or one closed since `run` began.
-async function notByHand(repo, xs, { run, all, open, a, src }) {
+// Those of `xs` that no issue somebody else filed has: one of `open`, or one closed since `run` began. What a closed one has is
+// kept (--cache), so a main that stays red doesn't read for it again each tick.
+async function notByHand(repo, xs, { run, all, open, a, src, cache = null, now = Date.now() }) {
   const without = (left, issues) => left.filter((x) => !issues.some((i) => !i.pull_request && byHand(i, x, all, x.failedIn ?? [x.first?.id, run.id])));
-  const left = without(xs, open);
-  const from = left.map((x) => x.first?.created_at).filter(Boolean).sort()[0];
-  if (!from) return left;
+  const key = (x) => `${repo}|byhand|${run.id}|${x.failure.key}`;
+  const unheld = without(xs, open).filter((x) => !cache?.handled?.[key(x)]);
+  const from = unheld.map((x) => x.first?.created_at).filter(Boolean).sort()[0];
+  if (!from) return unheld;
   const path = `/repos/${repo}/issues?state=closed&since=${from}&per_page=100`;
   const closed = await wholeList((p) => a.get(p), path, isIssue);
   if (!closed) throw unlisted(`${repo}'s closed issues`, path);
   const later = closed.length ? ((await src?.later?.(run.head_sha)) ?? []) : [];
-  return without(left, closed.filter((i) => closedAfter(repo, i, run, later)));
+  const left = without(unheld, closed.filter((i) => closedAfter(repo, i, run, later)));
+  if (cache) for (const x of unheld) if (!left.includes(x)) (cache.handled ??= {})[key(x)] = now;
+  return left;
 }
 // Those of `xs` that an issue naming a pull request for `run`'s workflow (a report, or a suspect issue) never told anybody of.
 // One closed since main passed still told them, of the runs it links or of any that passed since.

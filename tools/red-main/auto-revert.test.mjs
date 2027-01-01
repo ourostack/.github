@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { OWNERS } from "./red-main.mjs";
 import {
   pruneVerify,
-  CONFIG, OutOfDate, REPORT_MARKER, unknownIssue, unknownTitle, SUSPECT_MARKER, reportLines, takesFiles, earnedOf, commentOnly, codeBlame, analyse, envFor, ghError, check, classifyFailure, culprit, culprits, decide, distances, fixLanded, unfixed, otherSuspects, fixPrOpen, ignored, main, report, reportTitle,
+  CONFIG, OutOfDate, REPORT_MARKER, UNKNOWN_MARKER, unknownIssue, unknownTitle, SUSPECT_MARKER, reportLines, takesFiles, earnedOf, commentOnly, codeBlame, analyse, envFor, ghError, check, classifyFailure, culprit, culprits, decide, distances, fixLanded, unfixed, otherSuspects, fixPrOpen, ignored, main, report, reportTitle,
   KNOWN_MARKER, MAX_PAGES, FLAKE_MARKER, graphqlData, passedIn, verifyBranch, codeNames, gateStep, isGate, skipsOncePassed, isJob, jobBlocks, jobNeeds, isRateLimit, resetIn, untilReset, flakeIssue, reproducedNow, otherTestsOnly, earlierReds, evidence, jobKey, knownBefore, laterPass, loneCleared, ciOnlyCleared, messageNamed, openFlakes, softJob, softJobs, markPartial, mentions, parseLog, parseLog1e, parseNotes, PARSE_VERSION, LIST_FRESH_MS, HIDDEN_FRESH_MS, HIDDEN_READS, HIDDEN_KEPT_MS, HIDDEN_SCAN_MS, PAGE, mayRerun, readHistory, references, revertOf, prefetchJobs, runFailures, runJobs, scannedDirs, settledBy, stepBlock, textNamed, verdicts, withoutJobs, pinned } from "./auto-revert.mjs";
 import { rerunFailed, probeRuns, forgetProbes, verifyRefs, forgetVerifyRefs, overFaults, transport, suspectIssue, postKnown, getTagged, endpointOf, waitingFor } from "./auto-revert.mjs";
 import { bisectBranch, branchFiles, causeBranch, causeGen, causeOf, causePrefix, causeRepeats, causeVerdict, causeWf, dispatchAt, dispatchCause, dispatchScan, dispatchVerify, namedFiles, namedJobs } from "./auto-revert.mjs";
@@ -7478,10 +7478,13 @@ const hsSrc = (commits = HS_RANGE) => src({
   commits: async (base) => (base === sha("g") ? commits : []),
   order: async () => new Map([sha("g"), sha("c"), sha("d"), sha("b")].map((s, i) => [s, i])),
 });
-async function hsTick({ minutes = 90, attempt = 1, first = null, refuse = /rerun-failed-jobs|dispatches|git\/refs/, commits, conclusion = "failure", cfg = {} } = {}) {
+async function hsTick({ minutes = 90, attempt = 1, first = null, refuse = /rerun-failed-jobs|dispatches|git\/refs/, commits, conclusion = "failure", cfg = {}, alsoFailed = null, filed = null } = {}) {
   const g = run({ conclusion: "success", head_sha: sha("g"), created_at: at(minutes + 60), updated_at: at(minutes + 50) });
   const b = run({ head_sha: sha("b"), conclusion, run_attempt: attempt, created_at: at(minutes + 20), updated_at: at(minutes) });
-  const gh = fakeGitHub([b, g], { [b.id]: HS_LOG });
+  const jobs = (r, conclusion) => ["npm test (ubuntu-latest, 3/14)", alsoFailed].map((name, i) => ({ id: r.id * 10 + i, name, status: "completed", conclusion, runner_id: 1, steps: [{ name: "npm test", conclusion }] }));
+  const gh = fakeGitHub([b, g], { [b.id]: HS_LOG, [`job:${b.id * 10 + 1}`]: ["2026-12-26T10:41:03.0000000Z ##[error]Process completed with exit code 1."] }, {
+    jobsOf: alsoFailed ? { [b.id]: jobs(b, "failure"), [g.id]: jobs(g, "success") } : {}, issues: filed ? [filed(b)] : [],
+  });
   const post = gh.post;
   gh.post = async (p, body) => {
     if (refuse.test(p)) throw new Error(`POST ${p}: gh: Resource not accessible by integration (HTTP 403)`);
@@ -7511,6 +7514,15 @@ test("a red GitHub refuses to run again is reported after its hour, and says it'
   assert.equal((await hsTick({ minutes: 44 })).issue, undefined, "not before its hour");
   assert.equal((await hsTick({ refuse: /dispatches|git\/refs/ })).issue, undefined, "a re-run GitHub took decides first");
   assert.equal((await hsTick({ refuse: /rerun-failed-jobs/ })).issue, undefined, "so does a verify run");
+});
+
+test("an issue filed by hand for one job doesn't keep an unproven failure of another from being reported", async () => {
+  const filed = (said) => (b) => ({ number: 66, title: "Main is red", body: `${said} in https://github.com/o/r/actions/runs/${b.id}`, labels: [{ name: "fixes-main" }], state: "open" });
+  const other = await hsTick({ alsoFailed: "Lint the docs", filed: filed("The job `Lint the docs` failed") });
+  assert.match(other.issue?.body ?? other.lines, /#1633 is the likeliest cause/);
+  const both = await hsTick({ alsoFailed: "Lint the docs", filed: filed("Everything failed") });
+  assert.equal(both.issue, undefined, both.lines);
+  assert.match(both.lines, /not blaming #1633, unproven/);
 });
 
 test("a red whose re-run failed too is reported when its workflow can't be started by hand (#772)", async () => {
@@ -8342,13 +8354,14 @@ test("a pull request that is only the likeliest cause isn't reported for a failu
   const red = { id: 9, name: "App", head_sha: sha("n"), html_url: "https://github.com/o/r/actions/runs/9", created_at: at(90) };
   const x = (job, over = {}) => ({ failure: { key: `job ${job} :: tests`, test: null, file: null, job, jobs: [job], step: "tests" }, first: red, failedIn: [9], prs: 5, runs: 1, unproven: "failed once", ...over });
   const mine = (over = {}) => ({ number: 66, title: "Main is red: going Home and back moves the page", body: `It turned main red in [this run](${red.html_url}).`, labels: [{ name: "fixes-main" }], state: "open", ...over });
-  const told = async ({ open = [], closed = [], failures = [x("Duo shard")], later = [] }) => {
+  let reads = 0;
+  const told = async ({ open = [], closed = [], failures = [x("Duo shard")], later = [], cache = null }) => {
     const posts = [];
     const a = {
-      get: async (p) => (/\/pulls\/7$/.test(p) ? { user: { login: "agents" }, labels: [] } : p.includes("state=open") ? open : p.includes("state=closed") ? closed : []),
+      get: async (p) => (p.includes("state=closed") && reads++, /\/pulls\/7$/.test(p) ? { user: { login: "agents" }, labels: [] } : p.includes("state=open") ? open : p.includes("state=closed") ? closed : []),
       post: async (p, body) => (posts.push([p, body]), { number: 68, html_url: "https://github.com/o/r/issues/68" }),
     };
-    await report("o/r", { pr: 7, sha: sha("7"), failures }, { run: red, minutes: 62, apply: true, a, log() {}, src: { message: async () => "", later: async () => later } });
+    await report("o/r", { pr: 7, sha: sha("7"), failures }, { run: red, minutes: 62, apply: true, a, cache, log() {}, src: { message: async () => "", later: async () => later } });
     return posts;
   };
   assert.equal((await told({})).length, 2, "nobody has it: an issue and a comment");
@@ -8359,6 +8372,18 @@ test("a pull request that is only the likeliest cause isn't reported for a failu
   // Closed by the fix, while the red run is still main's newest finished one; or by the merge that run judged.
   assert.deepEqual(await told({ closed: [mine({ state: "closed", closed_at: at(10) })] }), []);
   assert.equal((await told({ closed: [mine({ state: "closed", closed_at: at(89) })] })).length, 2, "the red run judged the fix");
+  assert.deepEqual(await told({ closed: [mine({ state: "closed", closed_at: at(89) })], later: [{ subject: "Put the page back", body: "Fixes #66" }] }), [], "its fix landed after the red run's commit");
+  const cache = {};
+  await told({ closed: [mine({ state: "closed", closed_at: at(10) })], cache });
+  reads = 0;
+  assert.deepEqual(await told({ cache }), []);
+  assert.equal(reads, 0, "nor read again the next tick");
+  // Beside an issue of its own: a report of #7's other failure, or the workflow's issue of unknown cause.
+  const report7 = { number: 60, title: "Main red: #7 broke main's ci", body: "- job `lint`: failed twice.\n\nReported by tools/red-main/auto-revert.mjs in ourostack/.github.", labels: [{ name: "fixes-main" }], state: "open" };
+  assert.equal((await told({ open: [report7] })).length, 2, "added to it, and said on #7");
+  assert.deepEqual(await told({ open: [report7, mine()] }), []);
+  const unknown = { number: 61, title: "Main red: main's App keeps failing, cause unknown", body: `- job \`Duo shard\`: failed twice.\n\n${UNKNOWN_MARKER}`, labels: [{ name: "fixes-main" }], state: "open" };
+  assert.deepEqual(await told({ open: [unknown, mine()] }), []);
   // One that names a job has that job's failure only.
   const two = await told({ open: [mine({ body: `The job "Duo shard" failed in ${red.html_url}.` })], failures: [x("Duo shard"), x("iPad shard")] });
   assert.equal(two.length, 2);
