@@ -4,7 +4,7 @@ here=$(dirname "$0")/../current
 if [ "${1:-}" = status ] && [ "$#" -eq 1 ]; then
   exec /bin/bash "$here/status.sh"
 fi
-if [ "${1:-}" = read ] || [ "${1:-}" = totals ]; then
+if [ "${1:-}" = read ] || [ "${1:-}" = totals ] || [ "${1:-}" = jobs ]; then
   command=$1
   shift
   # As in gh: a real Python, never macOS's stand-in for one.
@@ -18,5 +18,6 @@ if [ "${1:-}" = read ] || [ "${1:-}" = totals ]; then
 fi
 echo "usage: gh-cache status" >&2
 echo "       gh-cache read [--paginate] [-o <answers file>] [<file with one address on each line>]" >&2
+echo "       gh-cache jobs [--steps] [<file with a run's link or address on each line>]" >&2
 echo "       gh-cache totals <UTC date, YYYY-MM-DD>" >&2
 exit 2
