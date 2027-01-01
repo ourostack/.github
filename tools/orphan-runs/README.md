@@ -37,6 +37,15 @@ jobs:
     uses: ourostack/.github/.github/workflows/orphan-runs-reusable.yml@main
 ```
 
+A group that has landed has left the queue too. Where a push to `main` uses what the group's run built, as ouroboros's releases do,
+name that workflow's file, and its run goes on once its commit has a push run of the same workflow. That workflow's `on: push` has
+to name its branches, or the queue's own branches give every group one. Of several that land together, only the last one's run goes on.
+
+```yaml
+    with:
+      keep-landed: release.yml
+```
+
 ## Cancel a closed pull request's runs
 
 A pull request that merges or closes leaves its runs going, and they hold runners `main` and other pull requests wait for.

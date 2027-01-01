@@ -60,10 +60,14 @@ function readMerges(stdout) {
 //   left out, because GitHub will build without it. If that changes, the next run names it.
 // - clear: those that conflict with nothing ahead, all of it tested.
 // - onBase: those that are clean on the base, whatever is ahead of them.
-export function queueClashes(entries, { first = () => false, token = process.env.GH_TOKEN, now = Date.now, budget = BUDGET_MS, log = console.log, remote = (repo) => `https://github.com/${repo}.git`, runGit = git } = {}) {
+// - fits: those that conflict with nothing ahead that GitHub can build, as far as could be tested. One marked UNMERGEABLE needs every test
+//   to have passed, and isn't one this run takes out (`leaves`). The mark alone doesn't count, because it can pass: GitHub marked eleven of
+//   ouroboros's 19 at once at 05:14Z on 1 January 2027, and 25 minutes later four of those merged and five were dropped.
+export function queueClashes(entries, { first = () => false, leaves = () => false, token = process.env.GH_TOKEN, now = Date.now, budget = BUDGET_MS, log = console.log, remote = (repo) => `https://github.com/${repo}.git`, runGit = git } = {}) {
   const clashes = new Map();
   const clear = new Set();
   const onBase = new Set();
+  const fits = new Set();
   const queues = new Map();
   for (const e of entries) {
     const { number, headRefOid } = e.pullRequest ?? {};
@@ -124,7 +128,10 @@ export function queueClashes(entries, { first = () => false, token = process.env
       queue.forEach((e, at) => {
         const { conflicts, unread: missed } = found[at];
         const real = builds.filter((i) => conflicts.has(i));
-        if (e.state !== "UNMERGEABLE" && !real.length && !conflicts.has(-1)) builds.push(at);
+        if (!real.length && !conflicts.has(-1) && !(e.state === "UNMERGEABLE" && (missed || leaves(e)))) {
+          builds.push(at);
+          fits.add(e.pullRequest.id);
+        }
         if (BUILDING.has(e.state) || conflicts.has(-1)) return; // a conflict with the base is told and settled as such
         if (real.length) clashes.set(e.pullRequest.id, real.map((i) => queue[i].pullRequest.number));
         else if (!conflicts.size && !missed) clear.add(e.pullRequest.id);
@@ -138,5 +145,5 @@ export function queueClashes(entries, { first = () => false, token = process.env
       }
     }
   });
-  return { clashes, clear, onBase };
+  return { clashes, clear, onBase, fits };
 }

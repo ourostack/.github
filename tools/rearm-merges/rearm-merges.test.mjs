@@ -485,7 +485,7 @@ test("withRetry treats a GraphQL 'Something went wrong' and a secondary rate lim
   }
 });
 
-import { stuckReason, failedChecks, processQueue, queueEntries } from "./rearm-merges.mjs";
+import { isOnItsWayOut, stuckReason, failedChecks, processQueue, queueEntries } from "./rearm-merges.mjs";
 
 const failing = { commits: { nodes: [{ commit: { statusCheckRollup: { state: "FAILURE" } } }] } };
 const T0 = Date.parse("2026-11-19T15:00:00Z");
@@ -2048,8 +2048,8 @@ test("every queued PR is tested against all of those ahead, before GitHub has lo
   ];
   const run = (entries, opts) => {
     const logs = [];
-    const { clashes, clear, onBase } = queueClashes(entries, { token: "", remote: () => `file://${dir}`, log: (m) => logs.push(m), ...opts });
-    return { clashes: [...clashes], clear: [...clear], onBase: [...onBase].sort(), logs };
+    const { clashes, clear, onBase, fits } = queueClashes(entries, { token: "", remote: () => `file://${dir}`, log: (m) => logs.push(m), ...opts });
+    return { clashes: [...clashes], clear: [...clear], onBase: [...onBase].sort(), fits: [...fits], logs };
   };
   const { clashes, clear, onBase, logs } = run(queue);
   assert.deepEqual(clashes, [["P4", [1, 2, 3]], ["P7", [5, 6]]]);
@@ -2063,6 +2063,16 @@ test("every queued PR is tested against all of those ahead, before GitHub has lo
   assert.deepEqual([none.clashes, none.clear, none.onBase], [[], [], []], "out of time says nothing about any of them");
   assert.match(none.logs[0], /couldn't test/);
 
+  // GitHub marked eleven of ouroboros's 19 at once on 1 January 2027, and the keeper said of each that it conflicts with nothing ahead. 25 minutes later four of those merged and five were dropped.
+  const marked = (...ns) => ns.map((n) => ({ ...queue[n - 1], state: "UNMERGEABLE" }));
+  assert.deepEqual(run(marked(3, 4, 5)).clashes, [["P4", [3]]], "nothing but the mark is in #3's way, so it may still merge; #4 can't be built on it, so #5 isn't told of #4");
+  assert.deepEqual(run([...marked(3), queue[3], queue[4]]).clashes, [["P4", [3]]], "nor while GitHub hasn't looked at #4 yet");
+  const late = pr({ e: "late" });
+  assert.deepEqual(run([...marked(8), late]).clashes, [], "one that conflicts with main is in nobody's way");
+  assert.deepEqual(run(marked(3, 4)).fits, ["P3"]);
+  const leaving = run([...marked(3), queue[3], queue[4]], { leaves: (e) => e.pullRequest.number === 3 });
+  assert.deepEqual([leaving.clashes, leaving.fits], [[["P5", [4]]], ["P4"]], "this run takes #3 out, so #4 isn't told of it, and #5 is told of #4");
+
   // One with nothing in it, and one whose history has nothing in common with the others, don't hide what is behind them.
   git("checkout", "-q", "--detach", base);
   git("commit", "-q", "--allow-empty", "-m", "empty");
@@ -2075,6 +2085,7 @@ test("every queued PR is tested against all of those ahead, before GitHub has lo
   const odd = run([queue[0], empty, strange, queue[2], queue[3]]);
   assert.deepEqual(odd.clashes, [["P4", [1, 3]]]);
   assert.ok(odd.clear.includes("empty"));
+  assert.deepEqual(run([queue[0], { ...strange, state: "UNMERGEABLE" }]).fits, ["P1"], "GitHub's mark stands when nothing here could test it");
 
   // A base with two roots, and a PR from each: Git stops at that pair, and what comes after it is still tested.
   git("checkout", "-q", "--detach", base);
@@ -2249,6 +2260,15 @@ test("queueEntries reads entries beyond the first page in order", (t) => {
   assert.equal(entries[50].queueMethod, "REBASE");
 });
 
+test("one the keeper takes out in this run is in nobody's way (#1156)", () => {
+  const red = rollup("FAILURE", run("ci", "FAILURE", true));
+  const out = (over, pr) => isOnItsWayOut(entry({ state: "UNMERGEABLE", queueMethod: "REBASE", ...over }, pr), T0);
+  assert.equal(out({}), false, "a REBASE queue keeps it");
+  assert.equal(out({}, red), true);
+  assert.equal(out({ queueMethod: "MERGE" }), true, "its branch is updated");
+  assert.equal(out({ queueMethod: "MERGE", state: "QUEUED" }), false);
+});
+
 test("stuckReason keeps an entry whose only failed check is optional", () => {
   assert.equal(stuckReason(entry({}, rollup("FAILURE", run("Shots (ipad)", "FAILURE", false))), T0 + 3600000), null);
   assert.equal(stuckReason(entry({}, rollup("FAILURE", run("Shots (ipad)", "FAILURE", true))), T0 + 3600000), "failed-checks");
@@ -2394,8 +2414,9 @@ test("an entry GitHub can't build is tested against those ahead, and stays in th
     pr({ a: "7" }, "QUEUED"),
     pr({ c: "8" }, "AWAITING_CHECKS"),
   ];
-  const checker = baseConflictChecker(entries, { token: "", runGit: (cwd, args, timeout, env) =>
+  const look = (queued, opts) => baseConflictChecker(queued, { token: "", ...opts, runGit: (cwd, args, timeout, env) =>
     spawnSync("timeout", ["-k", "1s", `${timeout / 1000}s`, "git", "-C", cwd, ...(args[0] === "remote" ? [...args.slice(0, -1), `file://${dir}`] : args)], { env, stdio: "ignore" }).status });
+  const checker = look(entries);
   const writes = recordMutations(t, (q) => assert.fail(q));
   const logs = [];
   const result = processQueue(entries, { checker, log: (m) => logs.push(m) });
@@ -2404,6 +2425,14 @@ test("an entry GitHub can't build is tested against those ahead, and stays in th
   assert.deepEqual([...result.building], ["P1", "P3", "P8"]);
   assert.ok(logs.some((m) => /#5 .*conflicts with #1 and #3, ahead of it/.test(m)));
   assert.ok(logs.some((m) => /#4 .*no confirmed base conflict/.test(m)));
+
+  // With #1 gone, nothing but GitHub's mark is in #2's way, as the whole queue's look finds.
+  const rest = entries.slice(1);
+  const jammed = [];
+  const known = processQueue(rest, { checker: look(rest, { fits: new Set(["P2"]) }), log: (m) => jammed.push(m) });
+  assert.deepEqual([...known.clashes], [["P4", [2]], ["P5", [2, 3]], ["P6", [2]]]);
+  assert.ok(jammed.some((m) => /#4 .*conflicts with #2, ahead of it/.test(m)));
+  assert.deepEqual(writes, []);
 });
 
 test("unknown queue entries require agreement and unchanged base, head and membership", (t) => {

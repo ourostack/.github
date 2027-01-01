@@ -107,7 +107,8 @@ const SAVED = "the rest of this hour's API allowance is left for other workflows
 const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 
 // self: the ID of the workflow run this is in, which it must not stop. path: its workflow's file, by which it knows the others.
-export async function run({ repo, dryRun = false, call = inTime, log = console.log, self, path, now = Date.now, sleep = pause }) {
+// keep: the workflow files whose push uses what their merge-group run built, such as rust-v2-release.yml.
+export async function run({ repo, keep = [], dryRun = false, call = inTime, log = console.log, self, path, now = Date.now, sleep = pause }) {
   const [owner, name] = repo.split("/");
   const me = Number(self) || 0;
   const tried = new Set([me]);
@@ -179,6 +180,27 @@ export async function run({ repo, dryRun = false, call = inTime, log = console.l
     return [...new Set([me, ...runs.filter((r) => file && r.status === "in_progress" && r.path === file).map((r) => r.id)])];
   };
 
+  // A group that landed is gone from the queue as well, and then its commit's push may wait for what the group's run still builds:
+  // ouroboros publishes a release from it. So a run stays when its workflow also ran for that commit as a push. That run can take
+  // a moment to be there, so it stays as well while the commit is the branch's newest. Not every landed commit: of several that land
+  // together only the last has a push, and the others would hold machines for nothing.
+  const kept = new Set();
+  const landed = async (r) => {
+    if (kept.has(r.id)) return true;
+    if (!keep.includes(r.path?.split("/").at(-1))) return false;
+    try {
+      const { workflow_runs: pushes = [] } = await list(`repos/${repo}/actions/workflows/${r.workflow_id}/runs?event=push&head_sha=${r.head_sha}&per_page=1`);
+      const branch = r.head_branch.slice(QUEUE.length).replace(/\/pr-\d+-[^/]*$/, "");
+      if (pushes.length === 0 && (await list(`repos/${repo}/git/ref/heads/${branch}`)).object?.sha !== r.head_sha) return false;
+      log(`left ${described(r, repo)}: its commit landed, and its push may use what this builds`);
+    } catch (err) {
+      if (saved(err) || spent(err)) throw err;
+      log(`::warning title=run left alone::${described(r, repo)}: ${refusal(err)}. The next cleanup asks again.`);
+    }
+    kept.add(r.id);
+    return true;
+  };
+
   const look = async () => {
     // Runs first, groups second: read the other way round, a group made in between has a run but no branch and no place.
     const runs = await unfinished();
@@ -186,7 +208,9 @@ export async function run({ repo, dryRun = false, call = inTime, log = console.l
     const gone = new Set(orphanRuns(runs, branches, new Map(), now()));
     const unsure = runs.filter((r) => r.head_branch?.startsWith(QUEUE) && !gone.has(r) && age(r, now()) > SETTLED);
     const entries = await places([...new Set(unsure.map(pullOf).filter(Boolean))]);
-    return { left: orphanRuns(runs, branches, entries, now()).filter((r) => !tried.has(r.id)), all: helpers(runs) };
+    const left = [];
+    for (const r of orphanRuns(runs, branches, entries, now())) if (!tried.has(r.id) && !late() && !await landed(r)) left.push(r);
+    return { left, all: helpers(runs) };
   };
 
   // A cancelled run still runs its `if: always()` jobs, so it waits for a machine to run them on. Force-cancel skips those.
@@ -261,8 +285,9 @@ export async function run({ repo, dryRun = false, call = inTime, log = console.l
 }
 
 if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).href) {
-  const { GITHUB_REPOSITORY: repo, GITHUB_RUN_ID: self, GITHUB_WORKFLOW_REF: ref } = process.env;
+  const { GITHUB_REPOSITORY: repo, GITHUB_RUN_ID: self, GITHUB_WORKFLOW_REF: ref, KEEP_LANDED = "" } = process.env;
+  const keep = KEEP_LANDED.split(/[\s,]+/).filter(Boolean);
   if (!repo) throw new Error("GITHUB_REPOSITORY is not set");
   const path = ref?.split("@")[0].slice(repo.length + 1);
-  if ((await run({ repo, self, path, dryRun: process.argv.includes("--dry-run") })).failed > 0) process.exitCode = 1;
+  if ((await run({ repo, self, path, keep, dryRun: process.argv.includes("--dry-run") })).failed > 0) process.exitCode = 1;
 }

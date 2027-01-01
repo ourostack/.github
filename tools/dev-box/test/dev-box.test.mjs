@@ -24,6 +24,16 @@ test("the machine's own name isn't in its public claims, and box.json wins", () 
   assert.equal(config.githubSeconds, 9)
 })
 
+test("box.json can narrow a box to some of the listed repositories, and nothing else gets looser", () => {
+  const issues = (only, repositories = ["desk", "ouroboros", "friends"]) => configFor({ repositories, hostname: "pc", agent: [], version: "1", own: { repositories: only } }).issues
+  assert.equal(issues(["desk"]), issuesFor(["desk"]))
+  assert.match(issues(["desk"]), / author:arimendelow .* -label:"needs-mac"/u)
+  assert.equal(issues(["not-listed"]), "")
+  for (const wrong of ["ouroboros-website", "desk", null, {}, 5, [], ["Desk"], ["ourostack/desk"]]) assert.equal(issues(wrong, ["desk", "ouroboros", "ouroboros-website"]), "", JSON.stringify(wrong))
+  assert.equal(issues(["desk"], []), "", "an empty shared list stops a narrowed box too")
+  assert.equal("repositories" in configFor({ repositories: ["desk"], hostname: "pc", agent: [], version: "1", own: { repositories: ["desk"] } }), false, "Desk's work doesn't know this key")
+})
+
 test("npm's copilot.cmd is started through node, and a copilot nobody can start is an error", () => {
   const folder = String.raw`C:\npm`
   assert.deepEqual(copilot([`${folder}\\copilot`, `${folder}\\copilot.cmd`], () => true), [process.execPath, String.raw`C:\npm\node_modules\@github\copilot\npm-loader.js`])

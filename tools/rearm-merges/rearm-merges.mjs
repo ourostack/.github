@@ -1094,6 +1094,11 @@ export function stuckReason(entry, now = Date.now()) {
   return entry.state === "UNMERGEABLE" ? "unmergeable" : null;
 }
 
+// Whether processQueue takes out one that GitHub marked UNMERGEABLE, though it conflicts with nothing: over failed checks, or to update its
+// branch. By the time anybody behind it reads that they conflict with it, it's gone.
+export const isOnItsWayOut = (entry, now = Date.now()) => entry.state === "UNMERGEABLE"
+  && (stuckReason(entry, now) === "failed-checks" || !queueUpdateBlocker(entry.queueMethod));
+
 // How a PR the keeper took out gets back in.
 const comesBack = ({ pullRequest: pr, queueMethod, repo, base }) => {
   let why;
@@ -1137,7 +1142,7 @@ function ensureQueueChecks(pr, log, name, { checkAttempts = 3, checkWaitMs = 500
   return "restarted";
 }
 
-export function processQueue(entries, { dryRun = false, now = Date.now(), log = console.log, onBase = new Set(), checker = baseConflictChecker(entries, { onBase }), checkAttempts = 3, checkWaitMs = 5000, sleep = sleepSync } = {}) {
+export function processQueue(entries, { dryRun = false, now = Date.now(), log = console.log, onBase = new Set(), fits = new Set(), checker = baseConflictChecker(entries, { onBase, fits }), checkAttempts = 3, checkWaitMs = 5000, sleep = sleepSync } = {}) {
   let dequeued = 0;
   let failed = 0;
   const skipped = [];
@@ -1671,13 +1676,13 @@ function run() {
     }
   }
   const entries = queueEntries();
-  let whole = { clashes: new Map(), clear: new Set(), onBase: new Set() };
+  let whole = { clashes: new Map(), clear: new Set(), onBase: new Set(), fits: new Set() };
   try {
-    whole = queueClashes(entries, { first: (e) => isUrgent(e.pullRequest) });
+    whole = queueClashes(entries, { first: (e) => isUrgent(e.pullRequest), leaves: (e) => isOnItsWayOut(e) });
   } catch (err) {
     console.log(`::warning::couldn't test the queues for conflicts: ${errorText(err).trim().split("\n")[0]}; the next tick tries again`);
   }
-  const queued = processQueue(entries, { ...opts, onBase: whole.onBase });
+  const queued = processQueue(entries, { ...opts, onBase: whole.onBase, fits: whole.fits });
   const { clashes, clear } = bothLooks(whole, queued.clashes, entries);
   if (queued.failed > 0) process.exitCode = 1;
   // Orphaned merge-group runs are cancelled by each repository with its own token (tools/orphan-runs).
