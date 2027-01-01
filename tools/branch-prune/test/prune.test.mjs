@@ -526,6 +526,6 @@ test("an outage across many branches stops waiting at the pass's limit", () => {
 });
 
 test("a dropped connection is a fault; a 4xx is an answer, whatever the branch is called", () => {
-  for (const text of ["gh: HTTP 502", 'Get "https://api.github.com/x": read tcp: connection reset by peer', "unexpected EOF", "error connecting to api.github.com", "net/http: TLS handshake timeout"]) assert.ok(isFault(text), text);
+  for (const text of ["gh: HTTP 502", 'Get "https://api.github.com/x": read tcp: connection reset by peer', "unexpected EOF", "write tcp: write: broken pipe", "error connecting to api.github.com", "net/http: TLS handshake timeout"]) assert.ok(isFault(text), text);
   for (const text of ["gh: Not Found (HTTP 404)", "gh: no branch connection-timeout (HTTP 404)", "gh: Forbidden (HTTP 403)", QUOTA.stderr]) assert.ok(!isFault(text), text);
 });

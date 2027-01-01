@@ -1,7 +1,7 @@
 import { sleepSync } from "./quota-retry.mjs";
 
-// A 5xx or a dropped connection: GitHub's trouble, not an answer. The same faults tools/orphan-runs/cancel.mjs waits out.
-const FAULT = /HTTP 5\d\d|something went wrong|stream error|timed? ?out|deadline exceeded|connection|connecting|connect:|TLS|\bEOF\b|no such host|unexpected end of JSON input/i;
+// A 5xx or a dropped connection: GitHub's trouble, not an answer.
+const FAULT = /HTTP 5\d\d|something went wrong|stream error|timed? ?out|deadline exceeded|connection|connecting|connect:|TLS|\bEOF\b|broken pipe|no such host|unexpected end of JSON input/i;
 // A 4xx is an answer, even when its text or the branch it names holds one of those words.
 const ANSWERED = /\(HTTP 4\d\d\)/;
 const WAITS_MS = [2_000, 10_000, 30_000];
