@@ -846,6 +846,43 @@ for how in "3 exit 3" "1 exit 1" '143 kill -TERM $$' "127 no-such-program"; do
   expect "${how%% *}" "a start that fails (${how#* }) fails the run" start a-1
   same "and the issue is free at once, with nobody assigned" "free released-by 2 0 1" "$(standing) $(commits) $(comments) $(unassigned)"
 done
+# The release says why, in words that are safe where anybody can read them. These are the shapes real launchers end with.
+why() { github log -1 --format=%B "refs/ouro-claims/7" | sed -n '1p'; }
+says_why() { # says_why <what it shows> <exit code> <the launcher's last line> <what the release says of it>
+  new_issue; printf '%s\n' "$3" >"$work/last"; starter "echo placing >&2; cat '$work/last' >&2; exit $2"
+  expect "$2" "a start that fails ($1) ends as the command did" start a-1
+  same "and the release says why" "Released by a-1: no worker has claimed this. The command that starts one ended with exit $2$4. A worker that still turns up has to claim it first, as anybody else does." "$(why)"
+}
+says_why "a branch it can't continue" 2 "lane: Use pickup with this branch's verified claim: an ordinary resume cannot replace its writer. Fix: retry once; if it fails the same way, report this line to the tool's owner." " and said last: \"lane: Use pickup with this ... verified claim: an ordinary resume cannot replace its writer\""
+says_why "names in many shapes" 3 "lane: SomeProject/build-box-02: user alice on mercury, password: correcthorse 482913: could not confirm completion within 30s; the command may still run. Bluebird refused it. Fix: do not start another worker." " and said last: \"lane: ... on ... could not confirm completion within 30s; the command may still run. ... refused it\""
+says_why "an error code" 3 "spawnSync gh ETIMEDOUT" " and said last: \"... gh ETIMEDOUT\""
+says_why "advice on a line of its own, and a code in pieces" 3 "$(printf 'lane: not confirmed, code 482 913\nFix: do not start another worker.')" " and said last: \"lane: not confirmed, ...\""
+says_why "nothing but names" 1 "ERIC Contoso /Users/someone/plan.txt" ""
+new_issue; starter "exit 9"
+expect 9 "a start that fails without a word" start a-1
+same "has only its exit code in the release" "Released by a-1: no worker has claimed this. The command that starts one ended with exit 9. A worker that still turns up has to claim it first, as anybody else does." "$(why)"
+new_issue; starter "echo 'no room' >&2; sleep 600 & echo \$! >'$work/stub/left'; exit 3"
+expect 3 "a start that leaves something running on its stderr doesn't keep the run waiting" start a-1
+same "and still says why" "no room still-running" "$(why | grep -o 'no room') $(kill -0 "$(cat "$work/stub/left")" 2>/dev/null && echo still-running)"
+kill "$(cat "$work/stub/left")" 2>/dev/null
+has "and the caller sees it" "no room"
+# One claim behind another, as for an issue and its pull request. The stand-in has one issue, so the second claim is refused.
+behind() { OURO_PR_LET_GO_WAIT=0 ouro a-1 claim "$ISSUE" --handing-out -- sh -c "$1" "gh ouro-pr claim $ISSUE --as a-1" >"$work/out" 2>&1; }
+reason() { why | sed -n 's/.*said last: "\([^"]*\)".*/\1/p'; }
+new_issue; behind "$worker_claims claim $ISSUE --as a-1 --handing-out -- true gh ouro-pr claim $ISSUE --as a-1"
+same "when the second claim is refused, the first one's release says nothing of it" "free " "$(standing | cut -d' ' -f1) $(reason)"
+# A second stand-in for the pull request, so its claim is made and the launcher runs.
+new_issue; rm -rf "$work/stub2"; cp -R "$work/stub" "$work/stub2"; starter "echo 'no room on mercury' >&2; exit 5"
+behind "OURO_PR_LET_GO_WAIT=0; export OURO_PR_LET_GO_WAIT; ${worker_claims//$work\/stub/$work/stub2} claim $ISSUE --as a-1 --handing-out -- '$work/start' 'gh ouro-pr claim $ISSUE --as a-1'"
+same "when the launcher behind both fails, the first one's release says why too" "no room on ..." "$(reason)"
+same "as the second one's does" "no room on ..." "$(git --git-dir="$work/stub2/github.git" log -1 --format=%B refs/ouro-claims/7 | sed -n 's/.*said last: "\([^"]*\)".*/\1/p')"
+new_issue; starter "echo 'no room' >&2; exit 5"
+OURO_PR_LET_GO_WAIT=0 ouro a-1 claim "$ISSUE" --handing-out -- "$work/start" "First run gh ouro-pr claim $ISSUE --as a-1. To hand work on, use --handing-out." >"$work/out" 2>&1
+same "a brief that speaks of handing out changes nothing" "no room" "$(reason)"
+new_issue; echo 'method POST repos/ourostack/example/issues/7/assignees' >"$work/stub/refuse"; start a-1 >"$work/out" 2>&1
+same "a run that never got to the start doesn't say the start failed" "Released by a-1: no worker has claimed this. The run ended with exit 1 before it started one. A worker that still turns up has to claim it first, as anybody else does." "$(why)"
+same "a claim's own notes are still kept as written" "Waiting for #12." "$(ouro a-1 claim "$ISSUE" >/dev/null 2>&1; ouro a-1 claim "$ISSUE" --says 'Waiting for #12.' >/dev/null 2>&1; github log -1 --format=%B refs/ouro-claims/7 | grep -Fx 'Waiting for #12.')"
+starter "exit 3"; new_issue; OURO_PR_LET_GO_WAIT=0 ouro a-1 claim "$ISSUE" --handing-out -- "$work/start" "gh ouro-pr claim $ISSUE --as a-1" >/dev/null 2>&1
 expect 2 "the same name isn't used for a second start" start a-1
 has "and it says why" "each start needs a name of its own"
 same "so nothing is claimed" "free released-by" "$(standing)"

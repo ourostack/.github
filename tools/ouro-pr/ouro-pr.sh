@@ -2729,6 +2729,35 @@ do_claim() {
   what_next "$name" "$n" "$session"
 }
 
+# What a failed start may say where anybody can read it, from its last line on stdin: words from this list, numbers below 1000 and error codes.
+# Launchers also name machines, people, projects and paths, in any shape, so every other word becomes "...". What follows "Fix:" is for whoever
+# ran the launcher, and would read as an order to whoever finds the issue.
+start_words="a access account admission after again already an and another answer any are as at auth be because been before behind box branch busy but by calls can cannot capacity changed check checked claim claimed command completion confirm confirmed connect connection copy could customization denied did didn't directory disk do does doesn't draft ended error exist existing exit expired failed file for found free from full gh git had has have here host however if in incomplete inconsistent installed is isn't it its lane last launch launched launcher left limit load login long lost made many may memory might minutes missing more must network never new newest no none not nothing of off on one only open or ordinary other out over permission pickup placement power probe queued quota ran rate read reading record records refused release replace reply request resolve responding response resume room run running seconds sent shared signed since so space stale start started starting state status still stopped submission submitted such taken than that the then there this timed timeout to token too tool under unexpected unknown unreadable unrecognized until up usable use used verified wait waiting was wasn't were when while with within without work worker writer wrong yet"
+# The line on stdin that says why a start failed. Of one claim behind another, the one that ran the launcher has said it. Any other line of this
+# script's own is about the other claim, and would read as if the issue were still taken.
+last_said() {
+  LC_ALL=C tr -d '\r' | LC_ALL=C awk '
+    sub(/^ouro-pr: the start said last: /, "") { inner = $0; next }
+    NF && !/^ *Fix:/ { last = $0 }
+    END { if (inner != "") print inner; else if (last !~ /^ouro-pr: /) print last }'
+}
+said_safely() {
+  LC_ALL=C awk -v list="$start_words" '
+    BEGIN { n = split(list, w, " "); for (i = 1; i <= n; i++) known[w[i]] = 1
+      n = split("EACCES ECONNREFUSED ECONNRESET ENOENT ENOSPC ENOTFOUND EPIPE ETIMEDOUT", w, " "); for (i = 1; i <= n; i++) code[w[i]] = 1 }
+    {
+      sub(/(^| )Fix:.*/, ""); out = ""; said = 0
+      for (i = 1; i <= NF && length(out) < 300; i++) {
+        bare = $i; gsub(/^\(+|[).,:;!?]+$/, "", bare); number = bare ~ /^[0-9][0-9]?[0-9]?s?$/
+        # Numbers in a row can be one long code.
+        if (tolower(bare) in known || bare in code || (number && $(i - 1) !~ /^\(?[0-9]/ && $(i + 1) !~ /^\(?[0-9]/)) { out = out (out == "" ? "" : " ") $i; if (bare !~ /^[0-9]/) said++ }
+        else if (out !~ /\.\.\.$/) out = out (out == "" ? "" : " ") "..."
+      }
+      if (out !~ /\.\.\.$/) sub(/\.$/, "", out)
+      if (said > 1 || out ~ /E[A-Z]+/) print out
+    }'
+}
+
 # Whether the command that starts a worker tells it to claim number $1 (of $3, when that is known) as session $2, in its words or in a file one of them names. A worker that
 # isn't told both can't make the claim its own, and one for an issue and its pull request has to claim each.
 names_worker() {
@@ -2747,7 +2776,7 @@ names_worker() {
 # Claims issue $2 of $1 as $3 and runs the command that starts its worker, then exits as that did. However this ends, unless the command succeeded, it
 # lets go of a claim that no worker has made its own. Callers that did so themselves, in a later step, kept issues for up to 40 minutes that nobody was on.
 start_worker() {
-  local got=0 signal
+  local got=0 signal said
   worker_started=""
   # shellcheck disable=SC2064 # the issue is known now
   trap "$(printf 'let_go_unless_started $? %q %q %q' "$1" "$2" "$3")" EXIT
@@ -2759,8 +2788,18 @@ start_worker() {
   if [ -n "$already" ]; then say "another run has just claimed #$2 as $3, so this one starts nobody."; exit 1; fi
   trap : INT TERM HUP # stopped while the command runs, it goes by how that ends
   # gh's wrapper on our Macs sets GH_DEBUG for its own count, and the command's own gh would then print every request.
-  env -u GH_DEBUG "${start_command[@]}" || got=$?
-  [ "$got" != 0 ] || worker_started=1
+  # Its stderr is shown once it ends, and the last line is kept for the release. A pipe would last as long as a worker that still holds it.
+  said=$(mktemp "${TMPDIR:-/tmp}/ouro-pr-said.XXXXXX") || said=/dev/null
+  start_ran=1
+  if [ "$said" = /dev/null ]; then env -u GH_DEBUG "${start_command[@]}" || got=$?
+  else
+    env -u GH_DEBUG "${start_command[@]}" 2>"$said" || got=$?
+    cat "$said" >&2 || true
+    start_said=$(last_said <"$said" | said_safely) || start_said=""
+    rm -f "$said" 2>/dev/null || true # Windows keeps a file that a worker still has open
+  fi
+  if [ "$got" = 0 ]; then worker_started=1
+  elif [ -n "$start_said" ]; then say "the start said last: $start_said"; fi # a claim in front of this one looks for this line
   exit "$got"
 }
 let_go_unless_started() {
@@ -2789,8 +2828,11 @@ worker_claimed() {
 }
 # Releases issue $2 for session $3 unless a worker has claimed it. Returns 3 when that session doesn't hold it, and 7 when a worker has it.
 free_unstarted() {
-  local name=$1 n=$2 session=$3 events who got=0 released words
-  words=$(printf 'Released by %s: no worker started. What starts one ended with exit %s, and no worker had claimed this. One that still turns up has to claim it first, as anybody else does.\n\n<!-- ouro-claim-release: %s -->' "$session" "$4" "$session")
+  local name=$1 n=$2 session=$3 events who got=0 released words ended
+  # Some launchers stop waiting while their worker may still come up, so this says what is known: nobody has claimed.
+  if [ -n "$start_ran" ]; then ended="The command that starts one ended with exit $4${start_said:+ and said last: \"$start_said\"}"
+  else ended="The run ended with exit $4 before it started one"; fi
+  words=$(printf 'Released by %s: no worker has claimed this. %s. A worker that still turns up has to claim it first, as anybody else does.\n\n<!-- ouro-claim-release: %s -->' "$session" "$ended" "$session")
   unstarted_or_stop() {
     events=$(claim_events "$name" "$n") || exit 1
     IFS='|' read -r _ who _ <<<"$(claim_status "$(now_epoch)" "$claim_lapse_seconds" <<<"$events")"
@@ -2819,7 +2861,7 @@ free_unstarted() {
     if [ -z "$(claim_status "$(now_epoch)" "$claim_lapse_seconds" <<<"$events")" ]; then undo_release "$name" "$n" "$released"; fi
     exit 7
   fi
-  say "released #$n ($released), because no worker started."
+  say "released #$n ($released), because no worker has claimed it."
   read_user "$name"
   [ -z "$user_login" ] || unassign_user "$name" "$n" "$session"
 }
@@ -3055,7 +3097,7 @@ little_allowance() {
 
 main() {
 title="" body_file="" base="" dry=0 merge_pr="" wait_pr="" stay_for="" take_out=0 wait_for="" done_waiting="" hold="" as="" probe=0 claim_cmd="" claim_issue="" claim_repo="" left="" to="" takes="" take_over="" take_over_from="" take_over_set=0 renew_claim=0 says_set=0 claim_says="" handing_out="" starts=0 building="" selected_repo="" command=""
-start_command=() already="" worker_started="" claim_tried=""
+start_command=() already="" worker_started="" claim_tried="" start_ran="" start_said=""
 extra=()
 repo_args=()
 # `gh ouro-pr <command> --help`: that command's own help.
@@ -3109,7 +3151,9 @@ gh ouro-pr claim <issue> [-R owner/repo] [--as <name>] [--handing-out [-- <comma
   claim, under the name you claimed with or gave it with release --to, changes that to "building this now". So claim first when you're
   handed an issue, even though it's already in your name.
   With -- <command> it then runs that command, which starts the worker, and exits as it does. If the command fails and no worker has
-  claimed the issue, it lets go at once. Use a new name for each start, and tell the worker to claim with it before anything else.
+  claimed the issue, it lets go at once, and the release gives the last line the command wrote to stderr. Only words from a
+  fixed list, small numbers and error codes are kept. That stderr is shown once the command ends, and what a worker writes there later is lost,
+  so give a worker a log of its own. Use a new name for each start, and tell the worker to claim with it before anything else.
   For an issue and its pull request (as https://github.com/<owner>/<repo>/issues/<its number>), the command can be a second gh ouro-pr claim, and the
   worker claims both. If either is refused or the start fails, it lets go of each one that no worker has claimed.
   To hand your own claim to a named session: gh ouro-pr release <issue> --to <name> "<why>". It posts no comment unless git can't take it.
