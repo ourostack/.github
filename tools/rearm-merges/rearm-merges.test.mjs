@@ -1829,57 +1829,40 @@ test("a dropped PR isn't offered while somebody is on it, it's on hold, or a box
   ]) assert.equal(offers(t, dropped(over), opts).length, 2, why);
 });
 
-test("no more are offered than boxes are taking, urgent ones first, then the newest drop (#1155)", (t) => {
-  const at = (hour) => ({ lastMove: { nodes: [{ __typename: "RemovedFromMergeQueueEvent", createdAt: `2026-12-29T07:0${hour}:00Z`, actor: { login: "ouro-merge-keeper" } }] } });
-  const prs = [3, 1, 2, 4, 5, 6].map((hour) => dropped({ id: `h${hour}`, ...at(hour) }));
-  prs.push(dropped({ id: "urgent", ...at(0), labels: { nodes: [{ name: "priority" }] } }));
-  const now = "2026-12-29T09:00:00Z";
-  const given = (list, refs) => offers(t, list, { now, refs }).filter(([op]) => op === "addLabelsToLabelable").map(([, v]) => v.id);
-  assert.deepEqual(given(prs), ["urgent", "h6", "h5", "h4", "h3"]);
-  const out = (id, ...more) => dropped({ id, ...and(...more), ...offeredBy("2026-12-29T08:40:00Z") });
-  const taken = boxClaim("2026-12-29T08:50:00Z");
-  assert.deepEqual(given([...prs, out("w1"), out("w2"), out("w3", taken)]), ["urgent", "h6", "h5"], "two still wait for a box");
-  const inRef = { ...out("w3"), number: 80 };
-  assert.deepEqual(given([...prs, out("w1"), out("w2"), inRef], { 80: inGit([taken.body, taken.createdAt]) }), ["urgent", "h6", "h5"], "the third box's claim is a commit");
-  assert.deepEqual(given([...prs, out("w1"), out("w2"), inRef], { 80: Object.assign(new Error("x"), { stderr: "HTTP 403" }) }), ["urgent", "h6"], "an offer whose claims can't be read counts as waiting");
+// One the queue dropped at that time.
+const droppedOn = (at, over = {}) => dropped({
+  timelineItems: { nodes: [{ createdAt: at }] }, lastMove: { nodes: [{ __typename: "RemovedFromMergeQueueEvent", createdAt: at, actor: { login: "ouro-merge-keeper" } }] }, ...over,
 });
 
-test("two places are for the drops that have waited longest, so the newest can't keep the old ones out for ever (#1155)", (t) => {
-  const out = (at) => ({ lastMove: { nodes: [{ __typename: "RemovedFromMergeQueueEvent", createdAt: `2026-12-29T${at}:00Z`, actor: { login: "ouro-merge-keeper" } }] } });
+test("every one that nobody has is offered, urgent ones first, then the longest wait, ten in a run (#1346)", (t) => {
   const now = "2026-12-29T20:00:00Z";
-  const given = (list, more) => offers(t, list, { now, ...more }).filter(([op]) => op === "addLabelsToLabelable").map(([, v]) => v.id);
-  const fresh = [1, 2, 3, 4, 5, 6].map((n) => dropped({ id: `new${n}`, ...out(`18:0${n}`) }));
-  const old = [3, 1, 2].map((n) => dropped({ id: `old${n}`, ...out(`0${n}:00`) }));
-  assert.deepEqual(given([...fresh, ...old]), ["old1", "old2", "new6", "new5", "new4"]);
-  assert.deepEqual(given([...fresh, dropped({ id: "urgent", ...out("00:00"), labels: { nodes: [{ name: "priority" }] } }), ...old]), ["urgent", "old1", "old2", "new6", "new5"], "an urgent one still goes first, and uses up neither");
-
-  assert.deepEqual(given([...fresh.slice(4), ...old]), ["old1", "old2", "new6", "new5", "old3"], "they're kept for old ones, not a limit on them");
-
-  const waits = (id, at) => dropped({ id, ...out(at), ...offeredBy("2026-12-29T19:40:00Z") });
-  const four = [1, 2, 3, 4].map((n) => waits(`w${n}`, `17:0${n}`));
-  assert.deepEqual(given([...four, ...fresh, ...old]), ["old1"], "the next place that opens is for it");
-  assert.deepEqual(given([...four.slice(1), waits("long", "04:00"), ...fresh, ...old]), ["old1"], "one old one already waits for a box");
-  assert.deepEqual(given([...four.slice(2), waits("long", "04:00"), waits("long2", "04:00"), ...fresh, ...old]), ["new6"], "two do");
-  assert.deepEqual(given([...four, waits("w5", "17:05"), ...fresh, ...old]), [], "no more wait at once than before");
-  assert.deepEqual(given([...four.slice(1), { ...waits("long", "04:00"), ...and(boxClaim("2026-12-29T19:50:00Z")) }, ...fresh, ...old]), ["old1", "old2"], "a box took the last one");
-
-  assert.deepEqual(given([...fresh, dropped({ id: "six", ...out("14:00") })])[0], "six", "six hours is long");
-  assert.deepEqual(given([...fresh, dropped({ id: "nearly", ...out("14:01") })])[0], "new6", "less isn't");
-  assert.deepEqual(given([...four.slice(2), waits("a", "13:50"), waits("b", "13:50"), ...fresh, ...old]), ["old1"], "those were offered before six hours were up, so they had no place kept");
-
-  const claimed = [writer("Claimed by a: building this now.\n\n<!-- ouro-claim: a -->", "2026-12-29T19:30:00Z")];
-  const free = old.map((pr) => pr.id === "old1" ? pr : { ...pr, body: "" });
-  assert.deepEqual(given([...four, ...fresh.map((pr) => ({ ...pr, body: "" })), ...free], { issue: claimed }), ["old2"], "the longest wait is taken elsewhere, so the place goes to the next");
+  const given = (list) => offers(t, list, { now }).filter(([op]) => op === "addLabelsToLabelable").map(([, v]) => v.id);
+  const at = (n) => droppedOn(`2026-12-29T${String(n).padStart(2, "0")}:00:00Z`, { id: `h${n}`, joined: { nodes: [] } });
+  const urgent = { ...at(18), id: "urgent", labels: { nodes: [{ name: "priority" }] } };
+  assert.deepEqual(given([at(9), at(3), at(15), urgent, at(6)]), ["urgent", "h3", "h6", "h9", "h15"], "the middle one waits for neither end");
+  const many = [12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2].map(at);
+  assert.deepEqual(given([...many, urgent]), ["urgent", "h2", "h3", "h4", "h5", "h6", "h7", "h8", "h9", "h10"]);
+  const out = many.map((pr) => ({ ...pr, id: `out-${pr.id}`, ...offeredBy("2026-12-29T19:50:00Z") }));
+  assert.deepEqual(given([...out, at(13)]), ["h13"], "however many offers wait for a box already");
+  const claim = writer("Claimed by a: building this now.\n\n<!-- ouro-claim: a -->", "2026-12-28T12:00:00Z");
+  assert.deepEqual(given([...many.map((pr) => ({ ...pr, ...and(claim) })), at(13)]), ["h13"], "taken ones use up none of the ten");
 });
 
-test("a full set of ordinary offers doesn't hold up an urgent one, but five urgent ones do (#1156)", (t) => {
-  const out = (id, more = {}) => dropped({ id, ...offeredBy("2026-12-29T02:55:00Z"), ...more });
-  const urgent = { closingIssuesReferences: { nodes: [{ title: "T", labels: { nodes: [{ name: "priority" }] } }] } };
-  const given = (list) => offers(t, list).filter(([op]) => op === "addLabelsToLabelable").map(([, v]) => v.id);
-  const five = (more) => [1, 2, 3, 4, 5].map((n) => out(`w${n}`, more));
-  const next = [dropped({ id: "ordinary" }), dropped({ id: "urgent", ...urgent })];
-  assert.deepEqual(given([...five(), ...next]), ["urgent"]);
-  assert.deepEqual(given([...five(urgent), ...next]), []);
+test("one that GitHub can't answer for doesn't keep those behind it from an offer, but two end the pass (#1346)", (t) => {
+  const bad = Object.assign(new Error("x"), { stderr: "gh: HTTP 502" });
+  const at = (n) => droppedOn(`2026-12-29T02:0${n}:00Z`, { id: `h${n}`, number: 80 + n, body: "" });
+  const given = (refs) => offers(t, [1, 2, 3, 4].map(at), { now: "2026-12-29T09:00:00Z", refs }).filter(([op]) => op === "addLabelsToLabelable").map(([, v]) => v.id);
+  assert.deepEqual(given({ 81: bad }), ["h2", "h3", "h4"]);
+  assert.deepEqual(given({ 81: bad, 83: bad }), ["h2"]);
+});
+
+test("turning auto-merge on doesn't send a dropped PR to the back (#1346)", (t) => {
+  const armed = (at) => ({ autoMergeRequest: { mergeMethod: "REBASE" }, lastMove: { nodes: [{ __typename: "AutoMergeEnabledEvent", createdAt: at }] }, lastArmed: { nodes: [{ createdAt: at, actor: { login: "somebody" } }] } });
+  const given = (list) => offers(t, list, { now: "2026-12-29T09:00:00Z" }).filter(([op]) => op === "addLabelsToLabelable").map(([, v]) => v.id);
+  const first = (over) => droppedOn("2026-12-29T02:00:00Z", { id: "first", ...armed("2026-12-29T06:00:00Z"), ...over });
+  const second = droppedOn("2026-12-29T04:00:00Z", { id: "second" });
+  assert.deepEqual(given([second, first()]), ["first", "second"]);
+  assert.deepEqual(given([second, first({ joined: { nodes: [{ createdAt: "2026-12-29T05:00:00Z" }] } })]), ["second", "first"], "it has been back in the queue since that drop");
 });
 
 test("a dropped PR that heard of its conflict while it was queued is offered at once, with the settled branch in mind (#1156)", (t) => {
@@ -1930,13 +1913,6 @@ test("one that conflicts out of the queue with auto-merge on is offered once nob
     ["Dependabot settles its own", { author: { login: "dependabot" } }],
     ["Ouro Current settles its own", { author: { login: "ouro-current" } }],
   ]) assert.deepEqual(offers(t, armedAgain(over), { ...late, ...opts }), [], why);
-});
-
-test("dropped PRs and queued ones don't keep each other from a box (#1156)", (t) => {
-  const queued = [1, 2, 3, 4, 5, 6].map((n) => behindOne({ id: `q${n}` })), out = [1, 2, 3, 4, 5, 6].map((n) => dropped({ id: `d${n}` }));
-  const ids = queued.map((pr) => pr.id);
-  const given = offers(t, [...queued, ...out], { clashes: new Map(ids.map((id) => [id, [7]])), told: new Set(ids), due: new Map(ids.map((id) => [id, [7]])) }).filter(([op]) => op === "addLabelsToLabelable").map(([, v]) => v.id);
-  assert.deepEqual(given.toSorted(), ["d1", "d2", "d3", "d4", "d5", "q1", "q2", "q3", "q4", "q5"]);
 });
 
 // #1156: #8 joined the queue at 02:00, behind #7, which it conflicts with. The keeper says so at 03:05.
@@ -2117,7 +2093,7 @@ test("a queued PR that conflicts with one ahead is offered at once, urgent ones 
   many.push(behindOne({ id: "urgent", labels: { nodes: [{ name: "priority" }] } }));
   const ids = many.map((pr) => pr.id);
   const given = offers(t, many, { clashes: new Map(ids.map((id) => [id, [7]])), told: new Set(ids), due: new Map(ids.map((id) => [id, [7]])) }).filter(([op]) => op === "addLabelsToLabelable").map(([, v]) => v.id);
-  assert.deepEqual([given[0], given.length], ["urgent", 5]);
+  assert.deepEqual([given[0], given.length], ["urgent", 7]);
 });
 
 test("the offer of a queued PR ends when GitHub builds it after all, or it joins again (#1156)", (t) => {
@@ -2126,12 +2102,6 @@ test("the offer of a queued PR ends when GitHub builds it after all, or it joins
   assert.deepEqual(over({}), [], "one look that couldn't test it, or found it waiting for a build, doesn't end it");
   assert.deepEqual(over({ building: new Set(["out"]) }), ["removeLabelsFromLabelable"]);
   assert.deepEqual(over({}, "2026-12-29T01:00:00Z"), ["removeLabelsFromLabelable"]);
-});
-
-test("offers nobody claims don't keep the next ones out for ever (#1155)", (t) => {
-  const old = [1, 2, 3, 4, 5].map((n) => dropped({ id: `old${n}`, ...offeredBy("2026-12-29T03:05:00Z") }));
-  assert.deepEqual(offers(t, [...old, dropped()], { now: "2026-12-29T03:34:00Z" }), []);
-  assert.equal(offers(t, [...old, dropped()], { now: "2026-12-29T03:36:00Z" }).length, 2);
 });
 
 test("the offer ends once the conflict is settled, but not while a box may have more to do (#1155)", (t) => {

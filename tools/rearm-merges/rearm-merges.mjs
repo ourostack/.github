@@ -1307,19 +1307,11 @@ export function sayClashes(prs, clashes, { dryRun = false, log = console.log, du
 export const QUIET_MS = 60 * 60 * 1000;
 // A sign of somebody counts for as long as a claim does (agents/claim-before-building.md).
 const SIGN_MS = 2 * 60 * 60 * 1000;
-// How many wait for a box at once, so that a backlog can't take every box. Those the queue dropped and those still queued behind one they
-// conflict with have as many each: 18 dropped ones waited on 30 December 2026, and either kind could keep the other out for hours.
-// An urgent one waits only for other urgent ones, since a person is waiting for it.
-// One that no box has claimed after half an hour stays offered but no longer counts, so it can't keep the next ones out. Boxes take the
-// offer with the oldest label first, and take turns between pull requests and issues, so a label that comes late only loses its place in
-// their line. At two hours, 42 waited for a place on 1 January 2027 while the queue dropped about 7 an hour and boxes claimed none.
-const OFFERS_OUT = 5;
-// After the urgent ones, two of those places are for the drops that have waited longest, once they have waited this long. The queue drops
-// PRs faster than boxes claim them (about 2.6 claims an hour on 30 December 2026), so with the newest always first, an old one never got its turn: at 02:35Z on the
-// 31st, ten that nobody had were 11 to 55 hours out of the queue and had not been offered since.
-const LONG_WAITS_OUT = 2;
-const LONG_WAIT_MS = 6 * 60 * 60 * 1000;
-const OFFER_COUNTS_MS = 30 * 60 * 1000;
+// How many are offered in one run: urgent ones first, then the longest wait, and one somebody has doesn't count. Only GitHub's limit on an app that posts too much at once sets
+// it, and each offer is a label and a comment. How many offers wait for a box isn't limited: boxes take turns between pull requests and
+// issues, so a backlog can't take every box, and the offer that has waited longest goes first (ms-desk's pickup does both). With five places
+// and the newest first, ones in the middle waited for ever: ourostack/ouroboros#5776 had 16 older and 10 newer on 1 January 2027.
+const OFFER_AT_ONCE = 10;
 const BOX_LABEL = "dev-box";
 const OFFERED_MARKER = "<!-- ourostack:rearm-merges:offered -->";
 export const HOLD_LABEL = /^(hold|on-hold|waiting|blocked|probe)\b/i;
@@ -1357,6 +1349,12 @@ const isShutOut = (pr) => !settlesItself(pr) && !pr.isDraft && !pr.isInMergeQueu
 function touchedAt(pr) {
   const armed = (pr.lastArmed?.nodes ?? []).findLast((e) => e?.actor?.login !== KEEPER);
   return Math.max(pushedAt(pr), Date.parse(armed?.createdAt) || 0);
+}
+
+// When the queue dropped it, unless it has been back since.
+function droppedAt(pr) {
+  const out = Date.parse(pr.timelineItems?.nodes?.at(-1)?.createdAt);
+  return out > (Date.parse(pr.joined?.nodes?.[0]?.createdAt) || 0) ? out : NaN;
 }
 
 // Out of the queue with a conflict: the keeper dropped it, GitHub did for one of QUEUE_DROP, or it can't get in. Nobody has touched it for an hour, or said anything on it
@@ -1519,6 +1517,7 @@ export function offerDropped(prs, { now = Date.now(), dryRun = false, log = cons
   const offered = [];
   let failed = 0;
   let spent = false;
+  let stumbled = false;
   const ids = new Map();
   const labelId = (repo) => {
     if (!ids.has(repo)) {
@@ -1527,7 +1526,7 @@ export function offerDropped(prs, { now = Date.now(), dryRun = false, log = cons
     }
     return ids.get(repo);
   };
-  const tryOn = (pr, act) => {
+  const tryOn = (pr, act, { reads = false } = {}) => {
     if (spent) return;
     try {
       return act();
@@ -1537,9 +1536,11 @@ export function offerDropped(prs, { now = Date.now(), dryRun = false, log = cons
         log(`::warning::GitHub's API rate limit is exhausted; no more is offered this tick, the next one tries again.`);
         spent = true;
       } else if (TRANSIENT.test(msg)) {
-        // Each try has already waited out its retries, and the job has 8 minutes.
+        // Each try has already waited out its retries, and the job has 8 minutes. One that can't be read mustn't keep those behind it out
+        // every time, so only a second failed read ends the pass. A failed write does at once, because GitHub may be refusing our posts.
         log(`::warning title=infra::offering ${label(pr)}: ${msg}; the next tick tries again`);
-        spent = true;
+        if (!reads || stumbled) spent = true;
+        stumbled = true;
       } else {
         log(`failed on offering ${label(pr)}: ${msg}`);
         failed++;
@@ -1552,44 +1553,37 @@ export function offerDropped(prs, { now = Date.now(), dryRun = false, log = cons
     return last?.actor?.login === KEEPER ? Date.parse(last.createdAt) : NaN;
   };
   const offers = prs.filter((pr) => labelled(pr, [BOX_LABEL]) && offeredAt(pr));
-  const claimed = new Map();
-  // Whether somebody claimed it since it was offered, or undefined when its claims can't be read: then the offer stays, and counts as waiting.
+  // Whether somebody claimed it since it was offered, or undefined when its claims can't be read: then the offer stays.
   const isClaimed = (pr) => {
     const since = (said) => said.some((c) => Date.parse(c.createdAt) > offeredAt(pr) && /<!-- ouro-claim: /.test(c.body));
-    if (!claimed.has(pr)) claimed.set(pr, since(comments(pr)) || tryOn(pr, () => since(commitClaims(pr.repository.nameWithOwner, pr.number))));
-    return claimed.get(pr);
+    return since(comments(pr)) || tryOn(pr, () => since(commitClaims(pr.repository.nameWithOwner, pr.number)));
   };
   // The offer has done its work once the PR is queued again, or somebody settled the conflict before any box claimed it. A worker who
   // claimed it may stop before the checks pass, and then the next one needs the label.
   // While a queued PR waits behind one it conflicts with, the offer stands until GitHub builds it after all, or it conflicts with nothing ahead any more.
   const isOver = (pr) => pr.isInMergeQueue ? building.has(pr.id) || clear.has(pr.id) || !clashNotes(pr).length : (pr.mergeable === "MERGEABLE" && isClaimed(pr) === false);
-  for (const pr of offers.filter(isOver)) {
+  const over = offers.filter(isOver);
+  for (const pr of over) {
     tryOn(pr, () => {
       if (!dryRun) gql(UNLABEL, { id: pr.id, l: labelId(pr.repository.nameWithOwner) });
       log(`${dryRun ? "would end" : "ended"} the offer of ${label(pr)}: its conflict is settled`);
     });
   }
-  const unclaimed = offers.filter((pr) => !isOver(pr) && !isClaimed(pr));
-  const waiting = unclaimed.filter((pr) => now - offeredAt(pr) < OFFER_COUNTS_MS);
-  if (unclaimed.length > waiting.length) log(`${unclaimed.length - waiting.length} offer(s) no box has claimed in half an hour: ${unclaimed.filter((pr) => now - offeredAt(pr) >= OFFER_COUNTS_MS).map(label).join(", ")}`);
-  // The newest drop first: least has changed under it, and it's the likeliest still to be wanted.
   // A conflict with one ahead dates from when the PR was told of it.
   const toldAt = (pr) => told.has(pr.id) ? now : clashes.has(pr.id) ? Date.parse(clashNotes(pr).at(-1)?.createdAt) : NaN;
-  const since = (pr) => pr.isInMergeQueue ? toldAt(pr) : Date.parse(pr.lastMove?.nodes?.[0]?.createdAt);
-  const lying = prs.filter((pr) => repos.includes(pr.repository?.nameWithOwner) && (lies(pr, now) || clashesNow(pr, toldAt(pr), due, now))).sort((a, b) => isUrgent(b) - isUrgent(a) || since(b) - since(a));
-  // The longest waits go before the newest, until as many as have a place kept wait for a box. When one is taken elsewhere, the next is tried.
-  const waitedLong = (pr, at = now) => !pr.isInMergeQueue && !isUrgent(pr) && at - since(pr) >= LONG_WAIT_MS;
-  const kept = LONG_WAITS_OUT - waiting.filter((pr) => waitedLong(pr, offeredAt(pr))).length;
-  const longest = lying.filter((pr) => waitedLong(pr)).reverse();
-  const tried = new Set();
-  for (const [pr, forLongest] of [...lying.filter(isUrgent).map((pr) => [pr]), ...longest.map((pr) => [pr, true]), ...lying.map((pr) => [pr])]) {
+  // One whose auto-merge was turned on after the queue dropped it has waited since the drop.
+  const since = (pr) => pr.isInMergeQueue ? toldAt(pr) : droppedAt(pr) || Date.parse(pr.lastMove?.nodes?.[0]?.createdAt);
+  const lying = prs.filter((pr) => repos.includes(pr.repository?.nameWithOwner) && (lies(pr, now) || clashesNow(pr, toldAt(pr), due, now))).sort((a, b) => isUrgent(b) - isUrgent(a) || since(a) - since(b));
+  for (const pr of lying) {
     if (spent) break;
-    if (tried.has(pr) || (forLongest && offered.filter((other) => longest.includes(other)).length >= kept)) continue;
-    tried.add(pr);
-    if ([...waiting, ...offered].filter((other) => other.isInMergeQueue === pr.isInMergeQueue && (!isUrgent(pr) || isUrgent(other))).length >= OFFERS_OUT) continue;
+    if (offered.length >= OFFER_AT_ONCE) {
+      log(`${OFFER_AT_ONCE} PRs were offered; the next run goes on from there`);
+      break;
+    }
+    const why = tryOn(pr, () => takenHere(pr, now) ?? takenElsewhere(pr, now) ?? "", { reads: true });
+    if (why) log(`didn't offer ${label(pr)}: ${why}`);
+    if (why !== "") continue;
     tryOn(pr, () => {
-      const why = takenHere(pr, now) ?? takenElsewhere(pr, now);
-      if (why) return log(`didn't offer ${label(pr)}: ${why}`);
       const id = labelId(pr.repository.nameWithOwner);
       if (!id) return log(`can't offer ${label(pr)}: its repository has no ${BOX_LABEL} label`);
       // The label first: a comment without it would say the PR is offered when it isn't, and stop the next try.
@@ -1606,7 +1600,7 @@ export function offerDropped(prs, { now = Date.now(), dryRun = false, log = cons
       log(`${dryRun ? "would offer" : "offered"} ${label(pr)} to a Dev Box: ${pr.isInMergeQueue ? "queued behind one it conflicts with" : pr.autoMergeRequest ? "auto-merge is on, but it conflicts" : `out of the queue since ${new Date(since(pr)).toISOString()}`}, and nobody is on it`);
     });
   }
-  if (lying.length) log(`${lying.length} PR(s) wait for somebody to settle a conflict; ${waiting.length + offered.length} wait for a box.`);
+  if (lying.length) log(`${lying.length} PR(s) conflict and had no offer; ${offered.length} got one now, beside ${offers.length - over.length} offered before.`);
   return { offered: offered.length, failed };
 }
 
