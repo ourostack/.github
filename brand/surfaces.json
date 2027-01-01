@@ -27,6 +27,19 @@
     "spoonjoy-apple-builds": "Build runner only: it holds one job that builds spoonjoy/spoonjoy-apple on GitHub's Macs, and no code. Nobody browses it, so it carries no README header or social preview; its About line says what it is."
   },
   "outOfScope": "App icons (Ouro MD's icon, the Apple apps' icons) are product identity, not brand surfaces; they are not changed by a brand update. GitHub organization avatar is the approved rich Ouro render (2026-10-14); the Ouro Labs enterprise shows the same render and is registered below as enterprise:avatar so the audit notices if they drift apart.",
+  "notOnProfile": {
+    "ouro-current-fixture-android": "Test repository for Ouro Current.",
+    "ouro-current-fixture-windows": "Test repository for Ouro Current.",
+    "adoption-evidence": "Data that the Ouro UI adoption ledger reads. Nobody browses it.",
+    "spoonjoy-apple-builds": "Build runner with no code of its own.",
+    "ouro-ui-nav-lab": "Throwaway mockups, archived.",
+    "queue-probe": "Throwaway probe, archived.",
+    "drain-claims-probe": "Throwaway probe.",
+    "npm-advisories-probe": "Throwaway probe.",
+    "credit-line-probe": "Throwaway probe.",
+    "visual-proof-probe": "Throwaway probe.",
+    "throwaway-merge-queue-setting-trial": "Throwaway trial."
+  },
   "surfaces": [
     {
       "id": "social:my-agent",
@@ -204,7 +217,7 @@
       "kind": "github-about",
       "repo": "ourostack/get-the-app",
       "family": "tools",
-      "held": "New repository (2026-12-23): its owner sets the ourostack topic (gh api -X PUT repos/ourostack/get-the-app/topics -f 'names[]=ourostack') and family=tools, then drops this hold."
+      "held": "New repository (2026-12-23): an organization owner sets family=tools on the custom properties page, then drops this hold."
     },
     {
       "id": "about:theonlywaytocook",
@@ -400,7 +413,7 @@
       "kind": "github-about",
       "repo": "ourostack/bluebubbles-helper",
       "family": "labs",
-      "held": "Registered by brand/tools/register.mjs (repository created 2026-12-29): its owner adds the ourostack and labs topics to the ones it has and sets family=labs, adds its line to profile/README.md, then drops this hold."
+      "held": "Registered by brand/tools/register.mjs (repository created 2026-12-29): an organization owner sets family=labs on the custom properties page, then drops this hold."
     },
     {
       "id": "about:visual-proof-probe",
@@ -420,8 +433,8 @@
       "id": "about:brand",
       "kind": "github-about",
       "repo": "ourostack/brand",
-      "family": "apps",
-      "held": "Registered by brand/tools/register.mjs (repository created 2026-12-31): the family is a guess, so its owner checks it, adds the ourostack topic to the ones it has and sets family=apps or the right one, adds its line to profile/README.md, then drops this hold."
+      "family": "home",
+      "held": "Registered by brand/tools/register.mjs (repository created 2026-12-31): an organization owner sets family=home on the custom properties page, then drops this hold."
     },
     {
       "id": "about:seerr",
@@ -429,7 +442,7 @@
       "repo": "ourostack/seerr",
       "family": "labs",
       "homepage": "https://docs.seerr.dev",
-      "held": "Registered by brand/tools/register.mjs (repository created 2026-12-31): its owner adds the ourostack and labs topics to the ones it has and sets family=labs, adds its line to profile/README.md, then drops this hold."
+      "held": "Registered by brand/tools/register.mjs (repository created 2026-12-31): an organization owner sets family=labs on the custom properties page, then drops this hold."
     },
     {
       "id": "profile",

@@ -4,7 +4,7 @@
 
 # Ourostack GitHub profile
 
-This repository holds the [organization profile](profile/README.md) and shared GitHub brand images.
+This repository holds the [organization profile](profile/README.md), shared brand images, [agent guidance](agents/), [reusable checks](.github/workflows/), and [`gh ouro-pr`](tools/ouro-pr/), the pull request helper.
 
 **Starting an app?** Read [what a new app starts with](agents/new-app-stack.md) first, wherever the app will live: it names the languages and kits to use.
 
@@ -31,9 +31,10 @@ The rich renders are the primary marks. Use one-colour silhouettes only for tiny
 
 ## Every surface, every time
 
-A branding update is done only when every surface carries it. [`brand/surfaces.json`](brand/surfaces.json) lists them all (the profile, every README and social preview, npm pages, and every page of ouroboros.bot, Ouro MD's download page included, and ui.ouroboros.bot), and one command checks them:
+A branding update is done only when every surface carries it. [`brand/surfaces.json`](brand/surfaces.json) lists them all (the profile, every README and social preview, npm pages, and every page of ouroboros.bot, Ouro MD's download page included, and ui.ouroboros.bot), and one command checks them. It reads nearly every picture, so in the small copy fetch the art first (about 700 MB):
 
 ```sh
+git sparse-checkout add brand
 node brand/tools/audit.mjs --format text
 ```
 

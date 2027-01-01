@@ -80,7 +80,7 @@ const waiting = (ids) => `query{nodes(ids:${JSON.stringify(ids)}){... on PullReq
   timelineItems(last:${EVENTS},itemTypes:[ADDED_TO_MERGE_QUEUE_EVENT,REMOVED_FROM_MERGE_QUEUE_EVENT]){nodes{__typename
     ... on AddedToMergeQueueEvent{createdAt actor{login}} ... on RemovedFromMergeQueueEvent{createdAt reason actor{login}}}}}}}`;
 const BUILDS = `query($owner:String!,$name:String!,$branch:String!){repository(owner:$owner,name:$name){object(expression:$branch){oid} mergeQueue(branch:$branch){
-  configuration{mergeMethod} entries(first:50){nodes{position jump state pullRequest{number headRefOid} headCommit{checkSuites(first:1){nodes{createdAt}}}}}}}}`;
+  configuration{mergeMethod} entries(first:50){nodes{position jump state pullRequest{number headRefOid} headCommit{statusCheckRollup{state} checkSuites(first:1){nodes{createdAt}}}}}}}}`;
 // The pull requests that changed last, with what shows that this job moved them.
 const HISTORY = `query($owner:String!,$name:String!,$branch:String!,$after:String){repository(owner:$owner,name:$name){
   pullRequests(baseRefName:$branch,orderBy:{field:UPDATED_AT,direction:DESC},first:100,after:$after){pageInfo{hasNextPage endCursor} nodes{updatedAt
@@ -181,10 +181,15 @@ const canRequeue = (pr) => hasAllFiles(pr) && !pr.newWorkflow;
 // How long it has been queued without a break.
 const queuedFor = (pr, now) => now - Date.parse(pr.timelineItems.nodes.findLast((e) => e.__typename === "AddedToMergeQueueEvent")?.createdAt);
 
-export const canGoFirst = (pr) => canRequeue(pr) && isBehind(pr) && isGreen(pr) && !isHeld(pr);
+// GitHub queues a pull request only once its required checks have passed, and merges it with an optional one that failed. So a queued one
+// that has one is as ready as it gets. ourostack/ouroboros#5928 and #5954 kept their places on 31 December 2026 over such a check.
+const hasPassed = (pr) => isGreen(pr) || hasRed(pr);
+const hasRed = (pr) => ["FAILURE", "ERROR"].includes(pr.commits?.nodes?.[0]?.commit?.statusCheckRollup?.state);
+
+export const canGoFirst = (pr) => canRequeue(pr) && isBehind(pr) && hasPassed(pr) && !isHeld(pr);
 
 // Nothing stops it: its checks haven't failed, it doesn't conflict and it isn't on hold.
-const canGoOn = (pr) => !["FAILURE", "ERROR"].includes(pr.commits?.nodes?.[0]?.commit?.statusCheckRollup?.state) && pr.mergeable !== "CONFLICTING" && !isHeld(pr);
+const canGoOn = (pr) => !hasRed(pr) && pr.mergeable !== "CONFLICTING" && !isHeld(pr);
 
 // It can go first soon: it joins the queue by itself once its required checks pass, or it's queued and an optional check
 // still runs. The queue may restart just after that, so somebody has to be looking.
@@ -209,7 +214,7 @@ function isLeading(pr, now) {
 // This job took this very commit out to move it, and it never went back in. The same app's other job
 // (tools/rearm-merges) also takes entries out, on purpose, so the note written just before a move tells them apart.
 export function leftOut(pr) {
-  if (pr.isInMergeQueue || !isGreen(pr) || pr.mergeable !== "MERGEABLE" || standingWaits(pr).length || pr.comments.totalCount > 100) return false;
+  if (pr.isInMergeQueue || !hasPassed(pr) || pr.mergeable !== "MERGEABLE" || standingWaits(pr).length || pr.comments.totalCount > 100) return false;
   const note = moveNotes(pr).at(-1);
   const events = pr.timelineItems.nodes;
   const out = events.at(-1);
@@ -237,9 +242,19 @@ const areYoung = (entries, now) => {
   return ages.reduce((sum, age) => sum + age, 0) <= ages.length * YOUNG_MS;
 };
 
-// It has waited long enough for a restart, no build of it is running that a jump would throw away, and nothing says the jump
-// would be for nothing: it conflicts, or two tries since then changed nothing.
-const isOverdue = (pr, entries, now) => queuedFor(pr, now) >= RESTART_MS && pr.mergeable !== "CONFLICTING"
+// More than half of the builds a jump would restart have failed already, so finishing the others isn't worth a wait for what fixes them.
+// In ouroboros, on 31 December 2026, a fix for the queue (#5981) waited while 9 of 15 had failed and none had passed. One broken pull request
+// also fails every build behind it, which is why those ahead of it count even before they say anything. A failed optional check counts too:
+// asking which are required would cost a long read at every look, and a move is made at most once in RESTART_MS.
+const areFailing = (entries) => {
+  const lost = entries.filter((e) => e.headCommit && !e.jump);
+  const failed = lost.filter((e) => ["FAILURE", "ERROR"].includes(e.headCommit.statusCheckRollup?.state)).length;
+  return failed >= 3 && failed > lost.length / 2;
+};
+
+// It has waited long enough for a restart, or it's labelled for a queue that is failing. And no build of it is running that a jump would
+// throw away, and nothing says the jump would be for nothing: it conflicts, or two tries since then changed nothing.
+const isOverdue = (pr, entries, now) => (queuedFor(pr, now) >= RESTART_MS || (fixesQueue(pr) && areFailing(entries))) && pr.mergeable !== "CONFLICTING"
   && moveNotes(pr).filter((note) => now - Date.parse(note.createdAt) < RESTART_MS).length < 2
   && !entries.some((e) => e.headCommit && e.pullRequest?.number === pr.number);
 
@@ -722,7 +737,7 @@ export async function look({ gql, readFiles = realFiles, readCompare = realCompa
       await gql(NOTE, { id: pr.id, body: clashNote(pr, news) }).catch((err) => log(`${label(pr)}: it couldn't be told why: ${err.message}`));
     };
     for (const pr of all.filter((p) => stuck.has(p.number) && still(p))) await stays(pr, stuck.get(pr.number));
-    const why = go?.restarted ? undefined : `A fix has been queued for ${RESTART_MS / 3600000} hours and the queue hasn't restarted by itself`;
+    const why = go?.restarted ? undefined : !go?.prs.some((pr) => queuedFor(pr, now()) >= RESTART_MS) ? "Most of the queue's builds are failing" : `A fix has been queued for ${RESTART_MS / 3600000} hours and the queue hasn't restarted by itself`;
     const moved = new Set();
     for (const pr of goers.filter(still)) {
       const ahead = (clashes.get(pr.number) ?? []).filter((n) => moved.has(n));

@@ -88,6 +88,18 @@ test("each way of shipping counts by itself", async () => {
   assert.deepEqual(asked(g).sort(), ["ourostack/phone", "ourostack/quiet-site", "spoonjoy/site"]);
 });
 
+test("deployment test workflows do not count as shipping", async () => {
+  const g = github([
+    { name: "ourostack/tests", workflows: { entries: [{ name: "deploy-site-test.yml" }, { name: "pages-tests.yaml" }] } },
+    { name: "ourostack/phone", workflows: { entries: [{ name: "testflight.yml" }] } },
+    { name: "ourostack/site", workflows: { entries: [{ name: "deploy-test.yml" }, { name: "deploy-site.yml" }] } },
+  ], { passed: ["ourostack/tests deploy-site-test.yml", "ourostack/tests pages-tests.yaml", "ourostack/phone testflight.yml", "ourostack/site deploy-test.yml", "ourostack/site deploy-site.yml"] });
+  await g.at(day(0));
+  await g.at(day(1));
+  assert.deepEqual(asked(g).sort(), ["ourostack/phone", "ourostack/site"]);
+  assert.match(g.items.find((item) => item.title.includes("ourostack/site")).body, /`deploy-site\.yml`/);
+});
+
 test("one closed as not planned has nothing to use, so it's left alone for three months", async () => {
   const g = github([release("ourostack/library")]);
   await g.at(day(0));
