@@ -1,0 +1,71 @@
+name: Dev Box starter
+
+# Runs tools/dev-box/start.mjs on Windows with Desk's real `work`, a stand-in agent and no claim, so nothing is taken on GitHub.
+on:
+  push:
+    branches: [main]
+    paths: ["tools/dev-box/**", ".github/workflows/dev-box-test.yml"]
+  pull_request:
+    paths: ["tools/dev-box/**", ".github/workflows/dev-box-test.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      GH_TOKEN: ${{ github.token }}
+      DEV_BOX_WORK_HOME: ${{ github.workspace }}\box
+      DEV_BOX_DESK_BRANCH: main
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          persist-credentials: false
+          sparse-checkout: tools
+      - name: The checkout failed or hung, so move it aside and try once more
+        if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: mkdir "$RUNNER_TEMP/stalled" && find . -mindepth 1 -maxdepth 1 -exec mv {} "$RUNNER_TEMP/stalled/" \;
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
+        with:
+          persist-credentials: false
+          sparse-checkout: tools
+      - run: node --test tools/dev-box/test/dev-box.test.mjs
+      - name: Copilot CLI from npm is found and starts
+        run: |
+          npm install --global --silent @github/copilot
+          node tools/dev-box/start.mjs --ready
+          if ($LASTEXITCODE) { throw "work ready failed" }
+          $agent = (Get-Content "$env:DEV_BOX_WORK_HOME\config.json" | ConvertFrom-Json).agent
+          & $agent[0] $agent[1] --version
+          if ($LASTEXITCODE) { throw "copilot did not start as $agent" }
+      - name: The room check runs
+        run: |
+          node tools/dev-box/room.mjs
+          if ($LASTEXITCODE -gt 1) { throw "room.mjs failed" }
+          exit 0
+      - name: It opens an agent on a ready issue, with the whole brief
+        run: node tools/dev-box/test/opens-an-agent.mjs
+      - name: install.ps1 starts it
+        run: |
+          Remove-Item Env:DEV_BOX_WORK_HOME, Env:DEV_BOX_DESK_BRANCH
+          $box = "$env:LOCALAPPDATA\dev-box-work"
+          New-Item -ItemType Directory -Force $box | Out-Null
+          # A harmless agent, and no issues: the task has no GitHub sign-in here.
+          '{ "agent": ["node", "--version"], "issues": "" }' | Set-Content "$box\box.json"
+          powershell -ExecutionPolicy Bypass -File tools/dev-box/install.ps1
+          if ($LASTEXITCODE) { throw "install.ps1 failed" }
+          foreach ($i in 1..120) { if (Test-Path "$box\config.json") { break }; Start-Sleep 1 }
+          Get-Content "$box\serve.log" -ErrorAction SilentlyContinue
+          if (-not (Test-Path "$box\config.json")) { Get-ScheduledTaskInfo dev-box-work; throw "the scheduled task did not run start.mjs" }
+          Unregister-ScheduledTask dev-box-work -Confirm:$false
