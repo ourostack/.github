@@ -369,7 +369,7 @@ export async function main() {
   const read = makeGet();
   const maxReads = Number(process.env.SLOW_STEPS_READ_LIMIT) || 6000;
   const minutes = Number(process.env.SLOW_STEPS_MINUTES) || 18;
-  const budget = budgets(maxReads, Date.now() + minutes * 60000);
+  const budget = () => budgets(maxReads, Date.now() + minutes * 60000); // each scan gets its own minutes
   const search = searcher();
   const canWrite = (repo) => Boolean(writeToken(repo.split("/")[0]));
   const log = (line) => { console.log(line); if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${line}\n`); };
@@ -379,7 +379,7 @@ export async function main() {
   const due = process.env.GITHUB_EVENT_NAME === "workflow_dispatch" || Date.now() - at >= 11 * 3600000;
   let failedAgain = false;
   if (due || left.length) {
-    const slowGet = limited(read, budget.finder);
+    const slowGet = limited(read, budget().finder);
     const place = (repo) => (left.includes(repo) ? left.indexOf(repo) : left.length);
     const list = async () => (await listPublicRepos(slowGet)).watchedRepos.filter((repo) => canWrite(repo) && (due || left.includes(repo)));
     const slow = await reportAll(async () => (await list()).sort((a, b) => place(a) - place(b)), { get: slowGet, search, send: issueRequest, log });
@@ -387,7 +387,7 @@ export async function main() {
     if (slow.left) state.slowChecks = { at: due ? Date.now() : at, left: slow.left, failed: [...new Set([...failed, ...slow.failed])].filter((repo) => slow.left.includes(repo)) };
     saveCache(stateFile, state);
   }
-  const stall = budget.stall;
+  const stall = budget().stall;
   const get = limited(read, stall);
   const result = await runMonitor({
     get, search, state, send: issueRequest, canWrite, log, maxReads: stall.maxReads,
