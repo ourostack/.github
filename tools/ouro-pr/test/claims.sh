@@ -1062,6 +1062,24 @@ for where in pull branch; do
     same "with a's claim taken back" "$([ "$kept" = git ] && echo 3 || echo 1) $before" "$(commits) $(comments)"
   done
 done
+# A claim taken back takes its account off the issue only when GitHub assigned it for this run. When GitHub refused, this run added nothing,
+# and an assignment somebody else made meanwhile, such as a maintainer's of the same account, stays (#1506).
+assign_refused='method POST repos/ourostack/example/issues/7/assignees'
+for where in pull branch; do
+  for kept in git comment; do
+    for why in push unread; do
+      run=ouro; [ "$kept" = git ] || run=nogit
+      if [ "$where" = pull ]; then own_push 170 7; else linked_branch; fi
+      echo "$assign_refused" >"$work/stub/refuse"
+      hook="$work/stub/$([ "$kept" = git ] && echo meanwhile || echo on-post)"
+      if [ "$why" = push ]; then shows_as_taken "$kept"; else echo "echo '/activity|$assign_refused' >'$work/stub/refuse'" >"$hook"; fi
+      echo "echo alice >'$work/stub/assignees'" >>"$hook"
+      expect 1 "a claim in a $kept over one whose $where $([ "$why" = push ] && echo "gets a push" || echo "can't be read") as it's kept, and which GitHub didn't assign, is taken back" "$run" a claim "$ISSUE"
+      has "and says so" "your claim was taken back, and b still has it."
+      same "and leaves the assignment somebody else made meanwhile" "1 0" "$(grep -c "$assign_refused" "$work/stub/log") $(unassigned)"
+    done
+  done
+done
 own_push 10 7; echo /activity >"$work/stub/refuse"
 expect 1 "when that push can't be read, status doesn't say the claim lapsed" ouro "" status "$ISSUE"
 same "but that it's unknown" 1 "$(grep -c 'has lapsed is unknown' "$work/out")"

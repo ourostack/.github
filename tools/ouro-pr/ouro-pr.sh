@@ -1156,7 +1156,7 @@ lose() {
   local name=$1 n=$2 session=$3 holder came="so nothing was claimed"
   # The claim assigned this run's user before it knew. It stays when it was there before, or is the holder's too.
   holder=$(claimant_user "$held" "$looked")
-  if [ -n "$mine" ] && [ -n "$user_login" ] && [ -n "$holder" ] && [ "$holder" != "$user_login" ] && [[ ",$4," != *",$user_login,"* ]]; then unassign_user "$name" "$n" "$session"; fi
+  if [ -n "$mine" ] && [ -n "$assigned_here" ] && [ -n "$user_login" ] && [ -n "$holder" ] && [ "$holder" != "$user_login" ] && [[ ",$4," != *",$user_login,"* ]]; then unassign_user "$name" "$n" "$session"; fi
   [ -z "$mine" ] || came="so your claim was taken back"
   claim_tried="" # nothing of this run's is left
   if [ -z "$held" ]; then say "#$n was released just before $renewal, so nothing was renewed. Nobody holds it now."; exit "$let_go"
@@ -1247,7 +1247,7 @@ say_who_is_left() {
   local rest="nobody has it"
   if ! look "$1" "$2"; then say "another session claimed #$2 too, and your claim was taken back, but #$2 couldn't be read then. See who has it: gh ouro-pr status https://github.com/$1/issues/$2."; exit 1; fi
   if other_has "$1" "$2" "$3"; then lose "$1" "$2" "$3" "$4" "$gave_way_when"; fi
-  if [ -z "$held" ]; then [ -z "$user_login" ] || [[ ",$4," == *",$user_login,"* ]] || unassign_user "$1" "$2" "$3"
+  if [ -z "$held" ]; then [ -z "$user_login" ] || [ -z "$assigned_here" ] || [[ ",$4," == *",$user_login,"* ]] || unassign_user "$1" "$2" "$3"
   elif [ "$held" = "$3" ]; then rest="your claim wasn't renewed and lapses when it would have"
   else rest="it's still $held's"; fi
   say "another session claimed #$2 at the same moment as this one, and both gave way, so $rest. Try again in a minute."
@@ -1597,7 +1597,9 @@ open_pr() {
 
 # Assigns this session's gh user, user_login, to issue $2. GitHub answers with success when it ignores an assignee, so the
 # answer is kept for say_assigned. A token that belongs to no user, such as GitHub Actions', has nobody to assign.
-user_login="" assign_got=""
+# assigned_here is set once GitHub has assigned it for this run. Taking a claim back takes the user off only then: when GitHub
+# refused, this run added nothing, and the user may since have been assigned by somebody else, such as a maintainer.
+user_login="" assign_got="" assigned_here=""
 # Where gh itself is a wrapper that picks the account by the folder's repository, a claim made from any other folder would name, sign and assign
 # another account than the one that makes it. So it's asked in a repository of $1's owner, and never where this was run. That's the same folder each
 # time, because such a gh can refuse a session that asks who it is too often, and takes a new folder for a new question: then a claim had no name
@@ -1630,6 +1632,7 @@ assign_user() {
   assign_got=""
   [ -n "$user_login" ] || return 0
   assign_got=$(gh api --method POST "repos/$1/issues/$2/assignees" -f "assignees[]=$user_login" --jq '[.assignees[].login] | join(",")') || assign_got=""
+  [[ ",$assign_got," != *",$user_login,"* ]] || assigned_here=1
 }
 # Says whether assign_user assigned issue $1, and that $2 finishes it if not. The claim is already posted, so if GitHub refused, the claim stands.
 say_assigned() {
@@ -1714,17 +1717,18 @@ recheck_holder() {
   still_theirs "$name" "$n" "$session" "your claim was taken back, and ${judged#*|} still has it" "$4" stood
 }
 
-# Takes this run's user off issue $2 after session $3's claim was taken back, unless it was assigned before ($4) or is the holder's in judged too.
+# Takes this run's user off issue $2 after session $3's claim was taken back, unless it was assigned before ($4) or is the holder's in judged too,
+# or GitHub never assigned it for this run (assigned_here).
 # With $5, the claim stood before it was taken back, and the holder had no assignment from it then, so the assignees go back to just what
 # they were: this run's user comes off even when the holder's is the same, or the issue would look taken by nobody who claims it (#1487).
 unassign_for() {
   local holder_user
   if [ -n "${5:-}" ]; then
-    if [ -n "$mine" ] && [ -n "$user_login" ] && [[ ",$4," != *",$user_login,"* ]]; then restoring=${judged#*|}; unassign_user "$1" "$2" "$3"; restoring=""; fi
+    if [ -n "$mine" ] && [ -n "$assigned_here" ] && [ -n "$user_login" ] && [[ ",$4," != *",$user_login,"* ]]; then restoring=${judged#*|}; unassign_user "$1" "$2" "$3"; restoring=""; fi
     return 0
   fi
   holder_user=$(claimant_user "${judged#*|}" "$looked")
-  if [ -n "$mine" ] && [ -n "$user_login" ] && [ -n "$holder_user" ] && [ "$holder_user" != "$user_login" ] && [[ ",$4," != *",$user_login,"* ]]; then unassign_user "$1" "$2" "$3"; fi
+  if [ -n "$mine" ] && [ -n "$assigned_here" ] && [ -n "$user_login" ] && [ -n "$holder_user" ] && [ "$holder_user" != "$user_login" ] && [[ ",$4," != *",$user_login,"* ]]; then unassign_user "$1" "$2" "$3"; fi
 }
 
 # Says that the session in judged has been active on issue $2 since this run judged it, so $4, and how session $3 can take it over, and stops this run.
