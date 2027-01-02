@@ -83,6 +83,7 @@ const trial=[
  {name:"y1: a pull request stopped naming the issue at 115, and was pushed at 110",now:200,pulls:[P(12,"a",{body:"Part of something else"})],pushes:{a:[110]},note:"\n\nPull request: https://github.com/"+repo+"/pull/12",want:"live"},
  {name:"y2: a comment that linked a is rewritten twice before the push that it kept the claim for",now:200,comments:[{at:20,body:"On"+link("a"),edits:[{at:50,body:"Still on"+link("a")},{at:115,body:"Done with it."}]}],pushes:{a:[110]},want:"live"},
  {name:"y3: the link is put in by an edit, and taken out by the next one",now:200,noteEdits:[[40,link("a")],[115,""]],pushes:{a:[110]},want:"live"},
+ {name:"z1: a pull request the claim never named stopped naming the issue at 115, and was pushed at 110 (only GitHub's timeline still links them)",now:200,pulls:[P(12,"a",{body:"Part of something else"})],pushes:{a:[110]},want:"live"},
  {name:"y4: the link is put in only after the claim ran out, to a branch pushed while it stood",now:200,noteEdits:[[130,link("a")]],pushes:{a:[90]},want:"live"},
  {name:"y5: a link that stood before the claim was made, edited out since",now:200,comments:[{at:-30,body:"On"+link("a"),edits:[{at:115,body:"Gone."}]}],pushes:{a:[110]},want:"lapsed"},
 ].map((k)=>({...k,trial:!/^y[1-3]:/.test(k.name)}));
