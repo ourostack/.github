@@ -834,10 +834,12 @@ expect 0 "a run claims a pull request for a worker to come" ouro a claim "$ISSUE
 same "which nobody may take like that" "1 0" "$(commits) $(offers)"
 
 # A claim that starts the worker itself: whatever keeps one from starting, the issue is free at once.
+export OURO_PR_CLAIM_SOON=0 # most starts here have no worker behind them
 starter() { printf '#!/bin/sh\n%s\n' "$1" >"$work/start"; chmod +x "$work/start"; } # starter <what it does>
 worker_claims="cd '$work' && env -u OURO_SESSION HOME='$work/home' OURO_PR_NOW=$NOW OURO_PR_REREAD_SECONDS=0 OURO_PR_MAIN=1 OURO_PR_CLAIMS_GIT='file://$work/stub' STUB_DIR='$work/stub' PATH='$work/bin:$PATH' bash '$script'"
 start_waiting() { ouro "$1" claim "$ISSUE" --handing-out -- "$work/start" "gh ouro-pr claim $ISSUE --as $1"; }
 start() { OURO_PR_LET_GO_WAIT=0 ouro "$1" claim "$ISSUE" --handing-out -- "$work/start" "First run gh ouro-pr claim $ISSUE --as $1. If it fails, stop."; }
+soon() { OURO_PR_CLAIM_SOON=$1 OURO_PR_LET_GO_WAIT=0 ouro a-1 claim "$ISSUE" --handing-out -- "$work/start" "gh ouro-pr claim $ISSUE --as a-1"; }
 started() { [ -e "$work/stub/then" ] && echo started || echo nobody; }
 new_issue; starter "git --git-dir='$work/stub/github.git' log -1 --format=%B refs/ouro-claims/7 | grep -c '$yet' >'$work/stub/then'"
 expect 0 "a run claims an issue and starts its worker" start a-1
@@ -850,6 +852,68 @@ for how in "3 exit 3" "1 exit 1" '143 kill -TERM $$' "127 no-such-program"; do
   expect "${how%% *}" "a start that fails (${how#* }) fails the run" start a-1
   same "and the issue is free at once, with nobody assigned" "free released-by 2 0 1" "$(standing) $(commits) $(comments) $(unassigned)"
 done
+# A start that succeeds isn't enough: its worker has to claim.
+new_issue; starter "exit 0"
+expect 1 "a start that succeeds without a worker claiming fails the run" soon 3
+same "and the issue is free" "free released-by 2" "$(standing) $(commits)"
+has "and it says so" "no worker claimed within"
+expect 0 "a worker that comes up after that claims the free issue" ouro a-1 claim "$ISSUE"
+new_issue; starter "$worker_claims claim $ISSUE --as a-1 >/dev/null 2>&1"
+expect 0 "a start whose worker claims at once succeeds" soon 60
+same "and the claim is the worker's" "claimed a-1 building this now" "$(standing) $(says_now)"
+new_issue; starter "(sleep 3; $worker_claims claim $ISSUE --as a-1) >/dev/null 2>&1 &"
+expect 0 "so does one whose worker claims while the run waits" soon 90
+same "and that claim stays" "claimed a-1 building this now" "$(standing) $(says_now)"
+new_issue; starter "echo 'repos/ourostack/example/issues/7/comments' >'$work/stub/refuse'"
+expect 0 "when GitHub can't be read after a start, nothing is let go" soon 3
+has "and it says what to check" "doesn't know whether the worker has claimed"
+rm -f "$work/stub/refuse"; same "so the claim stays" "claimed a-1 1" "$(standing) $(commits)"
+new_issue; starter '(sleep 3; kill -TERM $PPID) >/dev/null 2>&1 &'
+expect 143 "a run that is stopped while it waits" soon 600
+same "lets go" "free released-by" "$(standing)"
+same "and says that it was stopped" 1 "$(github log -1 --format=%B refs/ouro-claims/7 | grep -c 'succeeded, but the run was stopped before a worker had claimed')"
+new_issue; starter "($worker_claims claim $ISSUE --as a-1; $worker_claims release $ISSUE 'nothing to build' --as a-1) >/dev/null 2>&1"
+expect 0 "so does one whose worker has claimed and is done already" soon 60
+new_issue; starter "$worker_claims release $ISSUE 'no claim tool here' --as a-1 >/dev/null 2>&1"
+expect 1 "a worker that lets go without claiming ends the wait" soon 600
+same "with the issue free, released once" "free released-by 2" "$(standing) $(commits)"
+# The release says why, in words that are safe where anybody can read them. These are the shapes real launchers end with.
+why() { github log -1 --format=%B "refs/ouro-claims/7" | sed -n '1p'; }
+says_why() { # says_why <what it shows> <exit code> <the launcher's last line> <what the release says of it>
+  new_issue; printf '%s\n' "$3" >"$work/last"; starter "echo placing >&2; cat '$work/last' >&2; exit $2"
+  expect "$2" "a start that fails ($1) ends as the command did" start a-1
+  same "and the release says why" "Released by a-1: no worker has claimed this. The command that starts one ended with exit $2$4. A worker that still turns up has to claim it first, as anybody else does." "$(why)"
+}
+says_why "a branch it can't continue" 2 "lane: Use pickup with this branch's verified claim: an ordinary resume cannot replace its writer. Fix: retry once; if it fails the same way, report this line to the tool's owner." " and said last: \"lane: Use pickup with this ... verified claim: an ordinary resume cannot replace its writer\""
+says_why "names in many shapes" 3 "lane: SomeProject/build-box-02: user alice on mercury, password: correcthorse 482913: could not confirm completion within 30s; the command may still run. Bluebird refused it. Fix: do not start another worker." " and said last: \"lane: ... on ... could not confirm completion within 30s; the command may still run. ... refused it\""
+says_why "an error code" 3 "spawnSync gh ETIMEDOUT" " and said last: \"... gh ETIMEDOUT\""
+says_why "advice on a line of its own, and a code in pieces" 3 "$(printf 'lane: not confirmed, code 482 913\nFix: do not start another worker.')" " and said last: \"lane: not confirmed, ...\""
+says_why "nothing but names" 1 "ERIC Contoso /Users/someone/plan.txt" ""
+new_issue; starter "exit 9"
+expect 9 "a start that fails without a word" start a-1
+same "has only its exit code in the release" "Released by a-1: no worker has claimed this. The command that starts one ended with exit 9. A worker that still turns up has to claim it first, as anybody else does." "$(why)"
+new_issue; starter "echo 'no room' >&2; sleep 600 & echo \$! >'$work/stub/left'; exit 3"
+expect 3 "a start that leaves something running on its stderr doesn't keep the run waiting" start a-1
+same "and still says why" "no room still-running" "$(why | grep -o 'no room') $(kill -0 "$(cat "$work/stub/left")" 2>/dev/null && echo still-running)"
+kill "$(cat "$work/stub/left")" 2>/dev/null
+has "and the caller sees it" "no room"
+# One claim behind another, as for an issue and its pull request. The stand-in has one issue, so the second claim is refused.
+behind() { OURO_PR_LET_GO_WAIT=0 ouro a-1 claim "$ISSUE" --handing-out -- sh -c "$1" "gh ouro-pr claim $ISSUE --as a-1" >"$work/out" 2>&1; }
+reason() { why | sed -n 's/.*said last: "\([^"]*\)".*/\1/p'; }
+new_issue; behind "$worker_claims claim $ISSUE --as a-1 --handing-out -- true gh ouro-pr claim $ISSUE --as a-1"
+same "when the second claim is refused, the first one's release says nothing of it" "free " "$(standing | cut -d' ' -f1) $(reason)"
+# A second stand-in for the pull request, so its claim is made and the launcher runs.
+new_issue; rm -rf "$work/stub2"; cp -R "$work/stub" "$work/stub2"; starter "echo 'no room on mercury' >&2; exit 5"
+behind "OURO_PR_LET_GO_WAIT=0; export OURO_PR_LET_GO_WAIT; ${worker_claims//$work\/stub/$work/stub2} claim $ISSUE --as a-1 --handing-out -- '$work/start' 'gh ouro-pr claim $ISSUE --as a-1'"
+same "when the launcher behind both fails, the first one's release says why too" "no room on ..." "$(reason)"
+same "as the second one's does" "no room on ..." "$(git --git-dir="$work/stub2/github.git" log -1 --format=%B refs/ouro-claims/7 | sed -n 's/.*said last: "\([^"]*\)".*/\1/p')"
+new_issue; starter "echo 'no room' >&2; exit 5"
+OURO_PR_LET_GO_WAIT=0 ouro a-1 claim "$ISSUE" --handing-out -- "$work/start" "First run gh ouro-pr claim $ISSUE --as a-1. To hand work on, use --handing-out." >"$work/out" 2>&1
+same "a brief that speaks of handing out changes nothing" "no room" "$(reason)"
+new_issue; echo 'method POST repos/ourostack/example/issues/7/assignees' >"$work/stub/refuse"; start a-1 >"$work/out" 2>&1
+same "a run that never got to the start doesn't say the start failed" "Released by a-1: no worker has claimed this. The run ended with exit 1 before it started one. A worker that still turns up has to claim it first, as anybody else does." "$(why)"
+same "a claim's own notes are still kept as written" "Waiting for #12." "$(ouro a-1 claim "$ISSUE" >/dev/null 2>&1; ouro a-1 claim "$ISSUE" --says 'Waiting for #12.' >/dev/null 2>&1; github log -1 --format=%B refs/ouro-claims/7 | grep -Fx 'Waiting for #12.')"
+starter "exit 3"; new_issue; OURO_PR_LET_GO_WAIT=0 ouro a-1 claim "$ISSUE" --handing-out -- "$work/start" "gh ouro-pr claim $ISSUE --as a-1" >/dev/null 2>&1
 expect 2 "the same name isn't used for a second start" start a-1
 has "and it says why" "each start needs a name of its own"
 same "so nothing is claimed" "free released-by" "$(standing)"
@@ -872,6 +936,10 @@ same "and leaves the first its claim" "claimed a-1 1 nobody" "$(standing) $(comm
 new_issue; echo 'method POST repos/ourostack/example/issues/7/assignees' >"$work/stub/refuse"
 expect 1 "when GitHub refuses to assign the issue, nobody is started" start a-1
 same "and it's free" "free released-by nobody" "$(standing) $(started)"
+new_issue; starter 'kill -TERM $PPID; sleep 1; exit 0'
+expect 143 "a run that is stopped while its start succeeds doesn't wait for a worker" soon 600
+same "lets go" "free released-by" "$(standing)"
+same "and says that it was stopped" 1 "$(github log -1 --format=%B refs/ouro-claims/7 | grep -c 'succeeded, but the run was stopped before a worker had claimed')"
 new_issue; starter 'kill -TERM $PPID; sleep 1; exit 4'
 expect 4 "a run that is stopped while its worker starts waits for how that ends" start a-1
 same "and lets go too" "free released-by" "$(standing)"
@@ -923,7 +991,8 @@ same "leaves no files behind" "" "$(ls "$work/tmp")"
 new_issue; echo 'method POST repos/ourostack/example/issues/7/comments' >"$work/stub/refuse"
 starter "mv '$work/stub/github.git/hooks/update' '$work/stub/update'; printf '#!/bin/sh\nexit 1\n' >'$work/stub/github.git/hooks/update'; chmod +x '$work/stub/github.git/hooks/update'; exit 6"
 expect 6 "when nothing can be released" start a-1
-has "it says what to run" "couldn't be released. Run this: gh ouro-pr release $ISSUE --as a-1"
+has "it says what to run" "shows a worker's claim, run this: gh ouro-pr release $ISSUE --as a-1"
+unset OURO_PR_CLAIM_SOON
 
 # A wait keeps a claim only while its first line names one thing that can still happen, and a later time needs something new beside it. Each
 # real one below has a twin whose time was moved with nothing new: that one lapses on its last real work.

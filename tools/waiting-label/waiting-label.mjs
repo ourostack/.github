@@ -93,8 +93,14 @@ const DESK_READS = 30; // comments, the newest
 /** Whether Desk follows what a text waits for, such as `Waits for owner/repo#12 to close` on a line of its own. It starts somebody when
  * that has happened, so it needs no time. In each text it reads only the last such line, hidden ones too. */
 function followed(body) {
-  const line = unfenced(body).map((text) => text.replace(/\*\*|`/g, "").trim()).findLast((text) => /^waits for /i.test(text))?.replace(REF, "R");
+  const line = unfenced(body).map((text) => text.replace(/\*\*|`|(?<=^|\s)\*/g, "").trim()).findLast((text) => /^waits for /i.test(text))?.replace(REF, "R");
   return line !== undefined && FOLLOWED.test(line) && (line.match(/\b\d{4}-\d\d-\d\d(?:[T ]\d\d:\d\d)?/g) ?? []).every((at) => !Number.isNaN(Date.parse(at)));
+}
+/** The same for an issue whose times have all passed: a newer such line replaces an older wait and its time (ourostack/housesitter#1959).
+ * Where Desk keeps to the older time instead, that time has come, so it starts somebody anyway. */
+function deskFollows({ issue, comments }) {
+  const notes = spoken({ issue, comments: comments.slice(-DESK_READS) });
+  return notes.slice(notes.findLastIndex((body) => times(body).length) + 1).some(followed);
 }
 
 // Agents post from the same account as the person they work for, so only the words tell that a person gave a date. That date stands.
@@ -208,7 +214,7 @@ function judgeWait({ issue, comments, labelled, claim, done, now }) {
   const ahead = all.length > 0 && isAhead(all.at(-1), now);
   if (ahead && !finished) return leave("its time is ahead");
   if (!finished && all.length && notes.filter((body) => times(body).includes(all.at(-1))).some(wakes)) return leave("its time has passed, which brings somebody by itself");
-  if (!all.length && spoken({ issue, comments: comments.slice(-DESK_READS) }).some(followed)) return leave("Desk follows what it waits for");
+  if (!finished && deskFollows({ issue, comments })) return leave("Desk follows what it waits for");
   const told = new Set(mine.flatMap(({ body }) => body?.match(FINISHED)?.[1].split(" ") ?? []));
   const asks = mine.filter((c) => c.body?.includes(NO_TIME) && c.created_at >= labelled);
   // Once for what has finished, whoever puts which time beside it afterwards. Three times for no time, at least a day apart.

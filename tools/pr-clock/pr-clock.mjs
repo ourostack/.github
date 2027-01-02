@@ -57,11 +57,52 @@ function namesOf(list, max = 2) {
   return names.length > max ? `${shown} +${names.length - max}` : shown;
 }
 
-// Everything the PR still waits on, oldest first: each "Waiting on ..." comment by somebody with write access. A "No longer
+// Everything the PR still waits on, oldest first: each "Waiting on ..." comment by somebody with write access, and each
+// "Waiting for ..." one with a `Look again by:` time, passed or not, on a line of its own: "Waiting for CI" alone holds nothing. A "No longer
 // waiting ..." one ends the hold its marker names, or the only one standing when it names none and no end before it did. A quoted line is neither. `gh ouro-pr` writes both, and its
 // holds reads them the same way. It ends a wait it wrote in the wait's own comment, because GitHub often refuses new ones: that
 // one's marker names itself, and what it waited for is quoted below the marker.
 export const standingWaits = (pr) => everyWait(pr).filter((hold) => !hold.ended).map((hold) => hold.said);
+
+/** A comment's lines outside its code blocks. `plain` is false when a fence is indented, quoted, in a list or never closed, or when there is HTML: then
+ * nobody can tell here what is code, so every line is given, and that doubt leaves a hold standing. Desk reads it the same way (relays.js). */
+function outsideCode(body) {
+  const all = body.split(/\r\n?|\n/);
+  const lines = [];
+  let open = null;
+  for (const line of all) {
+    const fence = /^(?:`{3,}(?=[^`]*$)|~{3,})/.exec(line)?.[0];
+    if (/^[\s>*+\-\d.)]+(?:`{3}|~{3})/.test(line) || (!open && /^[\s>*+\-\d.)]*</.test(line) && !/^ {0,3}<!-- [^<>]* -->[ \t]*$/.test(line))) return { lines: all, plain: false };
+    if (open) {
+      if (fence?.startsWith(open) && /^[ \t]*$/.test(line.slice(fence.length))) open = null;
+    } else if (fence) open = fence;
+    else lines.push(line);
+  }
+  return open ? { lines: all, plain: false } : { lines, plain: true };
+}
+/** Whether a comment holds a merge. "Waiting for" does only with a time to look again, passed or not, and in no claim. */
+function holds(said, body) {
+  if (!/^waiting for(?![a-z])/i.test(said)) return /^waiting on/i.test(said);
+  const { lines, plain } = outsideCode(body);
+  return lines.some((line) => /^ {0,3}Look again by:[ \t]*\d{4}-\d\d-\d\dT\d\d:\d\dZ[ \t]*$/.test(line)) && !(plain && lines.some((line) => /^ {0,3}<!-- ouro-claim: [\w.-]+ -->[ \t]*$/.test(line)));
+}
+const MARKER = /^ {0,3}<!-- ouro-hold-ended: (\d+) -->[ \t]*$/;
+/** The hold that comment `id` ends: null for the only one standing, "" when it may mean another than it shows, or undefined when it ends none. What
+ * somebody typed stands above the marker and can hold an open code block, so the two forms `gh ouro-pr` writes are known by what else they say. */
+function holdEnded(id, said, body) {
+  if (!/^no longer waiting( (?:on|for)(?![a-z])|:|$)/i.test(said)) return undefined;
+  const all = body.trimEnd().split(/\r\n?|\n/);
+  if (all[0].startsWith("No longer waiting: ")) {
+    if (all.includes(`<!-- ouro-hold-ended: ${id} -->`)) return String(id);
+    const last = MARKER.exec(all.at(-1))?.[1];
+    if (last && all.at(-2) === "" && all.at(-3)?.startsWith("That ends [this wait](") && all.at(-3).endsWith(`#issuecomment-${last}).`)) return last;
+  }
+  const { lines, plain } = outsideCode(body);
+  const named = lines.map((line) => MARKER.exec(line)?.[1]).find(Boolean);
+  if (named && plain) return named;
+  if (body.includes("ouro-hold-ended:")) return "";
+  return /^no longer waiting for/i.test(said) ? undefined : null;
+}
 
 const firstLine = (text) => text.split("\n")[0].replace(/\*\*|^[\s*_]+|\s+$/g, "");
 
@@ -72,16 +113,16 @@ export function everyWait(pr) {
   for (const { body, url, createdAt } of (pr.comments?.nodes ?? []).filter(mayDecide)) {
     const said = firstLine(String(body ?? ""));
     const id = url?.split("-").at(-1);
-    if (/^waiting on/i.test(said)) all.push({ id, said, body, createdAt, ended: false });
-    else if (/^no longer waiting( on|:|$)/i.test(said)) {
-      const ended = body.match(/<!-- ouro-hold-ended: (\d+) -->/)?.[1];
+    if (holds(said, body)) all.push({ id, said, body, createdAt, ended: false });
+    else if (holdEnded(id, said, body) !== undefined) {
+      const ended = holdEnded(id, said, body);
       const on = all.filter((hold) => !hold.ended);
       if (ended && ended === id) {
-        const was = body.slice(body.indexOf("<!-- ouro-hold-ended: ")).split("\n").filter((line) => line.startsWith(">")).map((line) => line.replace(/^> ?/, "")).join("\n");
+        const was = body.slice(body.indexOf(`\n<!-- ouro-hold-ended: ${id} -->`)).split("\n").filter((line) => line.startsWith(">")).map((line) => line.replace(/^> ?/, "")).join("\n");
         all.push({ id, said: firstLine(was), body: was, createdAt, ended: true });
       } else if (ended) on.filter((hold) => hold.id === ended).forEach((hold) => { hold.ended = true; });
-      else if (on.length === 1 && !named) on[0].ended = true;
-      named ||= Boolean(ended);
+      else if (ended === null && on.length === 1 && !named) on[0].ended = true;
+      named ||= ended !== null;
     }
   }
   return all;
