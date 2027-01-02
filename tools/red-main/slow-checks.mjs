@@ -296,23 +296,24 @@ export async function reportSlowChecks(repo, { get, send, search, reporter = REP
     const later = from(Math.max(time(done[0]?.closed_at) || 0, time(SINCE.exec(mine[0]?.body)?.[1]) || 0));
     const fresh = later.filter((c) => others !== null && isSlow(c) && c.missing < FEWEST && !taken.has(c.label));
     const news = fresh.filter((c) => !named.get(path)?.has(c.label));
-    // `bug` and `asked-for` are handed out first, and `asked-for` also goes ahead of older asks (work.md in ourostack/desk), so it's only for
-    // a workflow with a check a merge waits for. A required check often only sums up the slow ones. One that's slow now and then gets neither.
+    // `bug` is handed out early and `priority` before it (work.md in ourostack/desk), so `priority` is only for a workflow with a check a merge
+    // waits for. Never `asked-for`, which says that a person asked, and never `priority` on somebody else's issue, where it would move
+    // the fix to the front of the merge queue. A required check often only sums up the slow ones. One that's slow now and then gets neither.
     const urgent = new Set(later.filter((c) => c.usual >= LIMIT && c.missing < FEWEST).map((c) => c.label));
     if (urgent.size) required ??= await requiredChecks(repo, get);
     const waited = urgent.size > 0 && (later.some((c) => c.queue && urgent.has(c.label)) || required.has(/([^/]+)\.ya?ml$/.exec(path)?.[1]) // a job in rust-v2.yml posts `rust-v2`
       || read.some(({ run, jobs }) => run.path === path && jobs.some((job) => required.has(job.name))));
-    const labelsFor = (names) => ([...names].some((name) => urgent.has(name)) ? ["bug", ...(waited ? ["asked-for"] : [])] : []);
+    const labelsFor = (names, own = true) => ([...names].some((name) => urgent.has(name)) ? ["bug", ...(waited && own ? ["priority"] : [])] : []);
     const count = (i) => (added.some((a) => a.issue === i) ? Infinity : news.filter((c) => names(i.said, c)).length);
     const held = (i) => i.labels?.some((l) => /^(?:waiting|blocked)$/.test(l.name)); // nobody is given those, so it would sit there
     const theirs = (others ?? []).filter((i) => i.state === "open" && !held(i) && count(i)).sort((a, b) => count(b) - count(a) || b.number - a.number)[0];
     if (theirs && news.length) {
       await send("POST", `/repos/${repo}/issues/${theirs.number}/comments`, { body: comment(path, news.sort((a, b) => b.usual - a.usual).map((c) => line(c, now))) });
-      await setLabels(repo, theirs, labelsFor(news.map((c) => c.label)), { get, send });
+      await setLabels(repo, theirs, labelsFor(news.map((c) => c.label), false), { get, send });
       said.push(`${theirs.html_url} (added there)`);
       for (const c of news) taken.add(c.label);
     }
-    for (const a of added) if (a.state === "open" && !(a.issue === theirs && news.length)) await setLabels(repo, a.issue, labelsFor(linesIn(a).keys()), { get, send });
+    for (const a of added) if (a.state === "open" && !(a.issue === theirs && news.length)) await setLabels(repo, a.issue, labelsFor(linesIn(a).keys(), false), { get, send });
     // One issue, unless somebody opened a closed one again beside it. Then each keeps its own checks, and new ones go to the first.
     for (const issue of mine.length ? mine : [undefined]) {
       const since = issue ? SINCE.exec(issue.body)?.[1] : done[0]?.closed_at;

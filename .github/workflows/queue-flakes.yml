@@ -6,6 +6,8 @@ name: Queue flakes
 # in each public one. It runs after the fact, so it holds up no
 # merge, and what's already recorded isn't written again. What it did is in the run's log and summary.
 #
+# Then it labels the open issues about such tests `priority`, so that somebody starts on them before they fail main (#1534).
+#
 # To read back further, or to see what it would write:
 #   gh workflow run queue-flakes.yml -R ourostack/.github -f since=2026-12-30T07:10:00Z
 #   gh workflow run queue-flakes.yml -R ourostack/.github -f dry-run=true

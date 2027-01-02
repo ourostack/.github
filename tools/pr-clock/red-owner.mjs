@@ -19,6 +19,9 @@ const REASON = /^(?:blocked(?: by)?|blocker|waiting (?:on|for))(?:[:. ]|$)/i;
 const NO_USE = /taking the change out (wouldn't|won't|would not|will not) turn main green/i;
 
 export const aboutRedMain = (issue) => /\bmain is red\b|^main red:/i.test(issue.title) || (issue.labels?.nodes ?? []).some((l) => l.name === "fixes-main");
+// The slow-check finder (../red-main/slow-checks.mjs) labels its own issues `priority` so that somebody starts on them soon. Nobody is hitting those,
+// and a jump in the merge queue restarts every build, so there the label doesn't count.
+export const filedForSlowChecks = (issue) => /^Checks over ten minutes \(/.test(issue.title ?? "");
 
 // A comment's lines outside its code fences: what's in one is an example.
 function unfenced(body) {

@@ -18,6 +18,8 @@ gh_jq() { # gh_jq <filter> [file]
 # A $STUB_DIR/refuse file holds a pattern: calls that match it are refused, as GitHub does when an allowance runs out, or with
 # what a $STUB_DIR/refuse-says file says.
 if [ -f "$STUB_DIR/refuse" ] && [[ "$*" =~ $(cat "$STUB_DIR/refuse") ]]; then cat "$STUB_DIR/refuse-says" >&2 2>/dev/null || echo "API rate limit already exceeded" >&2; exit 1; fi
+# With a $STUB_DIR/repeats file the session has looked at issue 7 twice, and a gh that counts such looks refuses the next one.
+if [ -f "$STUB_DIR/repeats" ] && [ "${2:-}" = repos/ourostack/example/issues/7 ] && [ "${MS_DESK_GH_REPEAT_WINDOW:-600}" != 0 ]; then echo "already asked twice" >&2; exit 3; fi
 # A $STUB_DIR/stall file holds part of a call that isn't answered for a minute.
 if [ -f "$STUB_DIR/stall" ] && [[ "$*" == *"$(cat "$STUB_DIR/stall")"* ]]; then sleep 60; exit 1; fi
 # With a $STUB_DIR/comments file, issue 7's comments are kept there as GitHub returns them, and the script's own jq reads them. A
@@ -158,7 +160,11 @@ case "$*" in
     else jq -Rs '{created_at: "now", updated_at: "now", body: sub("^body="; "")}' "$STUB_DIR/posted" | gh_jq "${@: -1}"; fi ;;
   "api --method DELETE repos/ourostack/example/issues/comments/"*)
     id=${4##*/}; grep -v "#issuecomment-$id\$" "$STUB_DIR/events" >"$STUB_DIR/kept"; mv "$STUB_DIR/kept" "$STUB_DIR/events" ;;
-  "api --method POST repos/ourostack/example/issues/"*"/assignees "*) [ -f "$STUB_DIR/ignore-assignee" ] || echo "bob,alice" ;;
+  # An "on-assign" file is run once inside an assignment, just before GitHub applies it: what somebody else, such as a maintainer, does then.
+  "api --method POST repos/ourostack/example/issues/"*"/assignees "*)
+    # shellcheck disable=SC1091 # a test writes it
+    if [ -f "$STUB_DIR/on-assign" ]; then mv "$STUB_DIR/on-assign" "$STUB_DIR/on-assign-now"; . "$STUB_DIR/on-assign-now"; fi
+    [ -f "$STUB_DIR/ignore-assignee" ] || echo "bob,alice" ;;
   "api --method POST "*) ;;
   "api --method DELETE repos/ourostack/example/issues/"*"/assignees "*)
     [ ! -f "$STUB_DIR/after-unassign" ] || cat "$STUB_DIR/after-unassign" >"$STUB_DIR/events"

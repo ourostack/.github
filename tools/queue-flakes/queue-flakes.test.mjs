@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
-import { failedJobs, issueFor, laterBuilds, lookAt, main, recorded, runsFor, testsIn, verdict } from "./queue-flakes.mjs";
-import { saysChance } from "../rearm-merges/own-tests.mjs";
+import { failedIn, failedJobs, issueFor, laterBuilds, lookAt, main, raise, recorded, runsFor, testsIn, verdict } from "./queue-flakes.mjs";
+import { saysChance, testId } from "../rearm-merges/own-tests.mjs";
 
 const recordedData = JSON.parse(readFileSync(new URL("fixtures/recorded.json", import.meta.url), "utf8"));
 const { repo, mac, rerun, repaired } = recordedData;
@@ -29,6 +29,8 @@ function github({ runs, jobs, logs = {}, compares = {}, issues = [], required = 
       }
       const run = /actions\/runs\/(\d+)\/jobs/.exec(path)?.[1];
       if (run) return { total_count: (jobs[run] ?? []).length, jobs: jobs[run] ?? [] };
+      const job = /actions\/jobs\/(\d+)$/.exec(path)?.[1];
+      if (job) return Object.values(jobs).flat().find((j) => j.id === Number(job));
       if (path.includes("/rules/branches/")) return [{ type: "required_status_checks", parameters: { required_status_checks: required.map((context) => ({ context })) } }];
       const range = /compare\/(\w+\.\.\.\w+)/.exec(path)[1];
       return compares[range] ?? { status: "diverged", files: [] };
@@ -87,6 +89,20 @@ test("#4921's Mac failure reaches #4821 as not known, with what else was in the 
   for (const part of [TEST, "actions/runs/52689683988/job/163068869873", "actions/runs/52689690201/job/163069297927", "building #4921", "#4942", "**not known**", "cargo-off-host.yml", "and "])
     assert.ok(body.includes(part), part);
   assert.doesNotMatch(body, /\*\*chance\*\*/);
+});
+
+test("a later build's job counts only if it ran the step that failed", () => {
+  const verdicts = (conclusion) => {
+    const data = macData();
+    data.jobs = clone(data.jobs);
+    for (const j of Object.values(data.jobs).flat()) {
+      if (j.name === "rust (macos-latest)") j.steps = [{ name: "See whether the engine changed", conclusion: "success" },
+        { name: "Test", conclusion: j.conclusion === "success" ? conclusion : j.conclusion }];
+    }
+    return look(github(data)).map((d) => d.verdict);
+  };
+  assert.deepEqual(verdicts("success"), ["not known"]);
+  assert.deepEqual(verdicts("skipped"), []);
 });
 
 test("a failed run that no later build could show passing is not read", () => {
@@ -317,7 +333,7 @@ test("the same pull request built again with the same lines is not known, but no
       // Main moving a line leaves the pull request's own lines as they were.
       [`${baseOf(later)}...${later.head_sha}`]: { files: files(repaired.failedChange).map((f) => ({ ...f, patch: f.patch.replace("-1 +1", moved) })) },
     };
-    const read = { jobs: (run) => repaired.jobs[run.id], compare: (a, b) => compares[`${a}...${b}`] ?? { status: "diverged" } };
+    const read = { jobs: (run) => repaired.jobs[run.id], steps: () => [], compare: (a, b) => compares[`${a}...${b}`] ?? { status: "diverged" } };
     return verdict(read, laterBuilds([repaired.failed, later])(repaired.failed), repaired.failed, job);
   };
   assert.deepEqual([of("ahead", "-9 +9").kind, of("ahead", "-9 +9").changed], ["not known", ["main.rs"]]);
@@ -372,4 +388,89 @@ test("a list past GitHub's limit is read in halves", () => {
     return { total_count: whole ? 1001 : 1, workflow_runs: path.endsWith("page=1") ? [{ id: Date.parse(from), created_at: from }] : [] };
   } };
   assert.equal(runsFor(api, repo, "merge_group", 0, 4 * 3600000).length, 4);
+});
+
+// Issues as the labelling reads them, in order; `logs` by job.
+function raising(issues, { label = { id: "L" }, logs = {}, jobs = {} } = {}) {
+  const posts = [], read = [];
+  const nodes = issues.map((i, at) => ({ number: at + 1, title: "", body: "", createdAt: iso(SINCE + 1), author: person, authorAssociation: "MEMBER", ...i,
+    labels: { nodes: (i.labels ?? []).map((name) => ({ name })) }, timelineItems: { nodes: (i.had ?? []).map((name) => ({ label: { name } })) },
+    comments: { nodes: (i.comments ?? []).map((body) => ({ body, author: bot })) } }));
+  const api = {
+    graphql: () => ({ repository: { label, issues: { pageInfo: { hasNextPage: false }, nodes } } }),
+    get: (path) => {
+      const all = jobs[/runs\/(\d+)/.exec(path)[1]] ?? [], page = Number(/&page=(\d+)/.exec(path)[1]);
+      return { total_count: all.length, jobs: all.slice((page - 1) * 50, page * 50) };
+    },
+    log: (url) => { read.push(url); return logs[/job\/(\d+)/.exec(url)[1]] ?? ""; },
+    post: (path, body) => { posts.push([path, body]); return {}; },
+  };
+  return { api, posts, read, raised: (options) => raise(api, repo, { since: SINCE, log: () => {}, ...options }) };
+}
+const iso = (ms) => new Date(ms).toISOString();
+const record = (job, of, test = TEST) => `- Test: \`${test}\`\n\n<!-- ourostack:queue-flakes job=${job} test=${testId(test)} of=${of} -->`;
+
+test("an issue with the recorder's record gets `priority`, and a burst in one job doesn't until the test fails in another", () => {
+  const { raised, posts } = raising([
+    { author: bot, body: record(1, 1) },
+    { author: bot, body: record(2, 14) },
+    { author: bot, body: record(3, 14), comments: [record(4, 14)] },
+    { title: "Flaky: the pattern test", body: `\`${BARE}\``, comments: [record(5, 1)] },
+    { title: "The sky test sometimes fails", comments: [record(6, 1)] },
+    { title: "Flaky: the menu", body: "`a.test.ts > menu — closes`", comments: [record(7, 1, "a.test.ts > menu   closes")] },
+    { title: "Flaky: the pattern test", body: `\`${BARE}\``, comments: [record(8, 1)], authorAssociation: "NONE" },
+    { title: "Ask for a list", body: `\`${BARE}\``, comments: [record(9, 1)] },
+    { title: "Stopping a job says it can't be confirmed", body: `\`${BARE}\``, comments: [record(10, 1), record(11, 1)] },
+  ]);
+  assert.deepEqual(raised(), [1, 3, 4, 6, 9]);
+  assert.deepEqual(posts[0], [`repos/${repo}/issues/1/labels`, { labels: ["priority"] }]);
+});
+
+test("the label is given once, and not where main is already red for it", () => {
+  const known = { author: bot, body: record(1, 1) };
+  assert.deepEqual(raising([{ ...known, labels: ["priority"] }, { ...known, had: ["priority"] }, { ...known, labels: ["fixes-main"] }]).raised(), []);
+});
+
+test("a repository without the label gets it first, and a dry run writes nothing", () => {
+  const known = { author: bot, body: record(1, 1) };
+  const { raised, posts } = raising([known, known], { label: null });
+  assert.deepEqual(raised({ dryRun: true }), [1, 2]);
+  assert.deepEqual(posts, []);
+  raised();
+  assert.deepEqual(posts.map(([path]) => path), ["labels", "issues/1/labels", "issues/2/labels"].map((p) => `repos/${repo}/${p}`));
+});
+
+test("somebody's own issue counts when the run it links failed the test it names", () => {
+  const run = (id) => `https://github.com/${repo}/actions/runs/${id}`;
+  const fold = { title: "The Duo typing test sometimes stops", body: `\`FoldPostureTests.testTypingSurvivesTheFold\` in ${run(7)}/job/70` };
+  const logs = {
+    70: "2026-12-31T16:22:00.0Z Test Case '-[FeelUITests.FoldPostureTests testTypingSurvivesTheFold]' failed (35.9 seconds).",
+    74: "2026-12-31T16:22:00.0Z not ok: a killed one is replaced",
+    73: [1, 2, 3, 4].map((n) => `test store::tests::case_number_${n} ... FAILED`).join("\n"),
+    71: "The self-hosted runner lost communication with the server.",
+  };
+  const jobs = { 8: [...Array.from({ length: 60 }, (_, i) => ({ id: 200 + i, conclusion: "success" })), { id: 70, conclusion: "failure", html_url: `${run(8)}/job/70` }] };
+  const { raised, read } = raising([
+    fold,
+    { ...fold, body: fold.body.replace("/7/job/70", "/8") },
+    { ...fold, body: fold.body.replace("job/70", "job/71") }, // a lost machine
+    { ...fold, body: fold.body.replace("testTypingSurvivesTheFold", "testAnotherThingAltogether") },
+    { ...fold, title: "Keep what was typed when the phone is folded" },
+    { ...fold, authorAssociation: "NONE" },
+    { ...fold, createdAt: iso(SINCE - 1) },
+    { ...fold, body: `\`store::tests::case_number_3\` in ${run(7)}/job/73` }, // many at once
+    { ...fold, body: `"a killed one is replaced" in ${run(7)}/job/74` },
+    { ...fold, authorAssociation: "CONTRIBUTOR", author: { ...person, login: "arimendelow" } }, // as a workflow's token sees it
+  ], { logs, jobs });
+  assert.deepEqual(raised(), [1, 2, 9, 10]);
+  assert.equal(read.length, 7);
+});
+
+test("failed tests are read from Apple's and Node's logs too", () => {
+  assert.deepEqual(failedIn([
+    "✘ Test \"Enter closes the menu\" recorded an issue at ReplayKitTests.swift:20:5: Expectation failed",
+    "✘ Test enterClosesTheMenuForGood() failed after 0.5 seconds with 1 issue.",
+    "✘ Test run with 5 tests failed after 1 second with 1 issue.",
+    "✖ a killed one is replaced on the next call (12.5ms)",
+  ].join("\n")).sort(), ["Enter closes the menu", "a killed one is replaced on the next call", "enterClosesTheMenuForGood"]);
 });

@@ -1,3 +1,4 @@
+import { titleFor } from "../red-main/slow-checks.mjs";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -1507,6 +1508,17 @@ test("a fix for something a person is hitting goes first at a restart, and an or
   assert.deepEqual(g.calls, ["out pr7", "front pr7"]);
 });
 
+test("a faster check keeps its place in the queue, though the slow-check finder labelled its issue `priority`", async () => {
+  const title = titleFor(".github/workflows/ci.yml");
+  const closes = github({ fixes: [fix(6, 50), fix(7, 56)], labelled: [], hit: [redMain([7], { title })], builds: [build(1, 0)] });
+  await main(nine, closes.deps);
+  assert.deepEqual(closes.calls, []);
+  const open = { 1: issue("| Check | Usually |", { title, labels: { nodes: [{ id: "L1", name: "priority" }] } }) };
+  const relates = github({ fixes: [fix(7, 56)], labelled: [], relating: [[says(7, "Relates to #1.")]], open, builds: [build(1, 0)] });
+  await main(nine, relates.deps);
+  assert.deepEqual(relates.calls, []);
+});
+
 test("a fix that only relates to an open issue a person is hitting goes first without a label", async () => {
   const hit = (extra = {}) => issue("They hear nothing.", { labels: { nodes: [{ id: "L0", name: "bug" }, { id: "L1", name: "priority" }] }, ...extra });
   const open = { 1: hit(), 2: issue("Nicer words", { labels: { nodes: [{ name: "bug" }] } }), 3: hit({ state: "CLOSED" }), 4: hit({ repository: { nameWithOwner: "ourostack/moved" } }), 5: hit({ id: "PR_5" }) };
@@ -1540,7 +1552,7 @@ test("the search for labelled pull requests and issues asks for `priority`", asy
   await main([], { ...g.deps, gql: (query, vars) => { asked.push(query); return g.deps.gql(query, vars); } });
   assert.match(asked[0], /labelled:search\(query:"[^"]* is:pr label:[^"\s]*\bpriority\b/);
   assert.match(asked[0], /reported:search\(query:"[^"]* is:issue in:title \\"main red\\""/);
-  assert.match(asked[0], /hit:search\(query:"[^"]* is:issue label:priority"/);
+  assert.match(asked[0], /hit:search\(query:"[^"]* is:issue label:priority linked:pr"/);
 });
 
 test("a read GitHub can't answer is tried at the next look; any other failure ends the run", async () => {

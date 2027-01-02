@@ -24,7 +24,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { standingWaits } from "../pr-clock/pr-clock.mjs";
-import { COMMITS_PAGE, UNSTARTED_MS, aboutRedMain, claimOn, claimsPath, inOrder, keptClaims, mayDecide, releasedClaims, waitOn } from "../pr-clock/red-owner.mjs";
+import { COMMITS_PAGE, UNSTARTED_MS, aboutRedMain, claimOn, claimsPath, filedForSlowChecks, inOrder, keptClaims, mayDecide, releasedClaims, waitOn } from "../pr-clock/red-owner.mjs";
 import { BUILDING, baseConflictChecker, isKnownClean } from "./base-conflicts.mjs";
 import { queueClashes } from "./queue-clashes.mjs";
 import { MARKER as OWN_TESTS_MARKER, UNSAY, onlyRanOutOfTime, removeOwnFailures } from "./own-tests.mjs";
@@ -115,7 +115,7 @@ const labelled = (it, names) => (it.labels?.nodes ?? []).some((l) => names.inclu
 // The kinds that go first under agents/prs-merge-within-30-minutes.md, "A fix for the queue or a red main goes first".
 // GitHub gives null for a linked issue this app may not read.
 export const isUrgent = (pr) => labelled(pr, URGENT)
-  || (pr.closingIssuesReferences?.nodes ?? []).some((issue) => issue && (aboutRedMain(issue) || labelled(issue, ["priority"])));
+  || (pr.closingIssuesReferences?.nodes ?? []).some((issue) => issue && (aboutRedMain(issue) || (labelled(issue, ["priority"]) && !filedForSlowChecks(issue))));
 const headCommit = (pr) => pr.commits?.nodes?.[0]?.commit;
 const isOverdue = (pr, now) => now - Date.parse(headCommit(pr)?.committedDate) >= TURN_MS;
 const waitsForReview = (pr) => ["REVIEW_REQUIRED", "CHANGES_REQUESTED"].includes(pr.reviewDecision)
@@ -1470,10 +1470,11 @@ const settlesItself = (pr) => isDependabot(pr) || pr.author?.login === "ouro-cur
 const isShutOut = (pr) => !settlesItself(pr) && !pr.isDraft && !pr.isInMergeQueue && Boolean(pr.autoMergeRequest && pr.mergeQueue) && !standingWaits(pr).length;
 
 // When its writer last did something to it: a push, or turning auto-merge on, if it wasn't the keeper that turned it on.
-function touchedAt(pr) {
-  const armed = (pr.lastArmed?.nodes ?? []).findLast((e) => e?.actor?.login !== KEEPER);
-  return Math.max(pushedAt(pr), Date.parse(armed?.createdAt) || 0);
-}
+const armedAt = (pr) => Date.parse((pr.lastArmed?.nodes ?? []).findLast((e) => e?.actor?.login !== KEEPER)?.createdAt) || 0;
+const touchedAt = (pr) => Math.max(pushedAt(pr), armedAt(pr));
+// Nobody is behind a push that settle.mjs made, so it starts no hour (ourostack/ouroboros#6553).
+const isScripts = (pr) => SETTLED_MARK.exec(keeperSaid(pr, SETTLED_MARK).at(-1)?.body)?.[1] === headCommit(pr)?.oid;
+const writerTouchedAt = (pr) => isScripts(pr) ? armedAt(pr) : touchedAt(pr);
 
 // The last claim on the PR itself that a worker released, if nobody has claimed it, pushed or turned auto-merge on since: that worker is gone.
 // settle.mjs's own claim says nothing about its writer, nor does one that was only looking for a worker and found none. `kept` are the
@@ -1482,14 +1483,14 @@ function leftBy(pr, kept = () => []) {
   const said = inOrder([...comments(pr), ...kept()]);
   if (claimOn(said)) return null;
   const last = releasedClaims(said).findLast((claim) => claim.session !== SETTLER && !claim.unstarted);
-  return last?.at > touchedAt(pr) ? last : null;
+  return last?.at > writerTouchedAt(pr) ? last : null;
 }
 
 // What was said while that worker had it came from them or reached them before they left. Our agents share one account, so another account
 // is how somebody else shows.
 const isTheirs = (comment, left) => Boolean(left.login) && comment.author?.login === left.login && Date.parse(comment.createdAt) >= left.since && Date.parse(comment.createdAt) <= left.at;
 
-const isQuiet = (pr, now, kept) => now - touchedAt(pr) >= QUIET_MS || Boolean(leftBy(pr, kept));
+const isQuiet = (pr, now, kept) => now - writerTouchedAt(pr) >= QUIET_MS || Boolean(leftBy(pr, kept));
 
 // When the queue dropped it, unless it has been back since.
 function droppedAt(pr) {

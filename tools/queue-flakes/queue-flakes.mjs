@@ -12,13 +12,22 @@
 //              have repaired it. Containing the failed commit proves nothing on its own, so they are listed.
 // A pull request's run gets neither, since its own change may be what makes the test fail sometimes. So it never counts as known to
 // fail by chance in tools/rearm-merges.
+// A job can pass without testing anything, when it starts by asking whether the build's change needs it. So a pass counts only if
+// the step that failed ran in it.
 // Nothing is recorded when no later build passed, or when the pull request's own change differs in the build that passed.
+//
+// Then it labels the open issues about tests known to come and go `priority`, so that somebody starts on them before they fail main:
+// without a label they wait behind hundreds of others (#1534). It goes by its own records, and by an issue somebody here filed in the
+// time it looks at, whose title is about a test and which names it and links a run whose log says it failed. A lost or broken
+// machine names no test, and many tests failing together once are more likely one fault, so neither counts.
 //
 // Needs GH_TOKEN. READ_TOKEN, when set, does the reading, since the app that writes issues may not read job logs.
 
 import { execFileSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
-import { CHANCE, OWN_TESTS_QUEUES, RECORD, isTest, jobLog, mentions, plain, testId, whatFailed } from "../rearm-merges/own-tests.mjs";
+import { CHANCE, OWN_TESTS_QUEUES, RECORD, asRecorded, isTest, jobLog, mentions, plain, testId, whatFailed } from "../rearm-merges/own-tests.mjs";
+import { aboutRedMain, mayDecide } from "../pr-clock/red-owner.mjs";
+import { namedTests } from "../rearm-merges/named-tests.mjs";
 import { TRANSIENT_TEXT } from "../infra/infra.mjs";
 
 const OWNER = "ourostack";
@@ -34,6 +43,13 @@ const FILES_SHOWN = 15;
 // A shorter last part of a test's name, such as `works`, would match any issue that uses the word.
 const BARE_NAME = 25;
 const FAILED = new Set(["failure", "timed_out"]);
+const PRIORITY = "priority";
+// On 31 December one fault in ouro-ui failed 14 tests in one job, and each got an issue.
+const TOGETHER = 4;
+// Failed jobs read for one issue.
+const JOBS_READ = 4;
+// How a person titles an issue about a test that comes and goes. Many others name a test too, such as one that plans it.
+const ABOUT_A_TEST = /\btest|\bflak|\bby chance\b|\b(?:sometimes|once|now and then)\b/i;
 const QUEUE_BRANCH = /^gh-readonly-queue\/(.+)\/pr-(\d+)-([0-9a-f]{40})$/;
 const said = (error) => plain(String(error.stderr || error.message).trim());
 // GitHub's own trouble, and an allowance that's used up: the next run does the same work.
@@ -78,7 +94,7 @@ export function runsFor(api, repo, event, from, to) {
 // What one look at a repository asks more than once.
 function reader(api, repo) {
   const once = (cache, key, read) => (cache.has(key) ? cache.get(key) : cache.set(key, read()).get(key));
-  const jobs = new Map(), compares = new Map(), rules = new Map();
+  const jobs = new Map(), steps = new Map(), compares = new Map(), rules = new Map();
   const required = (branch) => once(rules, branch, () => new Set(api.get(`repos/${repo}/rules/branches/${branch}?per_page=100`)
     .filter((r) => r.type === "required_status_checks").flatMap((r) => r.parameters.required_status_checks.map((c) => c.context))));
   return {
@@ -114,6 +130,7 @@ function reader(api, repo) {
         return !j.started_at || (!seen.has(key) && seen.add(key));
       });
     }),
+    steps: (job) => once(steps, job.id, () => api.get(`repos/${repo}/actions/jobs/${job.id}`).steps ?? []),
     compare: (base, head) => once(compares, `${base}...${head}`, () => api.get(`repos/${repo}/compare/${base}...${head}?per_page=1`)),
     required,
   };
@@ -163,7 +180,11 @@ export function laterBuilds(builds) {
 // Whether a failed job later passed with nothing repaired: { kind, url, pullRequest, changed }, or null. `later` is what
 // laterBuilds found for the run.
 export function verdict(read, later, run, job) {
-  const passed = (jobs) => jobs.find((j) => j.name === job.name && j.conclusion === "success");
+  const ranIt = (pass) => {
+    const failed = read.steps(job).filter((s) => FAILED.has(s.conclusion)).map((s) => s.name);
+    return !failed.length || read.steps(pass).some((s) => failed.includes(s.name) && s.conclusion === "success");
+  };
+  const passed = (jobs) => jobs.find((j) => j.name === job.name && j.conclusion === "success" && ranIt(j));
   const again = passed(read.jobs(run).filter((j) => j.run_attempt > job.run_attempt));
   if (again) return { kind: "chance", url: again.html_url, at: again.completed_at };
   for (const { build } of later.filter((l) => l.sameTree)) {
@@ -324,6 +345,103 @@ export function lookAt(api, repo, { since, now, queue = true, dryRun = false, lo
   return done;
 }
 
+// The failed tests a log names, as people write them: whatFailed's, and those of XCTest, Swift Testing and node:test.
+export function failedIn(log) {
+  const desk = [...log.matchAll(/^(?:\S+Z )?not ok: (.+?)\r?$/gm)].map((m) => m[1]); // desk's own runner
+  const swift = [...log.matchAll(/✘ Test (?:"(.+?)"|(\w+)\(.*?\)) (?:failed|recorded an issue)/g)].map((m) => m[1] ?? m[2]);
+  return [...new Set([...testsIn(log), ...namedTests(log).flatMap(({ failed }) => [...failed]).map((name) => /^-\[\S+ (\w+)\]$/.exec(name)?.[1] ?? name), ...swift, ...desk])];
+}
+
+const TO_LABEL = `query($owner:String!,$name:String!,$after:String,$since:DateTime){repository(owner:$owner,name:$name){label(name:"${PRIORITY}"){id}
+  issues(first:50,after:$after,states:OPEN,filterBy:{since:$since}){pageInfo{hasNextPage endCursor} nodes{number title body createdAt author{__typename login} authorAssociation
+    labels(first:50){nodes{name}} timelineItems(last:50,itemTypes:[LABELED_EVENT]){nodes{... on LabeledEvent{label{name}}}}
+    comments(last:100){nodes{body author{__typename}}}}}}}`;
+
+// Whether an issue is about a test: by its whole name, or a long last part written alone.
+function naming(issue, test) {
+  const text = asRecorded(`${issue.title}\n${issue.body}`), whole = asRecorded(test), bare = whole.split("::").at(-1);
+  return mentions(text, whole) || (bare.length >= BARE_NAME && mentions(text, bare));
+}
+
+// Whether the recorder saw this issue's test fail and pass: by itself or nearly, or in more than one job. It also puts a record on a
+// person's issue that only names the test in a comment, so there the issue itself has to name it. One that names it and isn't titled as
+// being about a test may only plan it, so it takes two.
+function comesAndGoes(issue, titled) {
+  const byBot = (t) => t.author?.__typename === "Bot";
+  const records = [issue, ...issue.comments.nodes].filter((t) => byBot(t) && (byBot(issue) || naming(issue, /^- Test: `(.+)`$/m.exec(t.body)?.[1] ?? "no name")))
+    .flatMap((t) => [...(t.body ?? "").matchAll(RECORD)]);
+  return (titled && records.some((m) => Number(m[3]) < TOGETHER)) || new Set(records.map((m) => m[1])).size > 1;
+}
+
+// The jobs that failed in any attempt of a run, until there are enough to read.
+function failedOf(api, repo, run) {
+  const failed = [];
+  for (let page = 1, seen = 0; failed.length < JOBS_READ; page++) {
+    const got = gone(() => api.get(`repos/${repo}/actions/runs/${run}/jobs?filter=all&per_page=50&page=${page}`));
+    if (!got?.jobs.length) break;
+    failed.push(...got.jobs.filter((j) => FAILED.has(j.conclusion)));
+    if ((seen += got.jobs.length) >= got.total_count) break;
+  }
+  return failed;
+}
+
+// Whether a run the issue links failed a test that the issue names, by itself or nearly.
+function namesAFailure(api, issue) {
+  const text = `${issue.title}\n${issue.body}`;
+  const jobs = new Map();
+  for (const [, repo, run, job] of text.matchAll(/github\.com\/(ourostack\/[\w.-]+)\/actions\/runs\/(\d+)(?:\/attempts\/\d+)?(?:\/job\/(\d+))?/g)) {
+    if (jobs.size >= JOBS_READ) break;
+    if (job) jobs.set(job, `https://github.com/${repo}/actions/runs/${run}/job/${job}`);
+    else for (const j of failedOf(api, repo, run)) jobs.set(String(j.id), j.html_url);
+  }
+  return [...jobs.values()].slice(0, JOBS_READ).some((url) => {
+    const failed = failedIn(gone(() => api.log(url)) ?? "");
+    return failed.length < TOGETHER && failed.some((test) => naming(issue, test));
+  });
+}
+function gone(read) {
+  try {
+    return read();
+  } catch (error) {
+    if (!/HTTP (404|410)/.test(error.message)) throw error;
+  }
+}
+
+// Labels what's known to come and go. Once: where somebody took the label off, it stays off. Returns the issues' numbers.
+export function raise(api, repo, { since, dryRun = false, log = console.log, warn = log }) {
+  const [owner, name] = repo.split("/");
+  const raised = [];
+  let exists;
+  for (let after = {}; ;) {
+    const { label, issues } = api.graphql(TO_LABEL, { owner, name, since: iso(since), ...after }).repository;
+    exists ??= Boolean(label);
+    for (const issue of issues.nodes) {
+      const had = [...issue.labels.nodes, ...issue.timelineItems.nodes.map((e) => e.label)].map((l) => l?.name);
+      if (had.includes(PRIORITY) || aboutRedMain(issue)) continue; // a red main already goes ahead of `priority`
+      const person = issue.author?.__typename !== "Bot";
+      if (person && !mayDecide(issue)) continue;
+      const titled = !person || ABOUT_A_TEST.test(issue.title);
+      const filed = person && titled && Date.parse(issue.createdAt) >= since;
+      try {
+        if (!comesAndGoes(issue, titled) && !(filed && namesAFailure(api, issue))) continue;
+      } catch (error) {
+        if (usedUp(error)) throw error;
+        warn(`::warning::${repo} #${issue.number}: ${said(error)}`);
+        continue;
+      }
+      if (!dryRun) {
+        if (!exists) api.post(`repos/${repo}/labels`, { name: PRIORITY, description: "Somebody is waiting for this now", color: "8250df" });
+        exists = true;
+        api.post(`repos/${repo}/issues/${issue.number}/labels`, { labels: [PRIORITY] });
+      }
+      raised.push(issue.number);
+      log(`${repo}: #${issue.number} ${dryRun ? "would get" : "got"} \`${PRIORITY}\`: ${plain(issue.title)}`);
+    }
+    if (!issues.pageInfo.hasNextPage) return raised;
+    after = { after: issues.pageInfo.endCursor };
+  }
+}
+
 export function gh(env = process.env) {
   let calls = 0;
   const call = (args, token, input) => {
@@ -365,6 +483,7 @@ export function main(argv, api = gh(), { now = Date.now(), log = console.log, wa
       count += done.length;
       failed ||= Boolean(done.failed);
     });
+    attempt(`${repo}, labelling`, () => raise(api, repo, { since, dryRun, log, warn }));
   }
   log(`${count} ${dryRun ? "to record" : "recorded"}${api.calls ? `, after ${api.calls()} calls to GitHub` : ""}`);
   return failed ? 1 : 0;
