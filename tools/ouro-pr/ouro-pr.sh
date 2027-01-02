@@ -129,7 +129,11 @@ briefly() (
   (sleep "$seconds"; kill -KILL -- "-$group") >/dev/null 3>&- &
   watcher=$!
   set +m
-  wait "$group"
+  local got=0
+  wait "$group" || got=$?
+  # bash 3.2 runs no EXIT trap here when this is called from one, as when a claim is let go: each look then lasted all of $seconds (#1508).
+  end_both; trap - EXIT
+  exit "$got"
 )
 
 # A copy saved in a clone never updates, and an old one keeps old rules: one without the claims lint opened pull
