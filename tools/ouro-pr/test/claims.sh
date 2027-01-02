@@ -969,14 +969,21 @@ settles() { local i; for i in $(seq 40); do [ "$(standing)" = "$1" ] && break; s
 new_issue; starter 'kill -KILL $PPID; sleep 2'
 expect 137 "a run that is killed while its worker starts" start a-1
 same "lets go all the same" "free released-by" "$(settles "free released-by")"
-same "and says how it ended" 1 "$(github log -1 --format=%B refs/ouro-claims/7 | grep -c 'no worker has claimed this. The command that starts one ended with exit 137')"
+same "and says how it ended" 1 "$(github log -1 --format=%B refs/ouro-claims/7 | grep -c 'no worker has claimed this. The run was killed while the command that starts one ran\.')"
 new_issue; starter "$worker_claims claim $ISSUE --as a-1 >/dev/null 2>&1; kill -KILL \$PPID; sleep 2"
 expect 137 "one that is killed once its worker is up" start a-1
 sleep 6; same "leaves the worker its claim" "claimed a-1 building this now" "$(standing) $(says_now)"
 new_issue; starter '(sleep 3; kill -KILL $PPID) >/dev/null 2>&1 &'
 expect 137 "a run that is killed while it waits for the worker" soon 600
 same "lets go too" "free released-by" "$(settles "free released-by")"
-same "and says that the start had succeeded" 1 "$(github log -1 --format=%B refs/ouro-claims/7 | grep -c 'succeeded, but the run was stopped before a worker had claimed')"
+same "and says that the start had succeeded" 1 "$(github log -1 --format=%B refs/ouro-claims/7 | grep -c 'killed after the command that starts one had succeeded')"
+printf '#!/bin/sh\necho $$ >"%s"\nexec bash "%s" "$@"\n' "$work/stub/pid" "$script" >"$work/main"
+new_issue; starter "touch '$work/stub/then'"; echo "kill -KILL \$(cat '$work/stub/pid')" >"$work/stub/meanwhile"
+OURO_PR_LET_GO_WAIT=2 script=$work/main start_waiting a-1 >"$work/out" 2>&1; got=$?
+same "a run that is killed while GitHub takes its claim starts nobody and lets go" "137 free released-by nobody" "$got $(settles "free released-by") $(started)"
+new_issue; in_ref "$(hand_out a-1)" 1; starter "exit 0"
+expect 2 "a name that already has a claim starts nobody" start a-1
+sleep 2; same "and that claim is left alone" "claimed a-1 1" "$(standing) $(commits)"
 new_issue; starter "exit 3"; : >"$work/stub/sleeps"
 expect 3 "a run that ends by itself" start a-1
 same "leaves nothing watching" "" "$(while read -r pid; do ! kill -0 "$pid" 2>/dev/null || echo "$pid"; done <"$work/stub/sleeps")"
