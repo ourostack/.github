@@ -185,7 +185,7 @@ for how in "--stay-for 12" ""; do
   check "and changes nothing" lacks "--method PATCH"
   check "in the queue" lacks "dequeuePullRequest"
 done
-for fine in "OWNER|No longer waiting: read. <!-- ouro-hold-ended: 102 -->" stays; do
+for fine in $'OWNER|No longer waiting: read.\n\n<!-- ouro-hold-ended: 102 -->' stays; do
   in_queue
   if [ "$fine" = stays ]; then waiting_pr "OWNER|$left" "$other $stays"; else waiting_pr "OWNER|$left" "$other" "$fine"; fi
   expect 0 "it is once that has ended or stays too" wait5 "$left" --hold 101 --stay-for 12
@@ -229,7 +229,7 @@ check "in its own comment" logged "--method PATCH repos/ourostack/example/issues
 check "which no longer says it's queued" lacks "It was left in the merge queue"
 
 # Out of the queue, no standing wait says it's in one.
-in_queue; waiting_pr "OWNER|$left" "OWNER|Waiting on a reader, because nobody read it" "OWNER|Waiting on $flaky <!-- ouro-stays -->" "OWNER|No longer waiting: it merged. <!-- ouro-hold-ended: 103 -->"
+in_queue; waiting_pr "OWNER|$left" "OWNER|Waiting on a reader, because nobody read it" "OWNER|Waiting on $flaky <!-- ouro-stays -->" $'OWNER|No longer waiting: it merged.\n\n<!-- ouro-hold-ended: 103 -->'
 expect 0 "the printed way out takes it out" wait5 "a fix, because it deletes the wrong folder" --take-out
 check "and the earlier wait is corrected" logged "--method PATCH repos/ourostack/example/issues/comments/101"
 check "it says it left" logged "It left the merge queue after this was written."
