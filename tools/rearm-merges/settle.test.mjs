@@ -124,6 +124,20 @@ test("a dropped pull request nobody has is claimed, tried, pushed on its own bra
   assert.ok(wrote[0].includes(`<!-- ouro-settled: ${settled} -->`), "and what the script made");
 });
 
+test("one the script settled that conflicts again is free at once, because nobody is behind that push", () => {
+  const made = "c".repeat(40), keeper = { login: "ouro-merge-keeper" };
+  const note = { author: keeper, createdAt: ago(0.5), body: `Settled.\n\n<!-- ouro-settled: ${made} -->` };
+  const free = (more, head = made) => mayTryToSettle(pull(head, { comments: { totalCount: 1, nodes: [note] }, commits: { nodes: [{ commit: { oid: head, committedDate: ago(0.6) } }] }, forcePushed: { nodes: [{ createdAt: ago(0.5) }] }, ...more }), now);
+  assert.equal(free(), true);
+  assert.equal(free({}, "d".repeat(40)), false, "somebody pushed since");
+  assert.equal(free({ comments: { totalCount: 0, nodes: [] } }), false, "the push wasn't the script's");
+  assert.equal(free({ lastArmed: { nodes: [{ createdAt: ago(0.3), actor: { login: "somebody" } }] } }), false, "somebody turned auto-merge on since");
+  // A worker who turned it on and left is still gone after the script's push.
+  const said = (body, hours) => ({ author: { login: "somebody" }, authorAssociation: "MEMBER", body, createdAt: ago(hours) });
+  const left = [said("Claimed by lane-a: building this now.\n\n<!-- ouro-claim: lane-a -->", 0.9), said("Released by lane-a: pushed.\n\n<!-- ouro-claim-release: lane-a -->", 0.7)];
+  assert.equal(free({ comments: { totalCount: 3, nodes: [...left, note] }, lastArmed: { nodes: [{ createdAt: ago(0.8), actor: { login: "somebody" } }] } }), true);
+});
+
 test("one that main has moved against while it was tested isn't pushed, and is tried once more", () => {
   const after = (path, text) => {
     const at = setUp(apart);
@@ -283,7 +297,7 @@ test("one just pushed is tried once its worker has released it, and not again af
   assert.equal(tried().picked.length, 1);
   say(releaseText(at.head, "no 2", "it doesn't compile."));
   assert.match(tried().said, /a script tried it and couldn't/);
-  // The script's own push is a touch too, and only its own release follows that.
+  // A push after that is somebody's, and the script's own release doesn't say they left.
   const pushed = { ...pr, forcePushed: { nodes: [{ createdAt: new Date(Date.now() + 2_000).toISOString() }] } };
   assert.match(look(at, pushed, { now: Date.now() + 5_000 }).said, /^0 are out/);
 });
