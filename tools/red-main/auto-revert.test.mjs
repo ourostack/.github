@@ -9,7 +9,7 @@ import {
   pruneVerify,
   CONFIG, OutOfDate, REPORT_MARKER, UNKNOWN_MARKER, unknownIssue, unknownTitle, SUSPECT_MARKER, reportLines, takesFiles, earnedOf, commentOnly, codeBlame, analyse, envFor, ghError, check, classifyFailure, culprit, culprits, decide, distances, fixLanded, unfixed, otherSuspects, fixPrOpen, ignored, main, report, reportTitle,
   KNOWN_MARKER, MAX_PAGES, FLAKE_MARKER, graphqlData, passedIn, verifyBranch, codeNames, gateStep, isGate, skipsOncePassed, isJob, jobBlocks, jobNeeds, isRateLimit, resetIn, untilReset, flakeIssue, reproducedNow, otherTestsOnly, earlierReds, evidence, jobKey, knownBefore, laterPass, loneCleared, ciOnlyCleared, messageNamed, openFlakes, softJob, softJobs, markPartial, mentions, parseLog, parseLog1e, parseNotes, PARSE_VERSION, LIST_FRESH_MS, HIDDEN_FRESH_MS, HIDDEN_READS, HIDDEN_KEPT_MS, HIDDEN_SCAN_MS, PAGE, mayRerun, readHistory, references, revertOf, prefetchJobs, runFailures, runJobs, scannedDirs, settledBy, stepBlock, textNamed, verdicts, withoutJobs, pinned } from "./auto-revert.mjs";
-import { rerunFailed, probeRuns, forgetProbes, verifyRefs, forgetVerifyRefs, overFaults, transport, suspectIssue, postKnown, getTagged, endpointOf, waitingFor } from "./auto-revert.mjs";
+import { closeReports, rerunFailed, probeRuns, forgetProbes, verifyRefs, forgetVerifyRefs, overFaults, transport, suspectIssue, postKnown, getTagged, endpointOf, waitingFor } from "./auto-revert.mjs";
 import { bisectBranch, branchFiles, causeBranch, causeGen, causeOf, causePrefix, causeRepeats, causeVerdict, causeWf, dispatchAt, dispatchCause, dispatchScan, dispatchVerify, namedFiles, namedJobs } from "./auto-revert.mjs";
 
 // A cause branch this tool made, without its generation (each one it makes carries one: asserted), so a test reads which index
@@ -6820,6 +6820,94 @@ test("main: a report GitHub made without its labels is opened once; a green run 
     assert.ok(w.comments["1"][0].body.includes(green.html_url));
     assert.equal((await tickOf(w, cache)).calls["GET issues"], undefined, "read once per green run");
   });
+});
+
+test("the main tick retires a report independently of unrelated workflow failures (#1282)", async () => {
+  await inTmp(async (dir) => {
+    const world = tandemMain();
+    const red = world.ci.find((r) => r.head_sha === sha("b"));
+    red.html_url = `https://github.com/ourostack/flow-review/actions/runs/${red.id}`;
+    const xs = [{ failure: { key: "job lint :: npm test", job: "lint", step: "npm test" }, first: red, confirmed: true }];
+    const issue = { number: 501, title: reportTitle(7, red), body: [`Main's \`ci\` is red.`, ...reportLines({ pr: 7, failures: xs }), REPORT_MARKER].join("\n"), labels: [] };
+    const w = tickWorld({ ...world, repo: "ourostack/flow-review", issues: [issue] });
+    const tick = await tickOf(w, join(dir, "c.json"));
+    assert.ok(w.writes.some(([method, path]) => method === "PATCH" && path === "/issues/501"), tick.lines.join("\n"));
+    assert.ok(w.comments["501"][0].body.includes(world.ci[0].html_url));
+    assert.equal(world.ci[0].conclusion, "failure");
+    assert.ok(!w.issues.some((i) => i.number === 501), "the open-issue list used by the PR clock no longer offers this report");
+  });
+});
+
+test("a report closes when all its failures passed in later main runs, while the workflow is still red (#1282)", async () => {
+  const red = run({ head_branch: "main", head_sha: sha("b") });
+  red.html_url = `https://github.com/o/r/actions/runs/${red.id}`;
+  const firstPass = run({ head_branch: "main", head_sha: sha("u") });
+  const lastPass = run({ head_branch: "main", head_sha: sha("n") });
+  const failure = (name) => ({ key: `test/${name}.test.ts :: ${name} works`, test: `${name} works`, file: `test/${name}.test.ts`, job: "tests", jobs: ["tests"] });
+  const xs = ["x", "z"].map((name) => ({ failure: failure(name), first: red, confirmed: true, runs: 2 }));
+  const record = (rs) => `<!-- red-main failures: ${JSON.stringify({ run: red, failures: rs.map((x) => x.failure), more: 0 })} -->`;
+  const body = (rs, structured) => [`Main's \`ci\` is red ([run](${red.html_url})).`, ...reportLines({ pr: 11, failures: rs }), REPORT_MARKER, structured ? record(rs) : ""].join("\n");
+  // Old prose and new records both include failures added by the tool's later comments.
+  for (const structured of [false, true]) {
+    const issue = { number: 501, title: reportTitle(11, red), body: body(xs.slice(0, 1), structured) };
+    const a = fakeGitHub([lastPass, firstPass, red], {
+      "job:201": ["ok 1 - x works"],
+      "job:202": ["ok 1 - z works"],
+    }, {
+      issues: [issue],
+      comments: [{ body: body(xs.slice(1), structured) }],
+      jobsOf: {
+        [firstPass.id]: [{ id: 201, name: "tests", status: "completed", conclusion: "success" }],
+        [lastPass.id]: [{ id: 202, name: "tests", status: "completed", conclusion: "success" }, { id: 203, name: "other", status: "completed", conclusion: "failure" }],
+      },
+    });
+    const log = [];
+    await closeReports("o/r", { runs: [lastPass, firstPass, red], apply: true, a, cache: {}, log: (s) => log.push(s) });
+    const closed = a.calls.filter(([method]) => method === "patch");
+    assert.deepEqual(closed, [["patch", "/repos/o/r/issues/501", { state: "closed", state_reason: "completed" }]], log.join("\n"));
+    const comment = a.calls.find(([method]) => method === "post");
+    assert.ok(comment[2].body.includes(firstPass.html_url));
+    assert.ok(comment[2].body.includes(lastPass.html_url));
+    assert.equal(lastPass.conclusion, "failure");
+  }
+});
+
+test("a report stays open for an unseen, skipped, cancelled or unreadable failure, and never trusts another branch (#1282)", async () => {
+  const red = run({ head_branch: "main", head_sha: sha("b") });
+  red.html_url = `https://github.com/o/r/actions/runs/${red.id}`;
+  const newer = run({ head_branch: "main", head_sha: sha("n") });
+  const xs = ["x", "z"].map((name) => ({ failure: { key: `${name} works`, test: `${name} works`, job: "tests", jobs: ["tests"] }, first: red, confirmed: true }));
+  const body = [`Main's \`ci\` is red.`, ...reportLines({ pr: 11, failures: xs }), REPORT_MARKER].join("\n");
+  const issue = { number: 501, title: reportTitle(11, red), body };
+  for (const [conclusion, log] of [["success", ["ok 1 - x works"]], ["skipped", ["ok 1 - x works", "ok 2 - z works"]], ["cancelled", ["ok 1 - x works", "ok 2 - z works"]], ["success", ["ok 1 - x works", "ok 2 - z works # SKIP"]]]) {
+    const a = fakeGitHub([newer, red], { "job:201": log }, { issues: [issue], jobsOf: { [newer.id]: [{ id: 201, name: "tests", status: "completed", conclusion }] } });
+    const lines = [];
+    await closeReports("o/r", { runs: [newer, red], apply: true, a, log: (s) => lines.push(s) });
+    assert.deepEqual(a.calls.filter(([method]) => ["post", "patch"].includes(method)), [], lines.join("\n"));
+    if (conclusion === "success") assert.match(lines.join("\n"), /stays open.*z works.*passed since:.*x works/);
+  }
+  for (const over of [{ head_branch: "probe/check" }, { event: "workflow_dispatch" }, { name: "other ci" }]) {
+    const a = fakeGitHub([{ ...red, ...over }, newer], {}, { issues: [issue] });
+    await closeReports("o/r", { runs: [newer], apply: true, a, log() {} });
+    assert.deepEqual(a.calls.filter(([method]) => ["post", "patch"].includes(method)), []);
+  }
+  const a = fakeGitHub([newer, red], {}, { issues: [issue] });
+  a.lines = () => (async function* () { throw new Error("HTTP 503"); })();
+  await closeReports("o/r", { runs: [newer, red], apply: true, a, log() {} });
+  assert.deepEqual(a.calls.filter(([method]) => ["post", "patch"].includes(method)), []);
+});
+
+test("reports with truncated or malformed evidence stay open; dry runs write nothing (#1282)", async () => {
+  const red = run({ head_branch: "main", head_sha: sha("b") });
+  red.html_url = `https://github.com/o/r/actions/runs/${red.id}`;
+  const newer = run({ head_branch: "main", head_sha: sha("n") });
+  const x = { failure: { key: "job tests :: npm test", job: "tests", step: "npm test" }, first: red, confirmed: true };
+  const body = [`Main's \`ci\` is red.`, ...reportLines({ pr: 11, failures: [x] }), REPORT_MARKER].join("\n");
+  for (const extra of ["", "\nAnd 1 more, in the runs above.", '\n<!-- red-main failures: {"run": -->', "\n- a failure that can't be read"]) {
+    const a = fakeGitHub([newer, red], {}, { issues: [{ number: 501, title: reportTitle(11, red), body: body + extra }] });
+    await closeReports("o/r", { runs: [newer, red], apply: Boolean(extra), a, log() {} });
+    assert.deepEqual(a.calls.filter(([method]) => ["post", "patch"].includes(method)), []);
+  }
 });
 
 test("tick spend (#583): a green main reads its verify branches until a read finds none, then again after LIST_FRESH_MS", async () => {

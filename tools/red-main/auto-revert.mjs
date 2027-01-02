@@ -103,7 +103,8 @@
 // found by its cause check), its job and file, the runs it failed and passed in, and how to fix it forward, and one open
 // issue labelled fixes-main and with its lane labels, assigned to its author, naming its commits' sessions when it has no
 // lane label. An open report for the culprit is never repeated, a closed one
-// only for a run it wasn't made for, at the commit that fixes it or later (#465), and a green run closes its workflow's (closeGreen). It opens
+// only for a run it wasn't made for, at the commit that fixes it or later (#465). A green run closes its workflow's (closeGreen),
+// and newer main runs that passed every listed failure close a report even while other faults keep the workflow red (closeReports). It opens
 // no revert, no revert branch and no proof run.
 // A failure that failed again with no culprit to report gets the workflow's one fixes-main issue for those (unknownIssue, #1086).
 // It prints the API calls it spent. Reads use READ_TOKEN when set (the caller's GITHUB_TOKEN, which can read Checks); a new issue
@@ -4350,7 +4351,7 @@ export async function report(repo, c, { run, minutes, apply, a = api, log = cons
     if (late.length) {
       log(`  adding to ${had.html_url ?? `#${had.number}`}: ${late.map((x) => x.failure.key).join(", ")}`);
       const which = late.every((x) => x.unproven) ? "is the likeliest cause" : "broke it";
-      const body = [`Main's \`${run.name}\` is red with more than this issue listed ([run](${run.html_url})), and #${c.pr} ${which}.`, ...reportLines({ ...c, failures: late }), "", `${REPORT_MARKER}.`, ...(had === nameless ? [recordOf(run, late)] : [])].join("\n");
+      const body = [`Main's \`${run.name}\` is red with more than this issue listed ([run](${run.html_url})), and #${c.pr} ${which}.`, ...reportLines({ ...c, failures: late }), "", recordOf(run, late), `${REPORT_MARKER}.`].join("\n");
       // Refused, it is said and kept as done, and one of unknown outcome is read for again, as the pull request's comment below.
       try {
         await a.post(`/repos/${repo}/issues/${had.number}/comments`, { body }, { made: commentSince(a, repo, had.number, Date.now(), REPORT_MARKER, run.html_url) });
@@ -4404,7 +4405,7 @@ export async function report(repo, c, { run, minutes, apply, a = api, log = cons
   const labels = ["fixes-main", ...(pr.labels ?? []).map((l) => l.name).filter((n) => LANE.test(n))];
   const sessions = labels.length > 1 || !src?.message ? [] : [...new Set([...String(await src.message(c.sha).catch(() => "")).matchAll(/^Session:[ \t]*(\S+)[ \t]*$/gim)].map((m) => m[1]))];
   const lane = sessions.length ? ["", `#${c.pr} has no \`lane:\` label; its commits name session${sessions.length > 1 ? "s" : ""} ${sessions.map((x) => `\`${x}\``).join(", ")}.`] : [];
-  const body = [`Main's \`${run.name}\` in ${repo} has been red for ${minutes} minutes ([run](${run.html_url})), and #${c.pr} ${broke}.`, ...lane, ...lines, "", fixIssue, "", `${REPORT_MARKER}.`].join("\n");
+  const body = [`Main's \`${run.name}\` in ${repo} has been red for ${minutes} minutes ([run](${run.html_url})), and #${c.pr} ${broke}.`, ...lane, ...lines, "", fixIssue, "", recordOf(run, c.failures), `${REPORT_MARKER}.`].join("\n");
   let made;
   const found = { made: openIssue(a, repo, title, REPORT_MARKER) };
   lists?.clear();
@@ -4447,7 +4448,7 @@ export const unknownTitle = (workflow) => `Main red: main's ${workflow} keeps fa
 const RECORD = "red-main failures: ";
 const linksRun = (text, id) => new RegExp(`/actions/runs/${id}(?![0-9])`).test(text);
 const recordOf = (run, xs) => {
-  const failures = xs.slice(0, REPORT_MAX).map(({ failure: f }) => ({ key: f.key, job: f.job, jobs: f.jobs, file: f.file, test: f.test, step: f.step, infra: f.infra, gate: f.gate }));
+  const failures = xs.slice(0, REPORT_MAX).map(({ failure: f }) => ({ key: f.key, job: f.job, jobs: f.jobs, file: f.file, test: f.test, step: f.step, infra: f.infra, gate: f.gate, unread: f.unread }));
   const { id, head_sha, run_number, created_at, workflow_id, name, path } = run;
   // Escaped, so a test's name can't end the comment.
   return `<!-- ${RECORD}${JSON.stringify({ run: { id, head_sha, run_number, created_at, workflow_id, name, path }, more: Math.max(0, xs.length - REPORT_MAX), failures }).replace(/[<>]/g, (c) => (c === "<" ? "\\u003c" : "\\u003e"))} -->`;
@@ -4458,6 +4459,85 @@ function recordsIn(text) {
     return [...text.matchAll(new RegExp(`^<!-- ${RECORD}(.+) -->$`, "gm"))].map((m) => JSON.parse(m[1]));
   } catch {
     return null;
+  }
+}
+
+// Older reports have no record: read only their generated failure bullets and the first-failed run, never their suggested fix.
+function reportRecords(repo, text) {
+  const out = [];
+  for (const section of text.split(/^(?=Main's `)/m).filter((s) => /^Main's `/.test(s))) {
+    const records = recordsIn(section);
+    if (!records) return null;
+    if (records.length) {
+      out.push(...records);
+      continue;
+    }
+    const workflow = /^Main's `([^`]+)`/.exec(section)[1];
+    let current = null;
+    for (const line of section.split("\n")) {
+      if (/^(?:First failed|First seen failing|Failed) at /.test(line)) {
+        const url = /https:\/\/github\.com\/([^/]+\/[^/]+)\/actions\/runs\/(\d+)/.exec(line);
+        if (!url || url[1] !== repo) return null;
+        current = { run: { id: Number(url[2]), name: workflow }, failures: [], more: 0 };
+        out.push(current);
+      } else if (line.startsWith("- ")) {
+        if (!current) return null;
+        const job = /^- job `([^`]+)`(?:, step "([^"]+)")?:/.exec(line);
+        const test = /^- `([^`]+)`(?: in `([^`]+)`| as a whole)?, job (`[^`]+`(?:, `[^`]+`)*):/.exec(line);
+        if (!job && !test) return null;
+        const jobs = test ? [...test[3].matchAll(/`([^`]+)`/g)].map((m) => m[1]) : [job[1]];
+        const file = test?.[2] ?? (test && line.startsWith(`- \`${test[1]}\` as a whole`) ? test[1] : null);
+        current.failures.push({ key: test ? `${file ?? ""} :: ${test[1]}` : `job ${job[1]} :: ${job[2] ?? ""}`, job: jobKey(jobs[0]), jobs, test: test?.[1], file, step: job?.[2], unread: line.includes(UNREAD) });
+      } else if (/^And \d+ more, in the runs above\.$/.test(line) || /^<!-- left out:/.test(line)) {
+        return null;
+      }
+    }
+  }
+  return out.length && out.every((r) => r.failures.length) ? out : null;
+}
+
+export async function closeReports(repo, { runs, order = null, apply, a = api, log = console.log, lists = null, cache = null }) {
+  const open = await openList(a, `/repos/${repo}/issues?state=open&per_page=100`, lists);
+  const mainRuns = runs.filter((r) => r.event === "push" && r.head_branch === "main");
+  for (const i of open.filter((i) => !i.pull_request && String(i.body ?? "").includes(REPORT_MARKER) && i.title.startsWith("Main red: #"))) {
+    const initial = recordsIn(String(i.body ?? ""));
+    if (initial?.some(({ run: red }) => red?.head_sha && !mainRuns.some((r) => wfKey(r) === wfKey(red) && r.head_sha !== red.head_sha && newestFirst(order)(r, red) < 0))) {
+      log(`  #${i.number} stays open: no newer main commit has run since its report`);
+      continue;
+    }
+    const records = reportRecords(repo, await reportText(repo, i, a));
+    let why = !records?.length ? "what it lists can't be read" : null;
+    const passed = [];
+    for (const { run: red, failures, more } of records ?? []) {
+      if (!red || !Number.isInteger(red.id) || more || !Array.isArray(failures) || !failures.length) {
+        why = "what it lists can't all be checked";
+        break;
+      }
+      const was = runs.find((r) => r.id === red.id) ?? await a.get(`/repos/${repo}/actions/runs/${red.id}`);
+      if (!isRun(was) || was.event !== "push" || was.head_branch !== "main" || was.name !== red.name) {
+        why = `run ${red.id} can't be placed on main in ${red.name}`;
+        break;
+      }
+      for (const f of failures) {
+        if (!f || typeof f.key !== "string" || typeof f.job !== "string" || f.unread) {
+          why = "a listed failure can't be read";
+          break;
+        }
+        const pass = await laterPass(repo, mainRuns, was, { ...f, gate: false }, { a, order, max: PASS_LOOK, cache, also: failures });
+        if (pass) passed.push({ failure: f, run: pass });
+        else why = `no newer main run has shown ${failureName(f)} passing`;
+      }
+    }
+    if (why) {
+      log(`  #${i.number} stays open: ${why}${passed.length ? `; passed since: ${passed.map(({ failure, run }) => `${failureName(failure)} (${run.html_url})`).join(", ")}` : ""}`);
+      continue;
+    }
+    const links = [...new Map(passed.map(({ run }) => [run.id, run])).values()].map((r) => `${r.html_url} (${short(r.head_sha)})`).join(", ");
+    log(`  ${apply ? "" : "would "}close #${i.number}: every listed failure ran and passed in ${links}`);
+    if (!apply) continue;
+    await a.post(`/repos/${repo}/issues/${i.number}/comments`, { body: `Every failure listed here has since run and passed: ${links}. Other failures in the workflow do not keep this report open.` });
+    lists?.clear();
+    await a.patch(`/repos/${repo}/issues/${i.number}`, { state: "closed", state_reason: "completed" });
   }
 }
 function unknownLines(xs) {
@@ -4899,6 +4979,11 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
       if (isRateLimit(e)) throw e;
       closed = false;
       return held(e, "closing its green workflows' issues") || log(`  could not close its green workflows' issues: ${e.message}`);
+    });
+    if (!asOf && red.length) await closeReports(repo, { runs, order, apply, a, log, lists: issueLists, cache }).catch((e) => {
+      if (isRateLimit(e)) throw e;
+      closed = false;
+      return held(e, "closing reports whose failures passed") || log(`  could not close reports whose failures passed: ${e.message}`);
     });
     if (!asOf) await closeUnknown(repo, vs.filter((v) => v.state === "green"), { runs, order, apply, a, log, lists: issueLists, cache, now }).catch((e) => {
       if (isRateLimit(e)) throw e;
