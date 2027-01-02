@@ -32,7 +32,7 @@ function unfenced(body) {
 }
 
 // From when a wait keeps a claim only by the rules below, as waits_strict_from in tools/ouro-pr/ouro-pr.sh. One written before keeps the time it had.
-const STRICT_FROM = Date.parse("2027-01-02T12:00:00Z");
+const STRICT_FROM = Date.parse("2027-01-02T18:00:00Z");
 const THING = /^waiting (?:for|on) (?:\[#\d+\]\()?(?:https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/(issues|pull|actions\/runs)\/|([\w.-]+\/[\w.-]+)?#)(\d+)(?=$|[\s).,;:])/i;
 const TIMED = /^waiting (?:for|on) (?:a (?:release|person|date)|something outside github): *\S/i;
 

@@ -104,6 +104,9 @@ same "a claim with no sign of life for two hours lapses" "lapsed a" "$(standing)
 in_ref "ouro-claim says $first"$'\n'"$(claimed a)"$'\n\n'"Waiting for a date: a push is due by then." 5
 same "text added to it since doesn't renew it" "lapsed a" "$(standing)"
 in_ref "ouro-claim says $first"$'\n'"$(claimed a)"$'\n\nWaiting for a date: a push is due by then.\nLook again by: 2027-01-16T00:00Z' 4
+same "text that says what it waits for doesn't bring it back" "lapsed a" "$(standing)"
+new_issue; in_ref "$(claimed a)" 130; first=$(tip)
+in_ref "ouro-claim says $first"$'\n'"$(claimed a)"$'\n\nWaiting for a date: a push is due by then.\nLook again by: 2027-01-16T00:00Z' 20
 same "text that says what it waits for, and until when, keeps it" "claimed a" "$(standing)"
 in_ref "ouro-claim says $first"$'\n'"$(claimed a)" 3
 same "until it's taken off again" "lapsed a" "$(standing)"
@@ -125,7 +128,7 @@ many() { # many <count>
   for ((i = 2; i <= $1; i++)); do
     text="ouro-claim says $first"$'\n'"$(claimed a)"
     if [ "$i" = "$1" ]; then text+=$'\n\nWaiting for a date: a push is due by then.\nLook again by: 2027-01-16T00:00Z'; fi
-    printf 'commit refs/ouro-claims/7\ncommitter alice <x@y> %s +0000\ndata %s\n%s\n' $((NOW - 60)) "${#text}" "$text"
+    printf 'commit refs/ouro-claims/7\ncommitter alice <x@y> %s +0000\ndata %s\n%s\n' $((NOW - 1200)) "${#text}" "$text"
     if [ "$i" = 2 ]; then printf 'from %s\n' "$first"; fi
   done | github fast-import --quiet
 }

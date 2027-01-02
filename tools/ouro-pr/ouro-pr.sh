@@ -785,7 +785,7 @@ claim_events() {
 }
 
 # From when a wait keeps a claim only by the rules below. One written before it keeps the time it had. Desk and tools/pr-clock/red-owner.mjs switch then too.
-waits_strict_from=1798891200 # 2027-01-02T12:00:00Z
+waits_strict_from=1798912800 # 2027-01-02T18:00:00Z
 # Those events with each "said" line made into a "waits" line when its claim really waits, on issue $2 of $1. A wait keeps a claim when its first line names
 # one thing: an issue, pull request or run, which counts while it's open and no later than its time, or a release, a person, a date or something outside
 # GitHub, which counts until its time. That's once: a later time counts only with a "Checked:" line the claim has never had, whoever it waits for. Otherwise a worker who has gone
