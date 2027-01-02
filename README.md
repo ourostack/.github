@@ -2,6 +2,26 @@
 
 Output of Slugger's runs for the change in when a claim runs out: #1517 and ourostack/desk#4915. Nothing here is code and it never merges. Each folder is one pair of commits: `.github`, then Desk.
 
+## cf068791-d321630e
+
+The pair of 2 January 2027, 13:10 UTC. .github `cf068791b3444610294a29e2435d8b45fa38563b`, Desk `d321630e5f4680166d560cd570b8e49323104897`, on slugger-mini.
+
+- `gate.txt`: `WHY=1 node live-claims.mjs <.github folder> <desk folder>`, script commit `a72fd83861510330d4e662c22b065a47c4bde50c`. Ended at 13:16:30 UTC: PASS. The whole output.
+
+## cf068791
+
+- `claims-says-cases.txt`: lines 1077 to 1322 of `tools/ouro-pr/test/claims.sh` from that commit, with the helpers they need, on slugger-mini with the bash 3.2 that comes with macOS: 126 passed, none failed. Both places that failed on `eaa4fb8c` are in it. The rest of the script was not run again.
+- Against `eaa4fb8c`: `ouro-pr.sh` differs only in the one read, used by `claim --says`, that lost a number on a Mac. The tests differ in a stricter check and one character. Main brought nothing into `ouro-pr.sh` or the PR clock.
+
+## real-claims-2-january
+
+`all.txt`: every real claim, read with main and with `eaa4fb8c`. This replaces `eaa4fb8c-41ba14ff/real-claims.txt`, which asked main only about the 281 that the new version didn't call free.
+
+- Result: none goes from claimed to free. One goes from claimed to run out, ourostack/desk#4710: claimed at 09:03:35, next push at 11:26:59, so it ran out at 11:03:35. One goes the other way, ourostack/poopalz#813, which was pushed to a pull request that has merged since. None was unread.
+- It counts for `cf068791`, because what decides who has a claim is the same there.
+- Commands: `python3 gather.py`, then `python3 list-all.py <eaa4fb8c's ouro-pr.sh> <main's ouro-pr.sh> <output folder>`. Both scripts are beside it.
+- Not covered: 613 claims kept in git whose issue is closed. It asks the claim tool (`status`), not Desk or the PR clock.
+
 ## eaa4fb8c
 
 .github `eaa4fb8c9298c463c92f0bfffcfa60e3d49b7683` by itself, not merged with main. This one doesn't read Desk.

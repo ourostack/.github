@@ -1,0 +1,131 @@
+sed: /tmp/ouro-waits-gxTw/one/tools/ouro-pr/test/.scratch-65864/stub/fetches: No such file or directory
+ok   a renewal keeps the claim, whatever its wait says
+ok   a wait taken out no longer counts
+ok   a comment's wait counts by the same words
+ok   and only by them
+ok   a wait with no one thing in it is written
+ok   and says how to write one that counts
+ok   an example of a wait in a code fence is written
+ok   and hears nothing of a wait
+ok   a wait with a time nobody can read is written
+ok   and says that the time can't be read
+ok   one that names a pull request is written
+ok   and hears nothing of that
+ok   its time is moved
+ok   and hears what a later time needs
+ok   with what was checked
+ok   it hears nothing
+ok   a date in the past is written
+ok   and says so
+ok   a time with no wait is written
+ok   and says what's missing
+ok   a wait for the issue itself is written
+ok   and says it's the issue itself
+ok   a wait for something that has ended
+ok   is told so
+ok   one for something that can't be read
+ok   is told that too
+ok   a time that has passed is moved
+ok   and hears that it takes a new line, not that #12 has ended
+ok   a time made earlier isn't made later again with nothing new
+ok   a wait that never counted holds nothing against a real one
+ok   "Waiting on a release: the next one" counts too
+ok   "Waiting on #12" counts too
+ok   "Waiting for #12 to merge, because this needs its change" counts too
+ok   "Waiting for a person: a reader, because nobody else has read it" counts too
+ok   but not for one's own worker
+ok   what was checked doesn't help without a later time
+ok   work keeps its own two hours when a wait ends before them
+ok   a wait from before the issue was lost holds nothing against the next one
+ok   nor does one that can't be read, when another has the issue
+ok   capitals in a run's link make no issue of it
+ok   an older wait keeps its time
+ok   and the two hours it had after it
+ok   but no more
+ok   moving it needs the new words
+ok   a push to the claimed pull request itself keeps the claim
+ok   and another session is refused it
+ok   an old push doesn't
+ok   so another session gets it
+ok   nor when b pushes while it claims
+ok   which keeps nothing in git
+ok   and says why
+ok   so b's push stays its last sign of life
+ok   a push by the merge keeper keeps nobody's claim
+ok   one by anybody else still does, before the keeper's
+ok   nor does one that is all there is
+ok   or after it
+ok   when the keeper made every push that was read, status doesn't say the claim lapsed
+ok   but that it's unknown
+ok   and a claim with only the keeper's push since goes to another session
+ok   a push after a claim ran out doesn't bring it back
+ok   so another session gets it
+ok   nor do several, a day later
+ok   a claim does, and then pushes count again
+ok   a push to the second while it stands counts, and so does what follows
+ok   as does one a minute before
+ok   but not one a minute late
+ok   when older pushes that weren't listed may have kept it, status doesn't say it lapsed
+ok   but it has when the newest is too old anyway
+ok   a push to a pull request that has closed since still counts, and so does what follows
+ok   by itself too
+ok   but not what came to its branch after it closed
+ok   but not one for something else
+ok   a holder whose pushes keep the claim adds notes
+ok   the same while it stands
+ok   and isn't told that it has run out
+ok   a late wait counts once its worker claims again
+ok   a wait moved after the claim ran out doesn't bring it back, in a git
+ok   nor does a first one
+ok   one moved while it still stood keeps it
+ok   and so do pushes, when the first came while an earlier wait kept it
+ok   but not when it came after that wait was taken out
+ok   a wait moved after the claim ran out doesn't bring it back, in a comment
+ok   nor does a first one
+ok   one moved while it still stood keeps it
+ok   and so do pushes, when the first came while an earlier wait kept it
+ok   but not when it came after that wait was taken out
+ok   what a wait named ended long before the next one, so that one brings nothing back, in a git
+ok   nor does a push, once its own time is over too
+ok   but it counts when that was still open
+ok   a time moved with nothing new within two hours doesn't count either, in a git
+ok   what a wait named ended long before the next one, so that one brings nothing back, in a comment
+ok   nor does a push, once its own time is over too
+ok   but it counts when that was still open
+ok   a time moved with nothing new within two hours doesn't count either, in a comment
+ok   a renewal's later wait isn't undone by an earlier text of the comment
+ok   a page whose oldest push is over two hours old leaves nothing open
+ok   texts that are missing matter no longer than the last edit
+ok   when GitHub doesn't give the earlier texts, status doesn't say it lapsed
+ok   a later Checked line doesn't make an earlier time count
+ok   a wait from before the rule, written after the claim ran out, until 07:00
+ok   a wait from before the rule, written after the claim ran out, until 05:00
+tools/ouro-pr/test/.says.sh: line 390: named_pull: command not found
+rm: /tmp/ouro-waits-gxTw/one/tools/ouro-pr/test/.scratch-65864/stub/activity-by-ref: No such file or directory
+ok   a run-out claim that names its issue beside its pull request is taken
+rm: /tmp/ouro-waits-gxTw/one/tools/ouro-pr/test/.scratch-65864/stub/named-pull: No such file or directory
+ok   a claim that was handed on is its new holder's
+ok   and runs out like any other
+ok   so somebody else gets it
+ok   a hand-out in a comment whose time was moved (nothing new)
+ok   a hand-out in a comment whose time was moved (Checked: not yet.)
+ok   an old wait keeps its time beside a shorter new one
+ok   until it's released
+ok   a wait in other words: Blocked by #12
+ok   a wait in other words: Waiting for PR #12
+ok   a wait in other words: Waiting for issue #12
+ok   a wait in other words: - Waiting for #12
+ok   a wait in other words: Waiting for #12's merge
+ok   a wait in other words: Waiting for https://github.com/ourostack/example/pull/12/changes
+ok   a wait in other words: Waiting for #12 now
+ok   a wait in other words: Blocked: see below.
+Waiting for #12
+ok   what it waited for ended 119 minutes ago
+ok   what it waited for ended 121 minutes ago
+ok   a later wait for something else doesn't count by itself
+ok   but what was written once it had run out brings nothing back
+ok   with what was checked it does
+ok   a claim says what it waits for
+ok   a later wait for something else is written
+ok   and its writer hears at once that it doesn't count
+ok   and which line to add
