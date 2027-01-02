@@ -2372,8 +2372,8 @@ end_issue_wait() {
 # Whether a wait's first line is for somebody's answer. Another kind of wait may have such a word in it by chance.
 asks_somebody() {
   local what; what=$(sed -E 's/because.*//I' <<<"$1")
-  ! grep -qiE '^(a release|a date|something outside GitHub):|#[0-9]+.* to (merge|land|close|be merged)([^[:alnum:]_]|$)' <<<"$what" || return 1
-  grep -qiE "^a person:|(^|[^[:alnum:]_])(answers?|reply|replies|decision|decides|approval|approves|go-ahead|yes|to (answer|decide|confirm|choose|approve|say))([^[:alnum:]_]|$)" <<<"$what"
+  ! grep -qiE '^(a release|a date|something outside GitHub):|(#[0-9]+|https?://[^[:space:]]+).* to (merge|land|close|be merged)([^[:alnum:]_]|$)|^(https?://[^[:space:]]+|(a|the) (build|run|test|check|trial)) to ' <<<"$what" || return 1
+  grep -qiE "^a person:|(^|[^[:alnum:]_])(answers?|reply|replies|decision|decides|approval|approves|go-ahead|yes|ok|okay|sign-off|(an?|the|another) (independent )?(reader|reviewer)|to (answer|decide|confirm|choose|approve|say))([^[:alnum:]_]|$)" <<<"$what"
 }
 
 # gh ouro-pr wait <pr> "<what>, because <why>". With --which, it rewrites that wait instead of adding one, unless it ended or changed
@@ -2384,7 +2384,7 @@ do_wait() {
   text=$(own_words <<<"$2" | tr -d '\r') # Windows' line ends would make the comment somebody else's words
   [[ $text == *[![:space:]]* ]] || { say "say what it waits for and why: gh ouro-pr wait $1 \"<what>, because <why>\""; exit 2; }
   # Copied without filling it in, as from a question, it would write over what the wait really says.
-  if sed '/[^[:space:]]/,$!d' <<<"$text" | sed -n '1{s/[][<>"'"'"'`*_.]//g;s/^[[:space:]]*//;s/[[:space:]]*$//;p;}' | grep -xiE '(what( is still missing)?|the fix), because why|all of it again' >/dev/null; then
+  if sed '/[^[:space:]]/,$!d' <<<"$text" | sed -En '1{s/[[:space:]]*Look again by:.*$//;s/^[[:space:]]*(a release|a person|a date|something outside GitHub):[[:space:]]*//;s/[][(){}<>"'"'"'`*_.]//g;s/^[[:space:]]*//;s/[[:space:]]*$//;p;}' | grep -xiE '(what( is still missing| is in the way now)?|the fix), because why|all of it again' >/dev/null; then
     say "fill in what it waits for and why: that is the example's own text. Nothing was changed."; exit 2
   fi
   url=$(gh pr view "$1" ${repo_args[@]+"${repo_args[@]}"} --json url --jq .url)
@@ -2676,7 +2676,7 @@ post_wait() {
     if [ -n "$stays" ]; then held="$url waits for this, but it is still in the merge queue and can merge at any time: $url#issuecomment-$id." now=" --take-out"
     elif [ "$stopped" != 0 ]; then held="$url waits for this, but GitHub can still merge it: $url#issuecomment-$id."; fi
     say "If you ask somebody for this, put these lines in your question, word for word, wherever you ask it:"
-    printf '%s\n' "$held Whoever answers settles that too, in the same turn. If nothing in the answer still stops it from merging, run gh ouro-pr end-wait $url#issuecomment-$id 'what came of it'. With no wait left, the pull request can merge, so leave it if it should not. If part is still open, or something has to change first, run gh ouro-pr wait $url 'what is still missing, because why' --which $id$now instead."
+    printf '%s\n' "$held Whoever answers settles that too, in the same turn. If nothing in the answer still stops it from merging, run gh ouro-pr end-wait $url#issuecomment-$id 'what came of it'. If that shows you the wait first, read it and do what it says there. With no wait left, the pull request can merge, so leave it if it should not. If part is still open, or something has to change first, run gh ouro-pr wait $url 'what is still missing, because why' --which $id$now instead."
   fi
   # Programs end a wait by what it starts with. The reason after "because" may name a person without waiting for them.
   if [[ $first =~ ^(a release|a person|a date|something outside GitHub):[[:space:]]+([^[:space:]]*[^[:space:][:punct:]][^[:space:]]*) ]] && [[ ! ${BASH_REMATCH[2]} =~ ^[Bb]ecause[,.:\;]?$ ]]; then kind=${first%%:*}
