@@ -94,13 +94,50 @@ expect 1 "a wait changed in the same moment isn't ended" end-wait 5 "read"
 same "and has the other's words" "Waiting for a person: two readers" "$(body 90)"
 says "it says so" "not ended"
 
+# The same on a pull request: a comment that says more than the one wait is left as it is, whoever wrote it.
+for more in "Do not merge before Ari has looked at it." "It also needs #4 first."; do
+  world 5 somebody "Waiting on ten runs. $more"
+  expect 1 "a pull request's typed wait that says more: $more" end-wait 5 "ten of ten passed"
+  says "shows it" "$more"
+  same "and holds still" 101 "$(held)"
+  same "with no new comment" 1 "$(jq length "$S/comments")"
+  world 5 agents "nothing"; ouro wait 5 "#9 to merge, because this needs it"$'\n'"$more"
+  expect 1 "and one that the tool wrote: $more" end-wait 5 "#9 merged"
+  says "shows it too" "$more"
+  says "and how to keep what is left" "gh ouro-pr wait $PULL"
+  same "and holds as well" 90 "$(held)"
+done
+for plain in "#9 to merge, because this needs it" "a date: the offer opens then. Look again by: 2027-01-16T08:00Z" $'a reader, because nobody else has read it\nWho starts: the writer' \
+  $'https://github.com/o/r/actions/runs/7 to pass, because it failed once\nChecked: it still runs'; do
+  world 5 agents "nothing"; ouro wait 5 "$plain"
+  expect 0 "a wait as the tool writes it: ${plain%%$'\n'*}" end-wait 5 "done"
+  same "ends" "" "$(held)"
+done
+# An old link can lead to a wait that was rewritten since, so what it says now is shown.
+world 5 agents "nothing"; ouro wait 5 "#9 to merge, because this needs it"; ouro wait 5 "a person: the owner, because only they know" --which 90
+expect 0 "a wait that was rewritten since" end-wait "$PULL#issuecomment-90" "the owner answered"
+says "is shown as it is now" "Waiting for a person: the owner, because only they know"
+never_says "not as it was" "#9 to merge"
+# An outcome nobody filled in.
+for empty in "<what came of it>" "what came of it" " <What came of it> "; do
+  world 5 somebody "Waiting on ten runs" 7 agents "Blocked by: #3"
+  expect 2 "an outcome that was never filled in: $empty" end-wait 5 "$empty"
+  expect 2 "nor on an issue" end-wait "$ISSUE#issuecomment-102" "$empty"
+  expect 2 "nor with the one that merges" merge 5 --done-waiting "$empty"
+  same "so nothing is asked of GitHub" "" "$(grep -v "^api -i" "$S/log")"
+done
+world 5 somebody "Waiting on ten runs"
+expect 0 "an outcome that has those words among others" end-wait 5 "nobody knows what came of it"
+
 # On an issue.
-blocked=$'Blocked on protected delivery for #6038.\n\n```\nmake test\n```\n'"$TIME"$'\nHold: h1:build'
-for opens in "$blocked" $'**Waiting for #9** to merge\n\n'"$TIME" "Waiting on the owner's answer" "Blocked by: #3"; do
+blocked=$'Blocked on protected delivery for #6038.\n\n'"$TIME"$'\nHold: h1:build'
+for opens in "$blocked" $'**Waiting for #9** to merge\n\n'"$TIME" "Waiting on the owner's answer" "Blocked by: #3" "Waiting for #9 to merge, because this needs its table." \
+  $'Waiting for a person: the owner, https://github.com/o/r/issues/5\n\n'"$TIME"$'\nChecked: nobody has answered yet.\n\nFrom Slugger, an agent.\n<!-- ouro-drain-status -->'; do
   world 7 agents "$opens" 7 agents "Pushed."
   expect 0 "an issue's wait: ${opens%%$'\n'*}" end-wait "$ISSUE#issuecomment-101" "answered on #5691"
   same "its comment says that it's over" "No longer waiting: answered on #5691" "$(body 101 | head -1)"
   same "and every word it said is in it as a quote" "$opens" "$(body 101 | sed -n 's/^> \{0,1\}//p')"
+  says "what it said is shown" "${opens%%$'\n'*}"
   same "nothing else was written" "Pushed." "$(body 102)"
   expect 0 "and again is no fault" end-wait "$ISSUE#issuecomment-101" "answered"
 done
@@ -137,26 +174,42 @@ world 5 somebody "Waiting on ten runs"
 expect 0 "a pull request's comment under its issue link" end-wait "https://github.com/o/r/issues/5#issuecomment-101" "passed"
 same "is ended as a pull request's" "" "$(held)"
 
-# A comment that says more than that it waits.
-for more in $'Blocked on two things.\n\n'"$TIME"$'\nHold: h1:build\nLook again by: 2027-01-17T08:00Z\nHold: h2:rollout' $'Blocked on #3\n'"$TIME"$'\n\nDo not publish.' \
-  $'Blocked on #3\n'"$TIME"$'\nHold: h1:publish' $'Waiting for #9, so I let this go\n\n<!-- ouro-claim-release: s -->' \
-  $'Blocked on #3.\n\nLocal review only. Do not publish.\n'"$TIME" $'Blocked on #3.\n\nPublication is on hold until licensing clears.\n'"$TIME" $'Blocked on #3.\nBlocked on the owner: the price.' $'Blocked on #3.\n\n- **Waiting for** the owner' \
-  $'Blocked on #3.\n\nStop. Nobody builds this before I have looked.' $'Blocked on #3.\n\nPlease do not merge it.'; do
-  world 7 agents "$more"
-  expect 1 "one that also holds, stops or releases something else: ${more##*$'\n'}" end-wait "$ISSUE#issuecomment-101" "#9 merged"
-  same "is left as it is" "$more" "$(body 101)"
-  says "and it says to change it by hand" "by hand"
-done
+# A comment is ended only when all of it is that one wait. Anything left over may be somebody's stop, whatever its words, so it's shown and nothing ends.
+refuses() { # refuses <what is left over> <the comment>
+  world 7 agents "$2"
+  expect 1 "says more than the wait: ${1:0:60}" end-wait "$ISSUE#issuecomment-101" "#9 merged"
+  same "so it's left as it is" "$2" "$(body 101)"
+  says "and what is left over is shown" "$1"
+}
+refuses "Do not start this before Ari has looked at it himself." "Blocked on #3. Do not start this before Ari has looked at it himself."
+refuses "It also needs #4 first." $'Blocked on #3.\nIt also needs #4 first.'
+refuses "Ari looks at it himself first" $'Blocked on #3\n'"$TIME"$'\n\n- Ari looks at it himself first'
+refuses "and on Ari" "Blocked on #3 and on Ari's own look"
+refuses "then Ari looks" "Blocked on #3, then Ari looks"
+refuses "#4" "Blocked on #3 #4"
+refuses "Ari has to see it" "Blocked on #3, because it needs the table. Ari has to see it"
+refuses "nobody starts" $'Blocked on #3\n'"$TIME"$'\nChecked: #3 is open. Until Ari looks nobody starts'
+refuses "Look again by: 2027-01-17T08:00Z" $'Blocked on two things.\n\n'"$TIME"$'\nHold: h1:build\nLook again by: 2027-01-17T08:00Z\nHold: h2:rollout'
+refuses "Hold: h1:publish" $'Blocked on #3\n'"$TIME"$'\nHold: h1:publish'
+refuses "Hold: h1:build" $'Blocked on #3\n\nHold: h1:build'
+refuses "Look again by: when Ari says so" $'Blocked on #3\nLook again by: when Ari says so'
+refuses "ouro-claim-release: s" $'Waiting for #9\n\n<!-- ouro-claim-release: s -->'
+refuses "nobody builds this" $'Blocked on #3\n\n<!-- nobody builds this -->'
+refuses "make test" $'Blocked on #3\n\n```\nmake test\n```'
+refuses "Ready for review: when Ari has looked" $'Blocked on #3\n\nReady for review: when Ari has looked'
+says "and it says how to end it by hand" "by hand"
+# A long comment: grep -q stops at the first stop it finds, and under pipefail what was still writing to it then made that look like no stop at all.
+refuses "Stop. Nobody builds this yet." $'Blocked on #3.\nStop. Nobody builds this yet.\n'"$(awk 'BEGIN { for (i = 0; i < 55; i++) { for (k = 0; k < 999; k++) printf "\303\251"; print "" } }')"
 events() { OURO_PR_LIB=1 OURO_PR_MAIN=1 /bin/bash -c 'source "$1"; jq "[.[] | {body, created_at: \"2027-01-15T01:00:00Z\", updated_at: \"2027-01-15T01:00:00Z\", author_association: \"MEMBER\", user: {login}, html_url: \"u\"}]" "$S/comments" | jq -r "$comment_jq"' _ "$script"; }
 ready="Ready for review: https://github.com/o/r/commit/0123456789abcdef0123456789abcdef01234567"
 world 7 agents $'Waiting for #9\n'"$TIME"$'\n\n'"$ready"
 same "work that is ready waits" 1 "$(events | grep -c '^ready|.*held')"
 expect 0 "and once the wait ends" end-wait "$ISSUE#issuecomment-101" "#9 merged"
 same "it's ready" "1 0" "$(events | grep -c '^ready|') $(events | grep -c '^ready|.*held')"
-world 7 agents $'Waiting for #9\n'"$TIME"$'\n\n  '"$ready"$'\n\n```\nReady for review: https://github.com/o/r/commit/ffffffffffffffffffffffffffffffffffffffff\n```'
-expect 0 "a ready line that is indented, and an example of one in code" end-wait "$ISSUE#issuecomment-101" "#9 merged"
-same "leave the real one" "0123456789abcdef0123456789abcdef01234567" "$(events | sed -n 's/^ready|[^|]*|[^|]*|[^|]*|\([0-9a-f]*\).*/\1/p')"
-world 7 agents "Blocked on #3"$'\n'"$(yes a | head -25000)"
+world 7 agents $'Waiting for #9\n'"$TIME"$'\n\n  '"$ready"
+expect 0 "a ready line that is indented" end-wait "$ISSUE#issuecomment-101" "#9 merged"
+same "is still found" "0123456789abcdef0123456789abcdef01234567" "$(events | sed -n 's/^ready|[^|]*|[^|]*|[^|]*|\([0-9a-f]*\).*/\1/p')"
+world 7 agents "Blocked on $(printf '%064950d' 0)"
 expect 1 "one too long for GitHub once it's quoted" end-wait "$ISSUE#issuecomment-101" "done"
 says "says so, because later won't help" "too long"
 
