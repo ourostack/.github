@@ -130,10 +130,60 @@ done
 world 5 somebody "Waiting on ten runs"
 expect 0 "an outcome that has those words among others" end-wait 5 "nobody knows what came of it"
 
+# What is left over can be ended too, by whoever says that they have read it: a second run with the code that came with it.
+code() { sed -n 's/.*--read \([0-9a-f]\{10\}\).*/\1/p' "$work/out" | head -1; }
+long=$(awk 'BEGIN { for (i = 1; i <= 30; i++) printf "Line %d explains it with some_file_name and more.\n", i }')
+for on in 5 7; do
+  target=$PULL; [ "$on" = 5 ] || target=$ISSUE
+  says_all="Waiting on ten runs, which began at noon. Ari has read it."$'\n'"$long"
+  world "$on" agents "$says_all"
+  expect 1 "first it shows what is left over (#$on)" end-wait "$target#issuecomment-101" "ten of ten passed"
+  same "all of it, as it was written" 31 "$(grep -cE 'which began at noon. Ari has read it.|Line [0-9]+ explains it with some_file_name' "$work/out")"
+  same "with the code before it, so the end of it alone doesn't give that" 1 "$(grep -nE -- '--read [0-9a-f]{10}|Line 1 explains' "$work/out" | head -1 | grep -c -- '--read')"
+  says "harmless words need no edit by hand" "nobody has to edit the comment by hand"
+  if [ "$on" = 7 ]; then
+    says "for what still counts, an issue's comment keeps its opening, word for word" 'starts with "Waiting for <what still counts>"'
+    says "and its time" 'keep its "Look again by:" line with a time'
+    says "and loses only what is over" "take out only what is over"
+  fi
+  same "and nothing ends" "$says_all" "$(body 101)"; seen=$(code)
+  expect 1 "another code ends nothing" end-wait "$target#issuecomment-101" "ten of ten passed" --read 0123456789
+  says "and shows it again" "Line 30 explains"
+  same "nor does it write" 1 "$(jq length "$S/comments")"
+  jq '.[0].body += "\nDo not start before Ari has looked."' "$S/comments" >"$S/new"; mv "$S/new" "$S/comments"
+  expect 1 "nor the code of what it said before" end-wait "$target#issuecomment-101" "ten of ten passed" --read "$seen"
+  says "it says that it has changed" "changed since"
+  says "and shows what is new" "Do not start before Ari has looked."
+  expect 0 "the code of what it says now does" end-wait "$target#issuecomment-101" "ten of ten passed" --read "$(code)"
+  if [ "$on" = 5 ]; then same "the wait has ended" "" "$(held)"; merges_nothing "and nothing merges"
+  else same "the wait has ended" "No longer waiting: ten of ten passed" "$(body 101 | head -1)"; same "with all of it as a quote" 1 "$(body 101 | grep -c '^> Do not start before Ari has looked.')"; fi
+done
+world 5 somebody "Waiting on ten runs. See the log." 5 somebody "Waiting on ten runs. See the log."
+ouro end-wait "$PULL#issuecomment-101" "passed"; seen=$(code)
+expect 1 "the code of one comment doesn't end another with the same words" end-wait "$PULL#issuecomment-102" "passed" --read "$seen"
+world 5 somebody "Waiting on ten runs. See the log."; ouro end-wait 5 "passed"; seen=$(code)
+jq '.[0].body = "Waiting on the owner"' "$S/comments" >"$S/new"; mv "$S/new" "$S/comments"
+expect 1 "nor does it end another wait that took its place" end-wait 5 "passed" --read "$seen"
+same "which still holds" 101 "$(held)"
+expect 2 "--read needs a code" end-wait 5 "passed" --read
+expect 2 "and not something else" end-wait 5 "passed" --read yes
+# Some lines hold, stop or release something by themselves. No --read ends those with the wait.
+for own in "Hold: h1:publish" "Do not publish." "<!-- ouro-claim-release: s -->" "Blocked on the owner: the price." "- **Waiting for** the owner" "$TIME"; do
+  world 7 agents $'Blocked on #3, as planned.\n'"$TIME"$'\n\n'"$own" 5 agents $'Waiting on #3, as planned.\n'"$TIME"$'\n\n'"$own"
+  ouro end-wait "$ISSUE#issuecomment-101" "#3 merged"; same "a line that counts by itself gives no code: $own" "" "$(code)"
+  says "it says why" "count by themselves"; never_says "and offers no code" "--read"
+  ouro end-wait "$PULL#issuecomment-102" "#3 merged"; same "nor on a pull request" "" "$(code)"
+  same "and both stay" "$(printf '%s' $'Blocked on #3, as planned.\n'"$TIME"$'\n\n'"$own")" "$(body 101)"
+done
+# An example of a ready line in code isn't work that is ready, and a wait that was read through can have one.
+world 7 agents $'Waiting for #9, as planned.\n'"$TIME"$'\n\n```\nReady for review: https://github.com/o/r/commit/ffffffffffffffffffffffffffffffffffffffff\n```'
+ouro end-wait "$ISSUE#issuecomment-101" "#9 merged"; ouro end-wait "$ISSUE#issuecomment-101" "#9 merged" --read "$(code)"
+same "a ready line in code stays a quote" 0 "$(body 101 | grep -c '^Ready for review')"
+
 # On an issue.
 blocked=$'Blocked on protected delivery for #6038.\n\n'"$TIME"$'\nHold: h1:build'
 for opens in "$blocked" $'**Waiting for #9** to merge\n\n'"$TIME" "Waiting on the owner's answer" "Blocked by: #3" "Waiting for #9 to merge, because this needs its table." \
-  $'Waiting for a person: the owner, https://github.com/o/r/issues/5\n\n'"$TIME"$'\nChecked: nobody has answered yet.\n\nFrom Slugger, an agent.\n<!-- ouro-drain-status -->'; do
+  $'Waiting for a person: the owner, https://github.com/o/r/issues/5\n\n'"$TIME"$'\nChecked: nobody has answered yet.\n\nFrom Slugger, an agent.\n<!-- ouro-drain-status: desk-issue-drain -->'; do
   world 7 agents "$opens" 7 agents "Pushed."
   expect 0 "an issue's wait: ${opens%%$'\n'*}" end-wait "$ISSUE#issuecomment-101" "answered on #5691"
   same "its comment says that it's over" "No longer waiting: answered on #5691" "$(body 101 | head -1)"
@@ -185,8 +235,7 @@ refuses() { # refuses <what is left over> <the comment>
 refuses "Do not start this before Ari has looked at it himself." "Blocked on #3. Do not start this before Ari has looked at it himself."
 # The stop is in the first line here, so nobody may be told to take that line out.
 never_says "and nobody is told to take out a line that holds it" "its first line"
-says "but only the wait" "take out only the wait"
-says "and to keep the rest" "keep everything else it says"
+says "but to keep it a wait for what still counts" 'starts with "Waiting for <what still counts>"'
 refuses "It also needs #4 first." $'Blocked on #3.\nIt also needs #4 first.'
 refuses "Ari looks at it himself first" $'Blocked on #3\n'"$TIME"$'\n\n- Ari looks at it himself first'
 refuses "and on Ari" "Blocked on #3 and on Ari's own look"
@@ -202,7 +251,6 @@ refuses "ouro-claim-release: s" $'Waiting for #9\n\n<!-- ouro-claim-release: s -
 refuses "nobody builds this" $'Blocked on #3\n\n<!-- nobody builds this -->'
 refuses "make test" $'Blocked on #3\n\n```\nmake test\n```'
 refuses "Ready for review: when Ari has looked" $'Blocked on #3\n\nReady for review: when Ari has looked'
-says "and it says how to end it by hand" "by hand"
 # A long comment: grep -q stops at the first stop it finds, and under pipefail what was still writing to it then made that look like no stop at all.
 refuses "Stop. Nobody builds this yet." $'Blocked on #3.\nStop. Nobody builds this yet.\n'"$(awk 'BEGIN { for (i = 0; i < 55; i++) { for (k = 0; k < 999; k++) printf "\303\251"; print "" } }')"
 events() { OURO_PR_LIB=1 OURO_PR_MAIN=1 /bin/bash -c 'source "$1"; jq "[.[] | {body, created_at: \"2027-01-15T01:00:00Z\", updated_at: \"2027-01-15T01:00:00Z\", author_association: \"MEMBER\", user: {login}, html_url: \"u\"}]" "$S/comments" | jq -r "$comment_jq"' _ "$script"; }
