@@ -23,13 +23,14 @@ Two to start from: [Desk's notice](https://my.ouro.bot/privacy) and [terms](http
 
 ## Counting how an app gets used is on by default
 
-Our apps count how they get used and collect crash reports, and the notice says so. **The app itself has no card, popup, question or switch about it.**
+Our apps count how they get used and collect crash reports, and the notice says so. **No card, popup or question in the app, and one plain switch low down in Settings.**
 
-- **One lasting line in the notice:** we count how the app gets used and collect crash reports, to run and fix it, and a company that does that job for us adds it up. Name that company in one place, in the list of who helps us, so that swapping tools changes one word.
+- **One lasting line in the notice:** we count how the app gets used and collect crash reports, to run and fix it, a company that does that job for us adds it up, and you can turn it off in Settings. If your servers still count something with the switch off, say that too. Name that company in one place, in the list of who helps us, so that swapping tools changes one word.
 - **That line goes live before the counting, or together with it,** so the notice is never untrue.
 - **What you send stays small:** never a name or what somebody wrote, and nothing about a private thing such as somebody's health. Those need the rest of this page. An app about something private sends [only each day's totals](https://github.com/ourostack/app-services#daily-totals-and-posthog), from its server.
-- **If an app's notice already promises more,** such as "off until you turn it on", keep that promise, and its switch, until the owner changes it.
-- **Ask the owner before an app that counts opens to everybody on the App Store.** [Guideline 5.1.1(ii)](https://developer.apple.com/app-store/review/guidelines/#data-collection-and-storage) says apps must get consent to collect usage data, even anonymous, and give people an easy way to withdraw it. On 2 January 2027 the owner hadn't decided how our apps meet that. TestFlight needn't wait, and don't add a question or switch for it yourself.
+- **If an app's notice already promises more,** such as "off until you turn it on", keep that promise until the owner changes it.
+- **The switch is one plain row at the bottom of Settings,** on until somebody turns it off. Off stops the usage counts and crash reports from that device, and throws away any still waiting to go. Its words name no company, and no other screen in the app mentions it. An app has it before it opens to everybody on the App Store; one that's already there gets it in its next update and keeps counting meanwhile.
+- **Apple's [guideline 5.1.1(ii)](https://developer.apple.com/app-store/review/guidelines/#data-collection-and-storage)** wants an easy way to withdraw consent, and the switch is that. It also asks for consent to begin with, which a switch isn't. The owner knows, so don't add a question or a card for it.
 
 ## How to write it
 
