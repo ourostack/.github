@@ -17,7 +17,7 @@ chmodSync(mergiraf, 0o755);
 const settle = (dir, base, head) => settleTree(dir, base, head, { mergiraf });
 
 const HOUR = 3600_000;
-const now = Date.parse("2027-01-02T12:00:00Z");
+const now = Date.now(); // The claims these tests write in git get the real time, so a fixed one here turns old.
 const ago = (hours) => new Date(now - hours * HOUR).toISOString();
 
 // A repository on "GitHub" with a pull request, and a clone of it. `pr` and `main` say what each makes of engine/a.rs, or of more files.
