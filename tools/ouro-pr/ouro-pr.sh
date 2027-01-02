@@ -750,7 +750,7 @@ fold_claims() {
       else map(if .sha == $on.sha then .body = ($on.text // "") | .updated_at = $c.at else . end) end)'
 }
 
-# Issue $2 of $1 as it is now, read just before or after a claim, a release or a handover. A gh that refuses a session's third look at the same thing counts the
+# Issue $2 of $1 as it is now, read once for each claim, release, handover or published pull request. A gh that refuses a session's third look at the same thing counts the
 # caller's own two looks at the issue, and then nothing was claimed and no worker started. So this one is asked for as no repeat, and not from a copy.
 issue_now() {
   local name=$1 n=$2
