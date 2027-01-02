@@ -61,7 +61,7 @@ const FIXES = `query{
   titled:search(query:"${OPEN} is:issue in:title \\"main is red\\"",type:ISSUE,first:50){nodes{${ISSUE}}}
   reported:search(query:"${OPEN} is:issue in:title \\"main red\\"",type:ISSUE,first:50){nodes{${ISSUE}}}
   filed:search(query:"${OPEN} is:issue label:fixes-main",type:ISSUE,first:50){nodes{${ISSUE}}}
-  hit:search(query:"${OPEN} is:issue label:priority",type:ISSUE,first:100){nodes{${ISSUE}}}
+  hit:search(query:"${OPEN} is:issue label:priority linked:pr",type:ISSUE,first:100){nodes{${ISSUE}}}
   queued:search(query:"${OPEN} is:pr is:queued linked:issue",type:ISSUE,first:100){nodes{... on PullRequest{
     id repository{nameWithOwner} closingIssuesReferences(first:5){nodes{id number title body updatedAt repository{nameWithOwner}}}}}}}`;
 const RELATING = `query($after:String){relating:search(query:"${OPEN} is:pr is:queued in:body \\"relates to\\"",type:ISSUE,first:100,after:$after){
