@@ -857,7 +857,8 @@ issue_events() {
   while IFS='|' read -r names author; do
     [ -n "$names" ] || continue
     if [ "$author" = @git ]; then permission=write
-    elif [[ ! "$author" =~ ^[A-Za-z0-9][A-Za-z0-9-]*(\[bot\])?$ ]]; then
+    # A login that a company manages has an underscore before the company's short name.
+    elif [[ ! "$author" =~ ^[A-Za-z0-9][A-Za-z0-9_-]*(\[bot\])?$ ]]; then
       printf 'unread|||0||\n'; continue
     else
       permission=$(awk -F'|' -v author="$author" '$1 == author { print $2; exit }' <<<"$permissions")
