@@ -202,6 +202,8 @@ const undecided=[
  {name:"q1: a claim that waits for a person, with no time, is released",base:NEW,now:30,note:"\n\nWaiting for a person: the owner",released:true,comments:[letGo]},
  {name:"q2: a claim that waits for a date until a time is released",base:NEW,now:30,note:fresh(offer,3000),released:true,comments:[letGo]},
  {name:"q3: a time with seconds, after the start",base:NEW,now:180,note:fresh(offer,3000).replace(due,"$1T$2:00Z")},
+ // Known, for after the start: work serve doesn't look up what a wait names, so it lets go at the written time. Right is held to 9:54, as e3.
+ {...early("q4: #9 closes at 7:54, looked at at 9:53 (work serve)",593,474,"live"),serve:"live"},
 ].map((k)=>({...k,trial:true,undecided:true}));
 cases.push(...more,...settled,...trial,...undecided);cases.push(...cases.filter((k)=>!k.only).map((k)=>({...k,name:k.name.replace(":"," in git:"),git:true,...k.inGit})),...broke);
 // ONLY=<pattern> runs the cases whose names match, to look at one thing fast. It never says PASS.
