@@ -287,6 +287,14 @@ expect 0 "status checks a writer whose association hides their access" ouro "$wo
 check "their branch push keeps the claim live" outputs "claimed session-a"
 stub ""; link_note "$tree/lane/a" MEMBER; pushed_at "$RECENT|$RECENT_ISO"; refuse '/permission'
 expect 1 "status does not assume write access when permissions cannot be read" ouro "$work/c1/clone" "" status 7
+# A login that a company manages has an underscore in it. Refused, it left a claim with a linked branch unknown for good.
+for pushed in "$((NOW-7201))|2027-01-15T05:59:59Z lapsed" "$RECENT|$RECENT_ISO claimed"; do
+  stub ""; link_note "$tree/lane/a" MEMBER; pushed_at "${pushed% *}"
+  jq '.[1].user.login = "alice_example"' "$work/stub/comments" >"$work/stub/comment-new" && mv "$work/stub/comment-new" "$work/stub/comments"
+  expect 0 "status with a branch linked by a login with an underscore (${pushed##* })" ouro "$work/c1/clone" "" status 7
+  check "its last push decides" outputs "${pushed##* } session-a"
+  check "and its access was looked up" logged "collaborators/alice_example/permission"
+done
 # How a link is written, what else its name may mean and which reads fail: the same cases as the red-main board's.
 cases="$here/linked-branches.json"
 for ((i = 0; i < $(jq '.cases | length' "$cases"); i++)); do
