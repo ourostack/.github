@@ -2997,6 +2997,19 @@ done
 stub ""; waiting_pr
 expect 0 "a dry run of a wait for an answer" ouro "$clone" s wait 5 "a person: a reader, because nobody has read it" --dry-run
 check "has no comment to link, so it gives none" silent "$question"
+# grep that stopped at its first match once broke the pipe it read from, so a long line counted as no match.
+stub ""; waiting_pr
+expect 0 "a wait for an answer with a very long first line" ouro "$clone" s wait 5 "a person: the owner's answer on $(printf 'the colour of the boat %.0s' {1..2500}), because only they know"
+check "gives the lines for the question, however long" outputs "$question"
+for blank in "what is still missing, because why" "<what is still missing>, because <why>" "<what>, because <why>" "<the fix>, because <why>" "<all of it again>" "What is still missing, because why."; do
+  stub ""; waiting_pr
+  expect 2 "a wait whose words were never filled in ($blank)" ouro "$clone" s wait 5 "$blank"
+  check "says to fill them in" outputs "fill in what it waits for and why"
+  check "and writes no wait" lacks "pr comment"
+  check "and leaves auto-merge alone" lacks "--disable-auto"
+done
+stub ""; waiting_pr
+expect 0 "a wait that only starts like that" ouro "$clone" s wait 5 "a person: what is still missing, because why it fails is known only to them"
 stub ""; waiting_pr
 expect 0 "a person and no more says too little" ouro "$clone" s wait 5 "a person: because nobody has looked"
 check "and its writer hears it" outputs "may not count"
