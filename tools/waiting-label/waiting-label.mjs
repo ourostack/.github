@@ -12,6 +12,7 @@
 //   news       the time is still ahead, but somebody has commented since the wait was written, maybe with what it waits for (#1415).
 //              One look for each wait, and none where a person's words may have set the date or the stop
 //   overdue    the newest time passed more than four hours ago and is still there, so whatever it brought settled nothing
+// An issue that somebody holds is left to answered.mjs.
 // It never takes the label off. Without it a program may start building at once, and no list of words tells every wait and every person's
 // stop: ourostack/ouroboros#5009 looked free on 1 January 2027, and its finished fix was in a draft that waited for another one.
 // Whoever looks can read all of that. A time that has only just passed is left alone, because it should bring somebody by itself.
@@ -26,7 +27,7 @@ const LABEL = "waiting";
 const GRACE_MS = 2 * 3_600_000; // whoever puts the label on may still be writing why
 const OVERDUE_MS = 4 * 3_600_000; // a drain that is brought by a time usually settles it sooner
 const NEXT_RUN = "this run has asked often enough, so the next one does it";
-const MAX_WRITES = 20; // GitHub stops an account that posts too much, so the next hour gets the rest
+export const MAX_WRITES = 20; // GitHub stops an account that posts too much, so the next hour gets the rest
 const BOT = "ouro-merge-keeper[bot]";
 // These hold an issue for more than a wait, and some are a person's.
 const OTHER_HOLD = /\b(hold|blocked|paused?|parked|probe|needs?|do[- ]not|don'?t|question|decision|human|person)\b|\bwaiting\b.*\w/i;
@@ -110,10 +111,10 @@ const PERSON = /\b(person|people|owner|maintainer|human|operator)('s)?\b.*\b(gav
 // Beside the time itself, anybody's say-so is enough.
 const SAY_SO = /\b(asked|said|says|wants|told|decided)\b/i;
 
-const isClaim = ({ body }) => /<!-- ouro-claim(-release)?: /.test(body ?? "");
-const ours = ({ user }) => user?.login === BOT;
+export const isClaim = ({ body }) => /<!-- ouro-claim(-release)?: /.test(body ?? "");
+export const ours = ({ user }) => user?.login === BOT;
 // GitHub calls a private member of the organization NONE for some tokens, so our agents' account counts by name, as in tools/ouro-pr.
-const writes = ({ user, author_association: as }) => ["OWNER", "MEMBER", "COLLABORATOR"].includes(as) || user?.login === "arimendelow";
+export const writes = ({ user, author_association: as }) => ["OWNER", "MEMBER", "COLLABORATOR"].includes(as) || user?.login === "arimendelow";
 
 const isAhead = (time, now) => Date.parse(time) > Date.parse(now);
 const hasAhead = (body, now) => times(body).some((time) => isAhead(time, now));
@@ -153,12 +154,12 @@ const nobody = (text) => text.replace(/^(Result|Outcome|Answer|Cause|Checked|Upd
 const personStands = (body, besideTime) => prose(body).flatMap((line) => line.split(/(?<=[.!?|])\s+/)).map((sentence) => nobody(bare(sentence)))
   .some((text) => ((PERSON.test(text) || SPOKE.test(text)) && (STANDS.test(text) || /\bneeds?\b|:$/i.test(text) || (besideTime && /^[^:]{1,20}$/.test(text)))) || (besideTime && SAY_SO.test(text) && STANDS.test(text)));
 
-const LOOKED = "<!-- waiting-label: "; // in each comment of this pass, and in no other of the same bot
-const OWN_LINE = "A date or a stop that a person gave still stands.";
-const NEWS_AFTER_MS = 120_000; // agents edit a wait, then say so in a second comment
+export const LOOKED = "<!-- waiting-label: "; // in each comment of this pass, and in no other of the same bot
+export const OWN_LINE = "A date or a stop that a person gave still stands.";
+export const NEWS_AFTER_MS = 120_000; // agents edit a wait, then say so in a second comment
 // What `gh ouro-pr` writes by itself about a claim.
-const AUTOMATIC = /^This claim was taken back: |^For [\w.-]+: .*(names this issue too|took this issue over from you)/m;
-const isBot = ({ user }) => user?.type === "Bot" || /\[bot\]$/.test(user?.login ?? "");
+export const AUTOMATIC = /^This claim was taken back: |^For [\w.-]+: .*(names this issue too|took this issue over from you)/m;
+export const isBot = ({ user }) => user?.type === "Bot" || /\[bot\]$/.test(user?.login ?? "");
 /** The comments that came in after the wait was written, while its time is ahead and nobody has been asked to look since. */
 function newsIn({ issue, comments, labelled, guessed, now }) {
   const waits = comments.filter((c) => (ours(c) || writes(c)) && hasAhead(c.body, now));
@@ -252,7 +253,7 @@ const link = (name) => `https://github.com/${name.replace("#", "/issues/")}`;
 // A mention here would call somebody a second time.
 const quote = (said) => `> ${said.replace(/^(?:[-*+]|\d+[.)]|#+)\s+/, "").slice(0, 400).replace(/@(?=\w)/g, "@\u200b")}`;
 /** The first sentence or so of a comment. */
-function opening(body) {
+export function opening(body) {
   const text = prose(body).filter((line) => /\w/.test(line) && !/^\s*[|<]/.test(line)).flatMap((line) => line.replace(/\*\*/g, "").split(/(?<=[.!?])\s+/)).map((s) => s.trim());
   let said = "";
   while (text.length && said.length < 80) said = `${said} ${text.shift()}`.trim(); // "From an agent." alone says nothing
@@ -280,7 +281,7 @@ Look again by: ${now.slice(0, 16)}Z
 ${news ? `${LOOKED}news -->` : overdue ? overdueMark(overdue) : names ? `<!-- waiting-label: finished ${names.join(" ")} -->` : NO_TIME}`;
 }
 
-async function pages(path, read) {
+export async function pages(path, read) {
   const all = [];
   for (let page = 1; ; page++) {
     const batch = await read(`${path}${path.includes("?") ? "&" : "?"}per_page=100&page=${page}`);
@@ -303,23 +304,26 @@ export async function claimFrom(repo, number, ask = run) {
   const script = fileURLToPath(new URL("../ouro-pr/ouro-pr.sh", import.meta.url));
   const { stdout, stderr } = await ask("bash", [script, "status", `https://github.com/${repo}/issues/${number}`], { timeout: 120_000, maxBuffer: 1 << 24 }).catch((error) => error);
   const [, state] = (stdout ?? "").match(/^(free|lapsed|claimed|closed)\b/) ?? [];
+  // A claim's last sign of life is still to come only while it waits: then it's the time the claim waits until.
+  const [, session, until] = (stdout ?? "").match(/^claimed (\S+) since \S+ comment \S+ last-activity (\S+)/) ?? [];
   const says = (stderr ?? "").match(/\bsays:\n([\s\S]*)/)?.[1];
   // It names a release that says something before it reads what. One whose words are missing may say what the issue waits for.
   if (/read what the last release/.test(stderr)) return { state: "unknown", error: "its last release couldn't be read" };
-  return { state: state ?? "unknown", says, error: state ? undefined : (stderr || "no answer").trim().split("\n").at(-1).slice(0, 200) };
+  return { state: state ?? "unknown", says, ...(session && { session, until }), error: state ? undefined : (stderr || "no answer").trim().split("\n").at(-1).slice(0, 200) };
 }
 
 /** Posts a comment, once: a try that failed may still have arrived, and the next run sees whether it did. */
-async function post(path, body) {
+export async function post(path, body) {
   const res = await fetch(`https://api.github.com${path}`, { method: "POST", body: JSON.stringify({ body }), headers: { authorization: `Bearer ${process.env.GH_TOKEN}`, accept: "application/vnd.github+json", "content-type": "application/json" } });
   if (!res.ok) throw new Error(`POST ${path}: ${res.status}`);
 }
 
+export const publicRepos = async (read) => (await pages(`/orgs/${ORG}/repos?type=public`, read)).filter(({ archived, has_issues: has }) => !archived && has !== false).map(({ full_name: repo }) => repo);
 /** Every open issue with the label: judge it, and unless `dry`, ask for the look. */
 export async function sweep({ now = new Date().toISOString(), read = gh, write = post, claimOf = claimFrom, dry = false, log = console.log } = {}) {
-  const repos = (await pages(`/orgs/${ORG}/repos?type=public`, read)).filter(({ archived, has_issues: has }) => !archived && has !== false);
+  const repos = await publicRepos(read);
   const queue = [], rows = [];
-  for (const { full_name: repo } of repos) {
+  for (const repo of repos) {
     try {
       for (const item of await pages(`/repos/${repo}/issues?state=open&labels=${LABEL}`, read)) if (!item.pull_request) queue.push({ ...item, repo });
     } catch (error) {
