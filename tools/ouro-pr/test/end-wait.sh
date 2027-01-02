@@ -100,35 +100,70 @@ ends 1 "a wait changed in the same moment isn't ended" end-wait 5 "read"
 same "and has the other's words" "Waiting for a person: two readers" "$(body 90)"
 says "it says to read that first" "Read it, then run the same command again"
 
-# What still counts is kept by the command it suggests, which comes filled in with all the comment says. Somebody who takes nothing out loses nothing.
+# wait --which changes a wait's first line and its time where they stand, and nothing else. Writing the whole comment anew lost stops in three ways.
 again() { local cmd; cmd=$(sed -n '/^gh ouro-pr wait /,/ --which [0-9]*$/p' "$work/out"); gh() { shift; ouro "$@"; }; if [ -n "$cmd" ]; then eval "$cmd"; else bad "it suggests a command"; fi; unset -f gh; }
+rest_of() { body "$1" | sed 1d | grep -v '^Look again by:'; }
+LATER="Look again by: 2027-01-17T08:00Z"
 for more in "Do not merge before Ari has looked at it." "It also needs #4 first." "Hold: h1:publish" "It's Ari's \$HOME \`look\` \"first\" \\ !"; do
-  world 5 agents "nothing"; ouro wait 5 "#9 to merge, because this needs it. $TIME"$'\n'"$more"
+  world 5 agents "nothing"; ouro wait 5 "#9 to merge, because this needs it. $TIME"$'\n'"$more"; was=$(body 90)
   expect 1 "one with more in it: $more" end-wait 5 "#9 merged"
   says "shows that" "$more"; same "and holds" 90 "$(held)"; again
-  same "the command it suggests keeps that, word for word" 1 "$(body 90 | grep -cxF -- "$more")"
-  same "and what it waits for" "Waiting for #9 to merge, because this needs it" "$(body 90 | head -1 | sed 's/[.]$//')"
-  same "and its time" 1 "$(body 90 | grep -cxF "$TIME")"; same "and the tool's own lines once" 1 "$(body 90 | grep -c '^Once that has happened')"
-  same "and holds still" 90 "$(held)"; same "in the same comment" 2 "$(jq length "$S/comments")"
+  same "the command it suggests, run as it is, changes nothing" "$was" "$(body 90)"
+  ouro wait 5 "#4 to merge, because #9 needs it. $LATER" --which 90
+  same "a new first line" "Waiting for #4 to merge, because #9 needs it." "$(body 90 | head -1)"
+  same "and a new time" 1 "$(body 90 | grep -cxF "$LATER")"; same "in place of the old one" 0 "$(body 90 | grep -cxF "$TIME")"
+  same "leave that, word for word" 1 "$(body 90 | grep -cxF -- "$more")"; same "and the tool's own lines" 1 "$(body 90 | grep -c '^Once that has happened')"
+  same "and it holds still" 90 "$(held)"; same "in the same comment" 2 "$(jq length "$S/comments")"
 done
-world 5 agents $'Waiting on #3 DO NOT MERGE THIS\n\n'"$TIME"; ouro end-wait 5 "#3 merged"; again
-same "a typed stop is kept too" "Waiting for #3 DO NOT MERGE THIS" "$(body 101 | head -1)"
-# Writing a wait again replaces its comment. Lines in it that hold by themselves stay, though the new words leave them out.
-for own in "Hold: h1:publish" "Hold: h2:rollout" "Do not publish." "Blocked on the owner: the price." "<!-- ouro-claim-release: s -->"; do
-  world 5 agents $'Waiting on #3, as planned.\n'"$TIME"$'\n\nSome words.\n'"$own"
-  expect 0 "a wait written again without its own line: $own" wait 5 "#4 to merge, because #3 needs it. $TIME" --which 101
-  same "keeps that line" 1 "$(body 101 | grep -cxF -- "$own")"
-  says "says that it did" "$own"; says "and how it goes" "take it out of the comment by hand"
-  same "with the new words" "Waiting for #4 to merge, because #3 needs it." "$(body 101 | head -1)"
-  same "and without the old ones" 0 "$(body 101 | grep -c 'Some words')"
-  ouro wait 5 "#4 to merge, because #3 needs it. $TIME"$'\n'"$own" --which 101; same "and has it once when they name it" 1 "$(body 101 | grep -cxF -- "$own")"
+same "what ends it follows the first line" 1 "$(body 90 | grep -c '^What ends the wait: #4 closing')"
+world 5 agents $'Waiting on #3 DO NOT MERGE THIS\n\n'"$TIME"; was=$(body 101); ouro end-wait 5 "#3 merged"; again
+same "a stop in the first line is kept too" "$was" "$(body 101)"
+ouro wait 5 "#4 to merge" --which 101; says "and shown when it is replaced" "#3 DO NOT MERGE THIS"
+# A claim's marker below a typed wait: "Waiting for" above it is a claim's wait, which holds no merge.
+world 5 somebody $'Waiting on #3\n'"$TIME"$'\n\n<!-- ouro-claim: s -->'
+ouro wait 5 "#4 to merge, because #3 needs it. $LATER" --which 101
+same "a wait above a claim's marker holds still" 101 "$(held)"; same "with its marker" 1 "$(body 101 | grep -cxF '<!-- ouro-claim: s -->')"
+# A Hold: that stands apart counts by itself, and mustn't end up right below a time.
+for apart in $'Waiting on #3\n\nHold: h1:build\n\n'"$TIME" $'Waiting on #3\nHold: h1:build' $'Waiting on #3, as planned. '"$TIME"$'\nHold: h1:build' $'Waiting on #3\n'"$TIME"$'\n\nHold: h1:build'; do
+  world 5 agents "$apart"; ouro wait 5 "#4 to merge, because #3 needs it. $LATER" --which 101
+  same "a hold that stood apart stands apart: ${apart//$'\n'/ / }" 0 "$(body 101 | grep -A1 '^Look again by:' | grep -c '^Hold:')"
+  same "once" 1 "$(body 101 | grep -c '^Hold: h1:build$')"; same "with one time" 1 "$(body 101 | grep -ci 'look again by:')"
+  ouro end-wait 5 "#4 merged"; same "so it gets no code" "" "$(code)"
 done
-# A Hold: right below the wait's time belongs to the wait, so it stays there, and end-wait still ends both.
+# One right below the wait's time belongs to the wait, stays there, and ends with it.
 world 5 agents $'Waiting on #3, as planned.\n\n'"$TIME"$'\nHold: h1:build'
-ouro wait 5 "#4 to merge, because #3 needs it"$'\nLook again by: 2027-01-17T08:00Z' --which 101
-same "a wait's own hold stays below its time" "Hold: h1:build" "$(body 101 | grep -A1 '^Look again by: 2027-01-17T08:00Z$' | tail -1)"
-same "once" 1 "$(body 101 | grep -c '^Hold:')"
+ouro wait 5 "#4 to merge, because #3 needs it"$'\n'"$LATER" --which 101
+same "a wait's own hold stays below its time" "Hold: h1:build" "$(body 101 | grep -A1 "^$LATER\$" | tail -1)"
+same "once, too" 1 "$(body 101 | grep -c '^Hold:')"
 ends 0 "and ends with it" end-wait 5 "#4 merged"
+# Words behind the tool's own last lines are somebody's.
+for line in "Once that has happened" "To set a new time"; do
+  world 5 agents "nothing"; ouro wait 5 "#9 to merge, because this needs it. $TIME"
+  jq --arg line "$line" '(.[] | select(.id == 90) | .body) |= (split("\n") | map(if startswith($line) then . + " Do not merge before Ari has looked." else . end) | join("\n"))' "$S/comments" >"$S/new"; mv "$S/new" "$S/comments"
+  ouro end-wait 5 "#9 merged"; says "words behind \"$line\" are shown" "Do not merge before Ari has looked."; again
+  ouro wait 5 "#4 to merge, because #9 needs it. $LATER" --which 90
+  same "and stay" 1 "$(body 90 | grep -c 'Do not merge before Ari has looked[.]')"
+done
+# What is new is added, once, and everything typed stays.
+typed=$'**Waiting on** #3, as planned.\n'"$TIME"$'\n\nSome words.\n\n```\nmake test\n```\n- a list'
+world 5 agents "$typed"; was=$(rest_of 101)
+expect 0 "a typed wait gets a new first line and time" wait 5 "#4 to merge, because #3 needs it. $LATER" --which 101
+same "and keeps every other line, and no more" "$was" "$(rest_of 101)"
+same "opening with the word it had" "Waiting on #4 to merge, because #3 needs it." "$(body 101 | head -1)"
+ouro wait 5 "#4 to merge, because #3 needs it. $TIME"$'\nChecked: #4 is red.\n\n```\nmake test\n```\n\n```\nmake other\n```' --which 101
+same "a new line is added" 1 "$(body 101 | grep -cxF 'Checked: #4 is red.')"
+same "code that is there isn't added again" 1 "$(body 101 | grep -cxF 'make test')"; same "and new code is whole" $'```\nmake other\n```' "$(body 101 | grep -B1 -A1 '^make other$')"
+was=$(body 101); ouro wait 5 "$(body 101 | sed '1s/^Waiting on //')" --which 101; same "all of it written again changes nothing" "$was" "$(body 101)"
+ouro wait 5 "#6 to merge, because #3 needs it" --which 101; same "without a new time it keeps the one it has" 1 "$(body 101 | grep -cxF "$TIME")"
+says "it says that the rest still stands" "Everything else in it stands"
+world 5 agents $'Waiting on #3\nLook again by: 2027-01-14T08:00Z'; ouro wait 5 "#4 to merge, because #3 needs it" --which 101
+same "but not one that has passed" 0 "$(body 101 | grep -c '2027-01-14')"; same "and has one" 1 "$(body 101 | grep -c '^Look again by: 2027-01-15T')"
+# Lines that count by themselves, in more ways to write them.
+for own in "Hold: h1:publish." "Hold: h1:publish (Ari)" "## Blocked on the owner" "2. Waiting for the owner" "- [ ] Waiting for the owner" "> - **Blocked by** #4"; do
+  for where in "$TIME"$'\n'"$own" "$TIME"$'\n\n'"$own"; do
+    world 5 agents $'Waiting on #3, as planned.\n'"$where"; ouro end-wait 5 "#3 merged"; same "no code for a wait with its own line: ${where//$'\n'/ / }" "" "$(code)"; says "and it says why" "count by themselves"
+  done
+done
 for plain in "#9 to merge, because this needs it" "a date: the offer opens then. Look again by: 2027-01-16T08:00Z" $'a reader, because nobody else has read it\nWho starts: the writer' \
   $'https://github.com/o/r/actions/runs/7 to pass, because it failed once\nChecked: it still runs'; do
   world 5 agents "nothing"; ouro wait 5 "$plain"
