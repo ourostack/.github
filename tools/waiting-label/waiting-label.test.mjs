@@ -63,6 +63,28 @@ test("a time that passed hours ago and is still there gets one look, because wha
   assert.notEqual(words(comment(next, NOW)), words(text), "Desk passes over a bot's comment that only repeats its last one");
 });
 
+test("an overdue wait isn't forgotten after its first look", () => {
+  const body = "It waits for the count.\nLook again by: 2026-12-31T14:00Z", first = "2027-01-01T01:00:00Z";
+  const ask = (created, edit = (t) => t) => ours(edit(comment({ overdue: "2026-12-31T14:00Z" }, created)), created);
+  const at = (now, comments, { labelled = "2026-12-28T08:00:00Z", says, its = body } = {}) => judge({ issue: issue(its), comments, labelled, claim: { state: "free", says }, done: new Set(), now });
+  assert.equal(at("2027-01-07T01:00:00Z", [ask(first)]).act, LEAVE);
+  assert.equal(at("2027-01-08T02:00:00Z", [ask(first)]).act, LOOK, "again after a week");
+  const three = [first, "2027-01-08T02:00:00Z", "2027-01-15T03:00:00Z"].map((t) => ask(t));
+  assert.equal(at("2027-03-01T00:00:00Z", three).act, LEAVE, "three times at most");
+  assert.equal(at("2027-03-01T00:00:00Z", three, { labelled: "2027-02-01T00:00:00Z" }).act, LOOK, "a label put back on starts afresh");
+  assert.equal(judge({ issue: issue(body), comments: three, labelled: "2026-12-28T08:00:00Z", guessed: true, claim: { state: "free" }, done: new Set(), now: "2027-03-01T00:00:00Z" }).act, LOOK, "so the label's real date is read");
+  const edited = ask(first, (t) => t.replace("2027-01-01T01:00Z", "2027-01-03T10:00Z"));
+  assert.equal(at("2027-01-03T09:00:00Z", [edited]).act, LEAVE);
+  assert.equal(at("2027-01-03T11:00:00Z", [edited]).act, LOOK, "a time edited into this comment has come");
+  const says = "Still counting.\nLook again by: 2027-01-02T10:00Z";
+  assert.equal(at("2027-01-02T09:00:00Z", [ask(first)], { says }).act, LEAVE);
+  assert.equal(at("2027-01-02T15:00:00Z", [ask(first)], { says }).overdue, "2027-01-02T10:00Z", "the release's time is the newest");
+  const only = at("2027-01-02T15:00:00Z", [], { says, its: "A bug." });
+  assert.deepEqual([only.act, only.overdue], [LOOK, "2027-01-02T10:00Z"], "a release with the only time isn't told that there is none");
+  assert.equal(at("2027-01-02T12:00:00Z", [], { says, its: "A bug." }).act, LEAVE);
+  assert.equal(at("2027-01-05T15:00:00Z", [ours(comment({ overdue: "2027-01-02T10:00Z" }, "2027-01-02T15:00:00Z"), "2027-01-02T15:00:00Z")], { says, its: "A bug." }).act, LEAVE, "nor asked daily");
+});
+
 test("an overdue time gets no look while somebody has the issue, it is held, or its last release gives a later time", () => {
   const body = "It waits for the count.\nLook again by: 2026-12-31T14:00Z", old = { labelled: "2026-12-28T08:00:00Z" };
   assert.equal(judged(body, [], { ...old, claim: { state: "claimed" } }).act, LEAVE);
