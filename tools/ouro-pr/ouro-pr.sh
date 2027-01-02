@@ -584,7 +584,7 @@ pulls_it_closes() {
   jq -Rrs --arg re "$closing_word" '[match($re; "gi").captures[] | select(.name == "ref").string // empty] | unique[]' | while IFS= read -r ref; do
     at=$(sed -E 's,^\[.*\]\((.*)\)$,\1,; s,^https://github\.com/([^/]+/[^/]+)/[a-z]+/,\1#,' <<<"$ref")
     case $at in '#'*) at="$1$at" ;; esac
-    if pull=$(gh api "repos/${at%%#*}/issues/${at##*#}" --jq '.pull_request != null and .state == "open"' 2>/dev/null </dev/null); then
+    if pull=$(issue_now "${at%%#*}" "${at##*#}" --jq '.pull_request != null and .state == "open"' 2>/dev/null </dev/null); then
       [ "$pull" != true ] || printf '%s\n' "$ref"
     else say "GitHub didn't say whether $ref is a pull request. If it is, this text closes it on merging."; fi
   done
@@ -750,8 +750,9 @@ fold_claims() {
       else map(if .sha == $on.sha then .body = ($on.text // "") | .updated_at = $c.at else . end) end)'
 }
 
-# Issue $2 of $1 as it is now, read once for each claim, release, handover or published pull request. A gh that refuses a session's third look at the same thing counts the
-# caller's own two looks at the issue, and then nothing was claimed and no worker started. So this one is asked for as no repeat, and not from a copy.
+# Issue $2 of $1 as it is now, read once for each claim, release, handover, status or published pull request. A gh that refuses a session's third look at the same
+# thing counts the caller's own two looks at the issue, and then nothing was claimed and no worker started. It counts a claim's looks too, and then a worker that
+# asked who had its issue was told nothing and let go of it. So this one is asked for as no repeat, and not from a copy.
 issue_now() {
   local name=$1 n=$2
   shift 2
@@ -1745,14 +1746,14 @@ unstarted_since() {
   ! awk -F'|' -v first="$first" '$1 == "unread" || $1 == "push" && $4 + 0 >= first + 0 { found = 1 } END { exit !found }' <<<"$events" || return 0
   IFS='|' read -r _ _ since _ last <<<"$(claim_status "$(now_epoch)" "$claim_lapse_seconds" <<<"$events")"
   [ "$last" = "$since" ] || return 0
-  [ "$(gh api "repos/$1/issues/$2" --jq 'if .pull_request then "pull" else .state end' 2>/dev/null </dev/null)" = open ] || return 0
+  [ "$(issue_now "$1" "$2" --jq 'if .pull_request then "pull" else .state end' 2>/dev/null </dev/null)" = open ] || return 0
   printf '%s\n' "$first"
 }
 
 # The paragraph that tells whoever can start that they may take issue $2, for a claim whose worker has yet to start: agents read one that only waits
 # in line as somebody at work, and asked about it instead of taking the issue. A pull request's can't be taken like that, so it gets none.
 say_takeable() {
-  [ "$(gh api "repos/$1/issues/$2" --jq 'if .pull_request then "pull" else .state end' 2>/dev/null </dev/null)" != open ] \
+  [ "$(issue_now "$1" "$2" --jq 'if .pull_request then "pull" else .state end' 2>/dev/null </dev/null)" != open ] \
     || printf '\n\n%s`gh ouro-pr claim https://github.com/%s/issues/%s --as <your name>`' "$take_it" "$1" "$2"
 }
 
@@ -3392,7 +3393,7 @@ say_pull_claim() {
     [ "$claim_state" = lapsed ] || break
   done
   # Nobody works on a closed one, whatever its last claim says.
-  [ "$claim_state$who" = free ] || [ "$(gh api "repos/$name/issues/$n" --jq .state 2>/dev/null)" != closed ] || return 0
+  [ "$claim_state$who" = free ] || [ "$(issue_now "$name" "$n" --jq .state 2>/dev/null)" != closed ] || return 0
   case $claim_state in
     unread) say "could not read #$n's claims, so whether somebody has it is unknown."; return 1 ;;
     unknown) say "$who claimed #$n at $since and may still be on it ($url)."; return 1 ;;
@@ -3518,13 +3519,13 @@ if [ "${1:-}" = status ]; then
   fi
   # A pull request's claim is read as an issue's, and a merged one is closed.
   if [ -n "$claim_only" ]; then
-    status_type=$(gh api "repos/$status_repo/issues/$status_number" --jq .state 2>/dev/null) && [[ $status_type =~ ^(open|closed)$ ]] ||
+    status_type=$(issue_now "$status_repo" "$status_number" --jq .state 2>/dev/null) && [[ $status_type =~ ^(open|closed)$ ]] ||
       { say "could not read $status_repo#$status_number."; exit 1; }
     claim_line=$(issue_status "$status_repo" "$status_number" "$status_type") || exit 1
     printf 'ouro-claim-reader %s\n%s\n' "$claim_reader_version" "$claim_line"
     exit 0
   fi
-  status_type=$(gh api "repos/$status_repo/issues/$status_number" --jq 'if .pull_request then "pull" else .state end' 2>/dev/null) ||
+  status_type=$(issue_now "$status_repo" "$status_number" --jq 'if .pull_request then "pull" else .state end' 2>/dev/null) ||
     { say "could not read $status_repo#$status_number."; exit 1; }
   case $status_type in
     open|closed) issue_status "$status_repo" "$status_number" "$status_type"; exit $? ;;
