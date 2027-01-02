@@ -228,6 +228,23 @@ test("who may be tried: out with a conflict and quiet, offered to a box or not",
     assert.equal(mayTryToSettle({ ...pr, ...no }, now), false, JSON.stringify(no));
 });
 
+test("one just pushed is tried once its worker has released it, and not again after the script's own release (#1494)", () => {
+  const at = setUp(apart);
+  const pr = pull(at.head, { commits: { nodes: [{ commit: { oid: at.head, committedDate: new Date(Date.now() - 60_000).toISOString() } }] } });
+  const tried = () => look(at, pr, { now: Date.now() + 5_000 });
+  const say = (text) => assert.ok(writeClaim(at.repo, 7, readClaims(at.repo, 7).tip, text));
+  assert.match(tried().said, /^0 are out/);
+  say("Claimed by a: building this now.\n\n<!-- ouro-claim: a -->");
+  assert.match(tried().said, /^0 are out/);
+  say("Released by a: settled.\n\n<!-- ouro-claim-release: a -->");
+  assert.equal(tried().picked.length, 1);
+  say(releaseText(at.head, "no 2", "it doesn't compile."));
+  assert.match(tried().said, /a script tried it and couldn't/);
+  // The script's own push is a touch too, and only its own release follows that.
+  const pushed = { ...pr, forcePushed: { nodes: [{ createdAt: new Date(Date.now() + 2_000).toISOString() }] } };
+  assert.match(look(at, pushed, { now: Date.now() + 5_000 }).said, /^0 are out/);
+});
+
 test("what the script wrote in its claim doesn't keep a box from being offered it", () => {
   const kept = [claimText("c"), releaseText("c", "no", "a script settled its conflict, but it doesn't compile cleanly.")].map((message, i) => ({ sha: `${i}`.repeat(40), commit: { message, committer: { date: ago(0.3 - i / 10) } }, author: { login: "ouro-merge-keeper" } }));
   const wrote = [];
