@@ -1296,6 +1296,11 @@ running() { # what is left of what the script started, a moment later
 new_issue; : >"$work/stub/sleeps"
 OURO_PR_CLAIMS_WAIT=60 expect 0 "a claim that git takes at once" ouro a claim "$ISSUE"
 same "leaves nothing running" "" "$(running)"
+# A claim is let go in an EXIT trap, where a Mac's bash 3.2 runs no other one: each look at git then took all the time it may (#1508).
+new_issue; : >"$work/stub/sleeps"; starter "exit 3"; began=$SECONDS
+OURO_PR_CLAIMS_WAIT=60 expect 3 "a failed start, when git answers at once" start a-1
+same "waits for no time limit" yes "$([ $((SECONDS - began)) -lt 60 ] && echo yes)"
+same "leaves nothing running" "" "$(running)"
 # A server that takes each connection and never answers. It ends itself after half an hour.
 perl -MIO::Socket::INET -e 'alarm 1800; $s = IO::Socket::INET->new(Listen => 50, LocalAddr => "127.0.0.1") or die; open F, ">", "$ARGV[0].new"; print F $s->sockport; close F; rename "$ARGV[0].new", $ARGV[0];
   while ($c = $s->accept) { push @c, $c; open L, ">>", "$ARGV[0].calls"; print L "x\n"; close L }' "$work/port" &
