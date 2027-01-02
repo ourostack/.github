@@ -1,0 +1,2783 @@
+ok   the alias fetches once, a clone's copy or an old one asks main, and none is slow through a pipe
+ok   no event: no claim stands
+ok   a live claim by another session stands
+ok   a claim then a release by the same session: no claim
+ok   a release by a different session does not release
+ok   of two claims made together the first stands
+ok   the second claimant releasing leaves the first claim standing
+ok   a claim made after the first is two hours old stands, whatever a push says later
+ok   a claim that lost never comes back
+ok   of two sessions replacing a lapsed claim the first stands
+ok   a takeover replaces a live claim
+ok   of two takeovers from the same session the first stands
+ok   a claim made after a release stands
+ok   a claim with no sign of life for two hours lapses
+ok   a claim exactly two hours old still stands
+ok   a comment by the claimant after the claim does not keep it alive
+ok   a comment by another account does not
+ok   a comment by the claimant from before the claim does not
+ok   a push to a referencing PR after the claim keeps it alive
+ok   a push before the claim does not
+ok   a later comment does not move the last sign of life past a push
+ok   a claim that waits until a time is live until then
+ok   and for two hours after it
+ok   and no longer
+ok   a claim made over two hours after the time replaces it
+ok   a wait written after the claim was replaced takes nothing back
+ok   a takeover ends the wait
+ok   a release ends it
+ok   a wait in another comment doesn't count
+ok   a push after the time still counts
+ok   it says how to watch
+ok   and goes on to its next command
+ok   a draft is refused
+ok   the refusal says how to run the checks without a pull request
+ok   a claim, a takeover, a release and a note are told apart
+ok   closing, fixing, resolving, refs and relates-to count; other repositories and longer words do not
+ok   part-of closes nothing
+ok   nor is it a fix
+ok   a dot in the repository name is a dot, not any character
+ok   a claim that's ready for review gives its commit, dated by the comment's last edit
+ok   a ready line beside a wait is held
+ok   a claim and a ready line in a code fence are an example, and the lines after it count
+ok   a claim marker still counts when a comment has lines below it
+ok   a passer-by's ready line is only a comment
+ok   a commit mentioned in a sentence isn't ready
+ok   a release with handoff text has a handoff event
+ok   a bare release has no handoff event
+ok   a release with separate handoff text has a handoff event
+ok   a passer-by's release sends nobody to its text
+ok   a passer-by's claim blocks nobody
+ok   a passer-by's release frees nothing
+ok   a passer-by takes nothing over
+ok   the account the agents write from counts whatever GitHub calls it
+ok   an edited release dates its handoff by the edit, not the release
+ok   status finds a claim with lines below its marker
+ok   status names the holder, time and claim comment
+ok   status accepts an issue number in a clone
+ok   a recent claim is live
+ok   a script finds the state as the first word on standard output
+ok   status reports a released issue
+ok   status names the effective release rather than an unrelated one
+ok   status reports an issue that was never claimed
+ok   the absence of a release is explicit
+ok   status reports a lapsed claim
+ok   the lapsed holder and last activity are named
+ok   status reads a linked branch without a pull request
+ok   a recent branch push keeps the claim live
+ok   claim refuses to replace a claim kept live by a branch push
+ok   claim names the holder
+ok   a claim kept live by a branch push is reported when publishing
+ok   the listing agrees that the claim is live
+ok   status reads an old branch push
+ok   the claim lapses after two hours from the branch push
+ok   status reads a branch push exactly two hours old
+ok   the claim still stands at the two-hour boundary
+ok   status reads a fresh claim with a branch link
+ok   a fresh claim makes no branch activity request
+ok   a fresh claim makes no permission request
+ok   status ignores branches outside the repository and links before the claim
+ok   those links do not renew the claim
+ok   those links make no activity requests
+ok   an unreadable linked branch cannot be declared lapsed
+ok   status reports the unknown activity
+ok   status reads a branch link from a real comment
+ok   the linked branch push is reported
+ok   the linked branch ref is requested
+ok   status when only the merge keeper pushed to the linked branch since
+ok   the keeper's push keeps nobody's claim
+ok   a linked branch already checked as a PR is not read twice
+ok   one activity request covers the PR and linked branch
+ok   status with a branch linked by somebody who can't write here
+ok   their link keeps nobody's claim live
+ok   and costs no request
+ok   nor a permission lookup
+ok   status checks a read-only collaborator's link
+ok   a collaborator without write access cannot renew the claim
+ok   their branch activity is not requested
+ok   status checks a writer whose association hides their access
+ok   their branch push keeps the claim live
+ok   status does not assume write access when permissions cannot be read
+ok   status with a linked branch, written https://github.com/ourostack/example/tree/lane/a
+ok   it says claimed session-a
+ok   status with a linked branch, written `https://github.com/ourostack/example/tree/lane/a`
+ok   it says claimed session-a
+ok   status with a linked branch, written https://github.com/ourostack/example/tree/lane/a, and tests next.
+ok   it says claimed session-a
+ok   status with a linked branch, written **https://github.com/ourostack/example/tree/lane/a**
+ok   it says claimed session-a
+ok   status with a linked branch, written __https://github.com/ourostack/example/tree/lane/a__
+ok   it says claimed session-a
+ok   status with a linked branch, written _https://github.com/ourostack/example/tree/lane/a_
+ok   it says claimed session-a
+ok   status with a linked branch, written It's 'https://github.com/ourostack/example/tree/lane/a'.
+ok   it says claimed session-a
+ok   status with a linked branch, written https://github.com/ourostack/example/tree/lane/a/
+ok   it says claimed session-a
+ok   status with a linked branch, written <https://github.com/ourostack/example/tree/lane/a>
+ok   it says claimed session-a
+ok   status with a linked branch, written |https://github.com/ourostack/example/tree/lane/a|building|
+ok   it says claimed session-a
+ok   status with a linked branch, written https://github.com/ourostack/example/tree/lane/a's tests
+ok   it says claimed session-a
+ok   status with a linked branch, written https://github.com/ourostack/example/tree/lane/a’s tests
+ok   it says claimed session-a
+ok   status with a linked branch, written https://github.com/ourostack/example/tree/lane/a—tests next
+ok   it says claimed session-a
+ok   status with a linked branch, written https://github.com/ourostack/example/tree/lane/a…
+ok   it says claimed session-a
+ok   status with a linked branch, written https://github.com/ourostack/example/tree/lane/a...
+ok   it says claimed session-a
+ok   status with a linked branch, written (see https://github.com/ourostack/example/tree/lane/a)
+ok   it says claimed session-a
+ok   status with a linked branch, written [work](https://github.com/ourostack/example/tree/lane/a)
+ok   it says claimed session-a
+ok   status with a linked branch, written https://github.com/ourostack/example/tree/lane%2Fa
+ok   it says claimed session-a
+ok   status with a linked branch, written https://github.com/ourostack/example/tree/lane/b,https://github.com/ourostack/example/tree/lane/a
+ok   it says claimed session-a
+ok   status with a linked branch, a space that doesn't break the line after the link
+ok   it says claimed session-a
+ok   status with a linked branch, a space nobody sees after the link
+ok   it says claimed session-a
+ok   status with a linked branch, a folder on the branch: /docs/notes
+ok   it says claimed session-a
+ok   status with a linked branch, a folder on the branch: /.github/workflows
+ok   it says claimed session-a
+ok   status with a linked branch, a folder on the branch: /.agents/skills/x
+ok   it says claimed session-a
+ok   status with a linked branch, a folder on the branch: /x.lock/y
+ok   it says claimed session-a
+ok   status with a linked branch, a folder on the branch: //docs
+ok   it says claimed session-a
+ok   status with a linked branch, a folder on the branch: %2F.github%2Fworkflows
+ok   it says claimed session-a
+ok   status with a linked branch, a folder on the branch: /100%/x
+ok   it says claimed session-a
+ok   status with a linked branch, a folder on the branch: /docs's tests
+ok   it says claimed session-a
+ok   status with a linked branch, a branch really called lane/a_
+ok   it says claimed session-a
+ok   it reads only those names
+ok   status with a linked branch, a branch really called fix/don't-lapse
+ok   it says claimed session-a
+ok   it reads only those names
+ok   status with a linked branch, a branch really called feat(x)
+ok   it says claimed session-a
+ok   it reads only those names
+ok   status with a linked branch, a branch really called fix/don’t
+ok   it says claimed session-a
+ok   it reads only those names
+ok   status with a linked branch, a branch really called a—b
+ok   it says claimed session-a
+ok   it reads only those names
+ok   status with a linked branch, a branch really called release/v1.2
+ok   it says claimed session-a
+ok   it reads only those names
+ok   status with a linked branch, a branch really called lane/a!
+ok   it says claimed session-a
+ok   it reads only those names
+ok   status with a linked branch, its name written with escapes
+ok   it says claimed session-a
+ok   status with a linked branch, the longer name is an old branch and the shorter one is being pushed to
+ok   it says claimed session-a
+ok   it reads only those names
+ok   status with a linked branch, the shorter name is an old branch and the longer one is being pushed to
+ok   it says claimed session-a
+ok   status with a linked branch, both names are old
+ok   it says lapsed session-a
+ok   status with a linked branch, a branch that is gone, whose folder's name is a branch being pushed to
+ok   it says claimed session-a
+ok   it reads only those names
+ok   status with a linked branch, the same, when GitHub shows only its old push
+ok   it says claimed session-a
+ok   it reads only those names
+ok   status with a linked branch, a branch that is gone, whose folder's name is an old branch
+ok   it says lapsed session-a
+ok   status with a linked branch, an old branch, whose folder's name was once a branch
+ok   it says lapsed session-a
+ok   status with a linked branch, an old branch, whose folder's name can't be read
+ok   it says could not read #7's claim activity
+ok   status with a linked branch, no branch of that name
+ok   it says lapsed session-a
+ok   status with a linked branch, a name Git refuses, with no branch in front
+ok   it says lapsed session-a
+ok   it reads only those names
+ok   status with a linked branch, a folder on the default branch
+ok   it says lapsed session-a
+ok   it reads only those names
+ok   status with a linked branch, the default branch, with words after it
+ok   it says lapsed session-a
+ok   it reads only those names
+ok   status with a linked branch, a branch of another repository
+ok   it says lapsed session-a
+ok   it reads only those names
+ok   status with a linked branch, a branch deleted since
+ok   it says lapsed session-a
+ok   status with a linked branch, in a code fence
+ok   it says lapsed session-a
+ok   it reads only those names
+ok   status with a linked branch, in a code fence indented with a tab
+ok   it says lapsed session-a
+ok   it reads only those names
+ok   status with a linked branch, in a code fence nobody closed
+ok   it says lapsed session-a
+ok   it reads only those names
+ok   status with a linked branch, in a longer code fence
+ok   it says lapsed session-a
+ok   it reads only those names
+ok   status with a linked branch, after an empty code fence
+ok   it says claimed session-a
+ok   status with a linked branch, after a code fence, with Windows line ends
+ok   it says claimed session-a
+ok   status with a linked branch, one branch being pushed to, and another that can't be read
+ok   it says claimed session-a
+ok   status with a linked branch, the same in the other order
+ok   it says claimed session-a
+ok   status with a linked branch, the longer name can't be read, and the shorter one is being pushed to
+ok   it says claimed session-a
+ok   status with a linked branch, the only branch can't be read
+ok   it says could not read #7's claim activity
+ok   status with a linked branch, one old branch, and another that can't be read
+ok   it says could not read #7's claim activity
+ok   status with a linked branch, a folder deep in the default branch
+ok   it says lapsed session-a
+ok   it reads only those names
+ok   status with a linked branch, a folder of a default branch with a slash in its name
+ok   it says lapsed session-a
+ok   it reads only those names
+ok   status with a linked branch, a default branch with a slash in its name
+ok   it says lapsed session-a
+ok   it reads only those names
+ok   status with a linked branch, a branch beside a default branch with a slash in its name
+ok   it says claimed session-a
+ok   it reads only those names
+ok   status with a linked branch, a branch whose name begins as the default branch's does
+ok   it says claimed session-a
+ok   it reads only those names
+ok   status with a linked branch, a branch in a folder whose name begins as the default branch's does
+ok   it says claimed session-a
+ok   it reads only those names
+ok   status with a linked branch, a folder of a branch whose name begins as the default branch's does
+ok   it says claimed session-a
+ok   it reads only those names
+ok   status of a fresh claim with a linked branch
+ok   the line is the same as ever
+ok   and it says the time may be too early
+ok   with no more requests
+ok   status of a fresh claim that links only its pull request's branch, as lane/a
+ok   its time is exact, because those pushes were read
+ok   with one request, for the pull request
+ok   status of a fresh claim that links only its pull request's branch, as lane/a, tests next
+ok   its time is exact, because those pushes were read
+ok   with one request, for the pull request
+ok   status of a fresh claim that links only its pull request's branch, as lane/a's tests
+ok   its time is exact, because those pushes were read
+ok   with one request, for the pull request
+ok   status of a fresh claim that links only its pull request's branch, as lane%2Fa
+ok   its time is exact, because those pushes were read
+ok   with one request, for the pull request
+ok   status of a fresh claim that links only its pull request's branch, as lane/a/docs
+ok   its time is exact, because those pushes were read
+ok   with one request, for the pull request
+ok   status of a fresh claim that links another branch than its pull request's
+ok   it says that one wasn't looked up
+ok   status of an old claim with one linked branch that can't be read and one being pushed to
+ok   it says only that a read failed
+ok   status of a fresh claim that links the default branch
+ok   what it says is true of that link too
+ok   and it costs no request
+ok   status of a fresh claim with no linked branch
+ok   its time is exact
+ok   status of an old claim that waits, with a linked branch
+ok   the claim is live until then
+ok   nobody is said to have been active after a time still to come
+ok   and its branch isn't looked up
+ok   status of an old claim whose linked branch was read
+ok   its time is exact too
+ok   status with a link to the default branch
+ok   everybody's merges don't keep the claim live
+ok   so it isn't read
+ok   status when the default branch can't be read
+ok   doesn't call the claim lapsed
+ok   status with a linked branch deleted since
+ok   deleting it is no sign of life
+ok   status with a linked branch pushed to and then deleted
+ok   the push before it still counts
+ok   status after its session renewed a claim whose branch was linked before that
+ok   the link still counts
+ok   status after a takeover from the session whose branch was linked
+ok   the earlier holder's pushes don't keep the new claim live
+ok   status after a handed from the session whose branch was linked
+ok   the earlier holder's pushes don't keep the new claim live
+ok   status after its session released the issue and claimed it afresh
+ok   a link from before the release doesn't count
+ok   status of a released issue with a linked branch
+ok   it's free
+ok   with no request for the default branch
+ok   or for a push
+ok   status after another session claimed it and linked its own
+ok   its link counts
+ok   and only its link is read
+ok   a takeover of finished work whose branch is linked
+ok   the finished work is named
+ok   the branch isn't called open
+ok   nor on the issue
+ok   a new claim
+ok   asks for the branch's link
+ok   a push to a pull request that says Part of #7.
+ok   keeps the claim live
+ok   a push to a pull request that says Part of:#7
+ok   keeps the claim live
+ok   a push to a pull request that says Part	of #7
+ok   keeps the claim live
+ok   a push to a pull request that says part of: ourostack/example#7
+ok   keeps the claim live
+ok   a push to a pull request that says Part of https://github.com/ourostack/example/issues/7, the first step.
+ok   keeps the claim live
+ok   a push to a pull request that says Part of #70
+ok   leaves the claim lapsed
+ok   a push to a pull request that says Apart of #7
+ok   leaves the claim lapsed
+ok   a push to a pull request that says Part of ourostack/other#7
+ok   leaves the claim lapsed
+ok   status ignores a referencing pull request from a fork
+ok   a passer-by's fork push does not renew the claim
+ok   the fork's activity is not requested
+ok   Part of #104 is no sign of life on #10
+ok   and Part of #10 is one, which fixes nothing
+ok   status reports a closed issue
+ok   the closed state comes first
+ok   status does not report free when the issue read fails
+ok   the failed issue read is explained
+ok   status does not report free when comments cannot be read
+ok   the failed comments read is explained
+ok   status refuses to call an unreadable claim lapsed
+ok   the failed activity read is explained
+ok   a fresh claim stands when its pushes cannot be read
+ok   the fresh claim is still reported
+ok   a released issue stays free when pushes cannot be read
+ok   the release is still reported
+ok   a number alone needs a clone, and it says what to give
+ok   it asks for the link
+ok   a claim by https://github.com/ourostack/example/issues/7 reads that repository from any folder
+ok   and finds who holds it
+ok   a claim by ourostack/example#7 reads that repository from any folder
+ok   and finds who holds it
+ok   a claim by https://github.com/ourostack/example/issues/7#issuecomment-1 reads that repository from any folder
+ok   and finds who holds it
+ok   a pull request's link is no issue
+ok   claim refuses an issue another session holds
+ok   the refusal names the claimant and when
+ok   the refused claim assigns and comments nothing
+ok   the refused claim comments nothing
+ok   claim needs a session name
+ok   the missing name is said
+ok   --as overrides OURO_SESSION
+ok   claiming a free issue assigns the claimant and comments the marker
+ok   the claimant is assigned to the issue
+ok   the comment says so, with the hidden marker
+ok   it assigns in the very next call
+ok   of two sessions claiming together, the second stops
+ok   it names the first
+ok   it releases nothing
+ok   the issue is left with the first claim alone
+ok   it says its claim is gone
+ok   the account both share stays assigned
+ok   a dry run after a run cut off before it knew it came second
+ok   it shows the unassignment
+ok   claiming again after a run cut off before it knew it came second
+ok   takes its own account off the issue
+ok   and says so
+ok   before it deletes its claim, so a run cut off between them can finish
+ok   claiming again when the holder isn't assigned
+ok   leaves the only account on, so the issue doesn't look free
+ok   a claim taken over before it's read back stops
+ok   its account comes off
+ok   claiming again after a run cut off before it knew it was taken over
+ok   takes its account off too
+ok   a second claim stops while another session on its account takes the issue over
+ok   that session's account goes back on
+ok   a claim that came second to another account's stops (assigned before: nobody)
+ok   its own account comes off the issue
+ok   a claim that came second to another account's stops (assigned before: alice)
+ok   an account assigned before it stays
+ok   a session that claimed twice and came second is refused
+ok   both its claims go
+ok   a second claim that can't be deleted still stops
+ok   it says the claim is still there, and where
+ok   it still names the first
+ok   claiming again is refused
+ok   and deletes the claim that was left
+ok   a second claim that was edited still stops
+ok   it isn't deleted, since it may hold notes
+ok   it says so
+ok   and the first goes on
+ok   a claim that can't be read back is not reported as made
+ok   it says to claim again
+ok   a claim this session already holds is left alone
+ok   it says until when
+ok   it assigns nobody
+ok   it adds no comment
+ok   claim works while little of the API allowance is left
+ok   it says how much is left and until when
+ok   claim works with a tenth of the allowance left
+ok   it says nothing about the allowance then
+warning: remote HEAD refers to nonexistent ref, unable to checkout
+ok   claim works without GraphQL
+ok   the claim is posted
+ok   release works without GraphQL
+ok   the release is posted
+ok   a takeover works without GraphQL
+ok   it reads the repository from git@github.com:ourostack/example.git
+ok   it reads the repository from https://x-access-token:...@github.com/ourostack/example
+ok   it reads the repository from ssh://git@github.com/ourostack/example.git
+ok   it reads the repository from ssh://git@ssh.github.com:443/ourostack/example.git
+ok   a refused claim comment fails
+ok   it says nothing was claimed
+ok   nobody is assigned to an issue that isn't claimed
+ok   a refused assignment fails
+ok   it says the claim stands
+ok   an assignment GitHub quietly ignores fails too
+ok   a token with no user can still claim
+ok   it says nobody is assigned
+ok   claiming again finishes the assignment
+ok   it assigns
+ok   it doesn't claim twice
+ok   a dry run of claiming again
+ok   it shows the assignment that is missing
+ok   a refused release fails
+ok   it says it wasn't released
+ok   a claim that only looks lapsed because the pushes can't be read isn't taken
+ok   it says who may still be on it
+ok   a closed issue has nothing to claim
+ok   release by the holder comments the release marker
+ok   the release marker is posted
+ok   the release unassigns its own user
+ok   it says so
+ok   it unassigns once the release is there
+ok   a refused unassignment still releases
+ok   the claim is released
+ok   it says how to unassign
+ok   an unassignment GitHub quietly ignores still releases
+ok   it says the user is still assigned
+ok   a token with no user can still release
+ok   it says how to unassign by hand
+ok   a release while another session on the same account claims
+ok   it puts the account back
+ok   a release while another session on the same account takes the issue over
+ok   it puts the account back too
+ok   a claim on an issue that already looked assigned
+ok   it assigns after its claim, in case a release unassigned it since
+ok   a dry run of release
+ok   it shows the unassignment
+ok   it changes nothing
+ok   unclaim is release: it needs no commits ahead and posts the release marker
+ok   unclaim posts the release marker
+ok   unclaim opens no pull request
+ok   release by another session does nothing
+ok   no comment is posted
+ok   nobody is unassigned
+ok   the holder hands a claim to a named session
+ok   the handover posts a takeover with its reason
+ok   the handover never releases or unassigns
+ok   the recipient holds the claim
+ok   another session cannot hand over the claim
+ok   a non-holder changes nothing
+ok   unreadable comments prevent a handover
+ok   an unreadable claim is not changed
+ok   an unreadable issue prevents a handover
+ok   the claim remains when the issue cannot be read
+ok   a refused handover leaves the original claim
+ok   the original holder remains
+ok   a refused handover does not unassign
+ok   a refused assignment reports the transferred claim
+ok   the recipient still holds the claim after assignment fails
+ok   the recipient can repair assignment
+ok   a competing takeover wins before the handover
+ok   the competing claimant remains
+ok   a competing takeover is never released
+ok   a dry handover changes nothing
+ok   the dry handover shows the takeover
+ok   the dry handover does not call a write
+ok   a handover needs a reason
+ok   a handover needs a valid recipient
+ok   a handover cannot be to oneself
+ok   a handover cannot omit the recipient
+ok   a handover cannot omit the current session
+ok   invalid handovers change nothing
+ok   handover text cannot add a claim marker
+ok   the marker stays on the reason line, and is one no longer
+ok   a claim that waits is live two days on
+ok   and lapses when two hours pass after its time
+ok   nobody else can claim it meanwhile
+ok   they hear until when it's kept
+ok   and nothing is posted
+ok   an ordinary claim has lapsed by then
+ok   Blocked counts too
+ok   a time alone keeps nothing
+ok   nor does a reason alone
+ok   nor a time that isn't one
+ok   nor an example in a code fence
+ok   nor another comment of the same writer
+ok   a claim that waits is handed on
+ok   with a comment of its own, since the wait was the old holder's
+ok   so the next one's claim is an ordinary one
+ok   a wait on the first claim still counts after a renewal
+ok   and is over two hours after its time
+ok   without a wait a renewed claim lapses as before
+ok   a wait from before a release keeps nothing
+ok   a wait written after a lapsed claim was replaced takes nothing back
+ok   a claim written by hand still takes an old claim that waits
+ok   a claim that came second to a live one stays second
+ok   a takeover ends a wait
+ok   and so does a release
+ok   a lapsed claim is replaced
+ok   a claim that waits is claimed again
+ok   it hears the day it's kept until
+ok   and that a wait keeps it
+ok   and nothing is posted then
+ok   its holder renews it as the work goes on
+ok   which posts a renewal though the wait still runs
+ok   so it's live once the wait is out
+ok   for two hours, like any other
+ok   a renewal just after the claim
+ok   posts nothing, as the claim stands without its wait
+ok   and gives the day too
+ok   a day February doesn't have keeps nothing
+ok   nor one April doesn't have
+ok   nor hour 24
+ok   a time indented by three spaces counts
+ok   one indented as code doesn't
+ok   a Windows line ending is fine
+ok   a reason that's indented is no line of its own
+ok   a claim handed on by editing lasts two hours from then
+ok   and no longer
+ok   it can be handed on
+ok   and the third one has it
+ok   a claim 30 minutes old is handed on with its branch
+ok   a push to that branch keeps it
+ok   a push to another doesn't
+ok   it's handed on again with another branch
+ok   that branch keeps it now
+ok   and the earlier one doesn't
+ok   a claim 30 minutes old is handed on to one who renews it
+ok   it renews
+ok   the branch still keeps it
+ok   a claim 30 minutes old that links its own branch is handed on
+ok   that branch doesn't keep the next one's claim
+ok   and isn't read
+ok   a claim 70 minutes old is handed on with its branch
+ok   a push to that branch keeps it
+ok   a push to another doesn't
+ok   it's handed on again with another branch
+ok   that branch keeps it now
+ok   and the earlier one doesn't
+ok   a claim 70 minutes old is handed on to one who renews it
+ok   it renews
+ok   the branch still keeps it
+ok   a claim 70 minutes old that links its own branch is handed on
+ok   that branch doesn't keep the next one's claim
+ok   and isn't read
+ok   a run claims an issue to hand it out
+ok   the claim says so, and by which run, with the usual marker
+ok   the run hears what its worker has to run
+ok   another run can't claim it then
+ok   the run can ask twice
+ok   which changes nothing
+ok   a dry claim by its worker
+ok   changes nothing either
+ok   a run claims a pull request to hand it out
+ok   its claim doesn't offer it, because taking one needs --take-over
+ok   an issue nobody started on goes to who can start
+ok   so it's then with session-b
+ok   in a claim that says so
+ok   and the worker it waited for is refused it
+ok   a renewal for a worker still in line doesn't start that half hour again
+ok   so it's then with session-b
+ok   one handed on 40 minutes ago is no different
+ok   so it's then with session-b
+ok   one handed out minutes ago stays with its worker
+ok   so it's then with session-a
+ok   one whose worker claimed it stays with it
+ok   so it's then with session-a
+ok   one somebody else would only hand out stays too
+ok   so it's then with session-a
+ok   one that waits for something stays too
+ok   so it's then with session-a
+ok   a pull request's stays, for a cloud agent may be on it
+ok   so it's then with session-a
+ok   one whose worker may have pushed stays with it
+ok   with nothing posted
+ok   one whose worker may have pushed stays with it
+ok   with nothing posted
+ok   one with a linked branch asks for its last push (40)
+ok   and is taken only when that's older than the hand-out
+ok   one with a linked branch asks for its last push (unread)
+ok   and is taken only when that's older than the hand-out
+ok   one with a linked branch asks for its last push (90)
+ok   and is taken only when that's older than the hand-out
+ok   a lapsed claim whose pull gets a push while another run claims it isn't replaced
+ok   with nothing posted
+ok   it says why
+ok   a lapsed claim whose pull gets a force_push while another run claims it isn't replaced
+ok   with nothing posted
+ok   it says why
+ok   a lapsed claim with no push since, on its pull, is replaced
+ok   after looking at its pushes twice more
+ok   and keeps its claim
+ok   each time asking GitHub
+ok   a lapsed claim whose branch gets a push while another run claims it isn't replaced
+ok   with nothing posted
+ok   it says why
+ok   a lapsed claim whose branch gets a force_push while another run claims it isn't replaced
+ok   with nothing posted
+ok   it says why
+ok   a lapsed claim with no push since, on its branch, is replaced
+ok   after looking at its pushes twice more
+ok   and keeps its claim
+ok   each time asking GitHub
+ok   one whose worker pushes while another run takes it stays with it
+ok   with nothing posted
+ok   it says why
+ok   a lapsed claim whose pushes can't be read again isn't replaced
+ok   with nothing posted
+ok   it says so
+ok   a lapsed claim whose pull gets a push that shows as GitHub takes another run's claim isn't replaced
+ok   the claim is taken back
+ok   it says why, and who has it
+ok   a lapsed claim whose pull gets a force_push that shows as GitHub takes another run's claim isn't replaced
+ok   the claim is taken back
+ok   it says why, and who has it
+ok   a lapsed claim whose branch gets a push that shows as GitHub takes another run's claim isn't replaced
+ok   the claim is taken back
+ok   it says why, and who has it
+ok   a lapsed claim whose branch gets a force_push that shows as GitHub takes another run's claim isn't replaced
+ok   the claim is taken back
+ok   it says why, and who has it
+ok   one whose worker's push shows as GitHub takes the takeover stays with it
+ok   the takeover is taken back
+ok   it says why
+ok   a takeover from alice's claim, with nobody assigned, is taken back
+ok   and the issue is left unassigned, as it was
+ok   a takeover from alice's claim, with alice assigned, is taken back
+ok   and the account assigned before stays
+ok   a takeover from bob's claim, with nobody assigned, is taken back
+ok   and the issue is left unassigned, as it was
+ok   a takeover from bob's claim, with alice assigned, is taken back
+ok   and the account assigned before stays
+ok   a lapsed claim whose pushes can't be read once it's taken isn't replaced
+ok   the claim is taken back
+ok   it says so
+ok   one that's started or handed out anew in the same moment stays
+ok   it says who may have it
+ok   one that's started or handed out anew in the same moment stays
+ok   it says who may have it
+ok   a dry run of that
+ok   changes nothing
+ok   its worker's first claim, minutes later,
+ok   posts what is true
+ok   and holds the issue from then
+ok   a late retry by the run
+ok   doesn't take that back
+ok   and says what to do if that worker is gone
+ok   a first claim that renews
+ok   posts what is true
+ok   and holds the issue from then
+ok   a first claim that renews in the last hour
+ok   posts what is true
+ok   and holds the issue from then
+ok   a first claim after a lapse
+ok   posts what is true
+ok   and holds the issue from then
+ok   a first claim on one that waits
+ok   posts what is true
+ok   and holds the issue from then
+ok   a run still looking after two hours
+ok   posts what is true
+ok   and holds the issue from then
+ok   a run that renews for a worker still to start
+ok   posts what is true
+ok   and holds the issue from then
+ok   a run that renews for a worker that has started
+ok   posts what is true
+ok   and holds the issue from then
+ok   a first claim GitHub refuses is still the worker's
+ok   and says so
+ok   and it's assigned
+ok   a run hands it to one that has started
+ok   says nothing of a worker to come
+ok   and no longer offers the issue to others
+ok   and holds the issue for it
+ok   and one the run had taken over
+ok   loses the words that nobody has started
+ok   --building goes with release only
+ok   and only with --to
+ok   so the issue stays claimed
+ok   the run hands it to a worker with a name of its own
+ok   and nobody has started yet
+ok   so whoever can start is still told how to take it
+ok   that worker claims it
+ok   and its claim says so
+ok   it's handed on once more
+ok   and nobody has started again
+ok   with its new worker holding it
+ok   a run takes an issue over to hand it out
+ok   which says nobody has started
+ok   a dry hand-on
+ok   says nothing of a worker that has it
+ok   an issue handed on isn't assigned
+ok   and the command it's told finishes that
+ok   with nothing changed in the claim
+ok   until the worker claims it
+ok   which says it's building
+ok   an issue taken over to hand out isn't assigned
+ok   and the command it's told finishes that
+ok   with nothing changed in the claim
+ok   until the worker claims it
+ok   which says it's building
+ok   a first claim just after the issue was handed on
+ok   hears who has it
+ok   and doesn't undo that
+ok   nor its words
+ok   a run whose claim lands after its worker's
+ok   says it's being built
+ok   a run that takes over after its worker did
+ok   says so too
+ok   and so does a hand-on in a comment
+ok   with the worker's claim last
+ok   a worker that takes over after its run did
+ok   says it has started
+ok   with no second takeover
+ok   a hand-on to one that has just taken it over
+ok   posts nothing
+ok   a run that asks again once its worker has claimed
+ok   posts what is true
+ok   and holds the issue from then
+ok   a run that renews then
+ok   posts what is true
+ok   and holds the issue from then
+ok   a run whose worker claimed and let go meanwhile
+ok   doesn't say it's being built
+ok   a worker told to take over what its run took over for it
+ok   says it has started
+ok   but one that's in neither's name
+ok   takes nothing
+ok   a hand-on whose reason quotes those words
+ok   still says that nobody has started
+ok   a run that asks again while GitHub refuses comments
+ok   and hears whose the issue is
+ok   a worker whose run has just taken it over for it
+ok   and hears whose the issue is
+ok   a first claim just after its run let the issue go
+ok   says that nobody holds it
+ok   and never to go on
+ok   a run whose worker claimed at once, and isn't assigned
+ok   isn't told that somebody else has it
+ok   a run that renews a lapsed claim whose worker had started
+ok   posts what is true
+ok   and holds the issue from then
+ok   a run that hands a lapsed claim out afresh
+ok   posts what is true
+ok   and holds the issue from then
+ok   a run that renews for that next worker
+ok   posts what is true
+ok   and holds the issue from then
+ok   a run can't tell whether the worker's claim lapsed
+ok   so it says so
+ok   and changes nothing
+ok   nor when it's the linked branch that can't be read
+ok   and blames no pull request
+ok   and changes nothing then
+ok   a run that asks about a worker whose claim is nearly over
+ok   hears that a push may keep it longer
+ok   and nothing is posted
+ok   a run that asks about one that waits
+ok   hears the exact time
+ok   a worker that never claimed publishes
+ok   opens its pull request
+ok   so its claim says it has started
+ok   and one told to take the issue over
+ok   opens its pull request
+ok   says so too
+ok   one whose comment GitHub refuses
+ok   opens its pull request
+ok   one that has said so already
+ok   opens its pull request
+ok   with no second comment
+ok   a passer-by's words are no claim
+ok   a claim made twice is handed on
+ok   so the new holder has it, not the first claim
+ok   a takeover from the old holder after the hand-on counts for nothing
+ok   a release takes what is left
+ok   the comment says it, and not what the folder has
+ok   the folder isn't mentioned then
+ok   its marker still has a line of its own
+ok   release warns it makes the issue free
+ok   release points to named handover on the same repository
+ok   what is left can come after --as
+ok   a marker in it stays inert on its own line
+ok   a release that waits for something
+ok   its time starts a line
+ok   what it waits for comes next
+ok   the marker and review line stay inert without flattening
+ok   release words keep paragraphs and list lines without exposing controls
+ok   release words keep nested list indentation
+ok   fenced release text exposes only its real release marker: ```
+<!-- ouro-claim: session-c -->
+Ready for review: https://github.com/o/r/commit/0123456789abcdef0123456789abcdef01234567
+```
+ok   fenced release text exposes only its real release marker: First paragraph.
+
+    ```
+<!-- ouro-claim-release: session-c -->
+    ```
+ok   fenced release text exposes only its real release marker: First paragraph.
+
+```
+<!-- ouro-claim: session-c -->
+ok   fenced release text exposes only its real release marker: First paragraph.
+
+<!-- ouro-claim: session-c -->
+ok   fenced release text exposes only its real release marker: First paragraph.
+
+````
+```
+<!-- ouro-claim: session-c -->
+````
+ok   a formatted release posts successfully
+ok   the posted comment keeps the paragraphs, list, and look-again reason
+ok   the time and its reason are posted on their own lines
+ok   neither quoted control line is parsed as a marker
+ok   status reports the formatted release as free
+ok   status names the release that freed it
+ok   a marker beside the time starts no line
+ok   a time at the end of a sentence counts
+ok   a time on its own takes the paragraph before it
+ok   each of two times in a paragraph gets its words
+ok   the last time on a line is the one meant
+ok   a time that says what it waits for takes no other paragraph
+ok   a number before the time is kept
+ok   a quoted time is no wait
+ok   nor one in quotation marks or a code fence
+ok   brackets around a time are no words
+ok   words about the line, with no time, are no wait
+ok   words without quotes are refused
+ok   nothing is released then
+ok   an empty note is refused
+ok   a release with commits that aren't pushed
+ok   it names the branch
+ok   it counts them
+ok   it links no commit
+ok   it tells the session to push
+ok   a release with pushed work, by link
+ok   it links the newest commit
+ok   it lists nothing that isn't pushed
+ok   a release with some of each
+ok   the link is still the newest pushed commit
+ok   it counts the one that isn't
+ok   it says there are files
+ok   a release from another repository's clone
+ok   it is posted
+ok   it says nothing about this folder
+ok   a release from a branch with no work
+ok   it says there is none
+ok   a release from the default branch, which may be a shared clone
+ok   it doesn't say there is no work
+ok   it asks the session to say
+ok   claim with no issue number is a usage error
+ok   help lists the claim commands and the probe flag
+ok   help names claim, release, --as, --take-over and --probe
+ok   merge --help prints help
+ok   it is the help for merge
+ok   merge --help asks GitHub nothing
+ok   merge -h prints help
+ok   it is the help for merge
+ok   merge -h asks GitHub nothing
+ok   wait --help prints help
+ok   it is the help for wait
+ok   wait --help asks GitHub nothing
+ok   wait -h prints help
+ok   it is the help for wait
+ok   wait -h asks GitHub nothing
+ok   claim --help prints help
+ok   it is the help for claim
+ok   claim --help asks GitHub nothing
+ok   claim -h prints help
+ok   it is the help for claim
+ok   claim -h asks GitHub nothing
+ok   release --help prints help
+ok   it is the help for release
+ok   release --help asks GitHub nothing
+ok   release -h prints help
+ok   it is the help for release
+ok   release -h asks GitHub nothing
+ok   unclaim --help prints help
+ok   it is the help for unclaim
+ok   unclaim --help asks GitHub nothing
+ok   unclaim -h prints help
+ok   it is the help for unclaim
+ok   unclaim -h asks GitHub nothing
+ok   release help describes named handover
+ok   release help names the one-step command
+ok   claim help describes named handover
+ok   claim help names the equivalent takeover
+ok   merge help warns that optional checks may arrive after merging
+ok   merge help explains late optional checks
+ok   "Fixes #7" opens while another session has the issue
+ok   it says who has it
+ok   the branch is pushed
+ok   the PR is opened
+ok   it keeps its words
+ok   the claimant is told, with the link
+ok   the claim is left alone
+ok   a run with a name isn't told it has none
+ok   "Fixes: ourostack/example#7" opens while another session has the issue
+ok   it says who has it
+ok   the branch is pushed
+ok   the PR is opened
+ok   it keeps its words
+ok   the claimant is told, with the link
+ok   the claim is left alone
+ok   a run with a name isn't told it has none
+ok   "Closes https://github.com/ourostack/example/issues/7" opens while another session has the issue
+ok   it says who has it
+ok   the branch is pushed
+ok   the PR is opened
+ok   it keeps its words
+ok   the claimant is told, with the link
+ok   the claim is left alone
+ok   a run with a name isn't told it has none
+ok   "Relates to #7" opens while another session has the issue
+ok   it says who has it
+ok   the branch is pushed
+ok   the PR is opened
+ok   it keeps its words
+ok   the claimant is told, with the link
+ok   the claim is left alone
+ok   a run with a name isn't told it has none
+ok   "Refs: https://github.com/ourostack/example/issues/7" opens while another session has the issue
+ok   it says who has it
+ok   the branch is pushed
+ok   the PR is opened
+ok   it keeps its words
+ok   the claimant is told, with the link
+ok   the claim is left alone
+ok   a run with a name isn't told it has none
+ok   a pull request opens while the claim's linked branch is unread
+ok   the time it gives may be too early, and it says so
+ok   it opens without a session name too
+ok   it says whose claim it is, in case it's theirs
+ok   the claimant is told without one, and not that somebody else did it
+ok   a claimant who can't be told doesn't stop it
+ok   it says how to tell them
+ok   a comment that arrived though its answer was lost
+ok   counts as told
+ok   and isn't posted twice
+ok   a push by another session to a pull request already open
+ok   doesn't say that session opened it
+tools/ouro-pr/test/run.sh: command substitution: line 1320: syntax error near unexpected token `newline'
+tools/ouro-pr/test/run.sh: line 1322: session-a; dry=0; tell_claimants o/r session-b https://github.com/o/r/pull/9' 2>/dev/null; grep -c post /tmp/ouro-waits-gxTw/ew-run/tools/ouro-pr/test/.scratch-25877/posts): No such file or directory
+tools/ouro-pr/test/run.sh: command substitution: line 1320: `  gh() { case "$*" in *POST*'
+tools/ouro-pr/test/run.sh: line 21: echo: write error: Broken pipe
+ok   with the open pull requests unreadable it still opens
+ok   and leaves closing a claimed issue to whoever has it
+ok   an unclaimed issue then
+ok   is still closed
+ok   and it says to look
+ok   a claim this session holds passes
+ok   the branch is pushed
+ok   the PR is opened
+ok   a claim its own session has released passes
+ok   an issue that cannot be read does not block publishing
+ok   the failed read is said
+ok   the branch is pushed after a failed read
+ok   a claim on a closed issue is not checked
+ok   a probe skips the claim check, and carries the probe label
+ok   the probe label is created first
+ok   the PR carries the probe label
+ok   the probe is pushed
+ok   a probe gets no auto-merge
+ok   it says why
+ok   a probe/ branch is a probe without the flag
+ok   the probe/ PR carries the label
+ok   the probe/ PR gets no auto-merge
+ok   an ordinary PR gets no probe label and goes on to auto-merge
+ok   no label is passed
+ok   auto-merge is looked at
+ok   --dry-run --probe prints the label and the PR and pushes nothing
+ok   the label is printed, not created
+ok   the PR is printed
+ok   the printed PR carries the probe label
+ok   nothing is pushed in a dry run
+ok   a mistyped command is refused
+ok   it names the likely one
+ok   it lists the commands
+ok   it pushes nothing
+ok   it asks GitHub nothing
+ok   refused: list
+ok   it says: I don't know "list". Nothing
+ok   nothing is pushed and no PR is opened
+ok   refused: --title Fix the thing
+ok   it says: I don't know "the".
+ok   nothing is pushed and no PR is opened
+ok   refused: --label=ui bug
+ok   it says: I don't know "bug".
+ok   nothing is pushed and no PR is opened
+ok   refused: --fill bug
+ok   it says: I don't know "bug".
+ok   nothing is pushed and no PR is opened
+ok   refused: --dryrun
+ok   it says: I don't know "--dryrun". Did you mean --dry-run?
+ok   nothing is pushed and no PR is opened
+ok   refused: --lable bug
+ok   it says: I don't know "--lable". Did you mean --label?
+ok   nothing is pushed and no PR is opened
+ok   refused: -z
+ok   it says: I don't know "-z".
+ok   nothing is pushed and no PR is opened
+ok   refused: --label --dry-run
+ok   it says: --label needs a value
+ok   nothing is pushed and no PR is opened
+ok   refused: --label
+ok   it says: --label needs a value
+ok   nothing is pushed and no PR is opened
+ok   refused: --label --fill=true
+ok   it says: --label needs a value
+ok   nothing is pushed and no PR is opened
+ok   refused: --title --dry-run
+ok   it says: --title needs a value
+ok   nothing is pushed and no PR is opened
+ok   refused: --base --dry-run
+ok   it says: --base needs a value
+ok   nothing is pushed and no PR is opened
+ok   refused: --body-file --dry-run
+ok   it says: --body-file needs a value
+ok   nothing is pushed and no PR is opened
+ok   refused: --title --body=two words
+ok   it says: --title needs a value
+ok   nothing is pushed and no PR is opened
+ok   refused: --title --
+ok   it says: --title needs a value
+ok   nothing is pushed and no PR is opened
+ok   refused: --title --dryrun
+ok   it says: --title needs a value
+ok   nothing is pushed and no PR is opened
+ok   refused: --title --dry_run
+ok   it says: --title needs a value
+ok   nothing is pushed and no PR is opened
+ok   refused: --title --dryrun2
+ok   it says: --title needs a value
+ok   nothing is pushed and no PR is opened
+ok   refused: --title -fa
+ok   it says: --title needs a value
+ok   nothing is pushed and no PR is opened
+ok   refused: --title -mNext one
+ok   it says: --title needs a value
+ok   nothing is pushed and no PR is opened
+ok   refused: --label --body=two words
+ok   it says: --label needs a value
+ok   nothing is pushed and no PR is opened
+ok   refused: --label --
+ok   it says: --label needs a value
+ok   nothing is pushed and no PR is opened
+ok   refused: --label --dryrun
+ok   it says: --label needs a value
+ok   nothing is pushed and no PR is opened
+ok   refused: --label --dry_run
+ok   it says: --label needs a value
+ok   nothing is pushed and no PR is opened
+ok   refused: --label --dryrun2
+ok   it says: --label needs a value
+ok   nothing is pushed and no PR is opened
+ok   refused: --label -fa
+ok   it says: --label needs a value
+ok   nothing is pushed and no PR is opened
+ok   refused: --label -mNext one
+ok   it says: --label needs a value
+ok   nothing is pushed and no PR is opened
+ok   refused: -f. stauts
+ok   it says: I don't know "-f.".
+ok   nothing is pushed and no PR is opened
+ok   refused: -- stauts
+ok   it says: nothing goes after --, and "stauts" does
+ok   nothing is pushed and no PR is opened
+ok   refused: --title Add help
+ok   it says: help goes first
+ok   nothing is pushed and no PR is opened
+ok   refused: --draft=true
+ok   it says: no drafts
+ok   nothing is pushed and no PR is opened
+ok   refused: -d=true
+ok   it says: no drafts
+ok   nothing is pushed and no PR is opened
+ok   refused: -fd
+ok   it says: no drafts
+ok   nothing is pushed and no PR is opened
+ok   refused: --dry-run=yes
+ok   it says: --dry-run is true or false
+ok   nothing is pushed and no PR is opened
+ok   refused: --done-waiting all fixed
+ok   it says: --done-waiting goes with a command
+ok   nothing is pushed and no PR is opened
+ok   refused: --which 5 --done-waiting all fixed
+ok   it says: --which goes with a command
+ok   nothing is pushed and no PR is opened
+ok   refused: merge 12
+ok   it says: merge goes first: gh ouro-pr merge
+ok   nothing is pushed and no PR is opened
+ok   help prints help
+ok   it is help
+ok   it pushes nothing
+ok   it asks GitHub nothing
+ok   --dry-run help prints help
+ok   it is help
+ok   it pushes nothing
+ok   it asks GitHub nothing
+ok   help claim prints help
+ok   it is help
+ok   it pushes nothing
+ok   it asks GitHub nothing
+ok   help help prints help
+ok   it is help
+ok   it pushes nothing
+ok   it asks GitHub nothing
+ok   --help=true prints help
+ok   it is help
+ok   it pushes nothing
+ok   it asks GitHub nothing
+ok   help for a mistyped command is refused
+ok   it names the likely one
+ok   help that can't be fetched fails
+ok   and doesn't call the command unknown
+ok   --dry-run=true is a dry run
+ok   it prints the push
+ok   and doesn't make it
+ok   flags for gh pr create are passed on with their values
+ok   each value gets through
+ok   and the branch is pushed
+ok   refused: --fill bug
+ok   it says: I don't know "bug".
+ok   nothing is pushed and no PR is opened
+ok   an older gh's flags are passed on too
+ok   with their values
+ok   the REBASE warning follows the PR's base and head without changing the push or merge
+ok   a lapsed claim does not refuse a PR
+ok   it says the claim lapsed, with the time of its last activity
+ok   the branch is pushed
+ok   the PR is opened
+ok   a claim with only a recent comment from the claimant has lapsed and does not refuse
+ok   it says the claim lapsed despite the comment
+ok   the branch is pushed
+ok   a claim with a recent push to a PR that references the issue still stands
+ok   so its session is told
+ok   a push that was read still counts when another PR's can't be
+ok   so the claim is live
+ok   taking over on publishing works when the pushes can't be read
+ok   the takeover is posted
+ok   a PR with no push on record is no sign of life
+ok   the lapse is said
+ok   a referencing PR last pushed before the claim is no sign of life
+ok   the lapse is said
+ok   a lapsed claim is replaced by claim, with its own marker
+ok   the lapse is said
+ok   the new claim is posted
+ok   a lapsed claim can still be released by its session
+ok   the release is posted
+ok   a live claim can be explicitly renewed early
+ok   the renewal is posted
+ok   status shows the renewal
+ok   the later activity is shown
+ok   repeating early renewal is harmless
+ok   the repeat posts no comment
+ok   a stopped worker's claim still lapses
+ok   status reports the lapse
+ok   ordinary claiming leaves a live claim alone
+ok   ordinary claiming posts no renewal
+ok   another session cannot renew the live claim
+ok   the other session posts no comment
+ok   a fresh claim needs no renewal
+ok   a fresh claim gets no comment
+ok   a renewal that is too early says when it can be made
+ok   a recent PR push makes renewal unnecessary
+ok   the push prevents an extra comment
+ok   a dry early renewal posts nothing
+ok   the dry run shows the renewal
+ok   the dry run makes no comment
+ok   renewal cannot replace another session's lapsed claim
+ok   the lapsed claim gets no comment from another session
+ok   the holder can explicitly renew after lapse
+ok   the lapsed renewal is posted
+ok   renewal and takeover cannot be combined
+ok   the refusal names both options
+ok   renewal does not create a new claim
+ok   a free issue gets no comment
+ok   an early renewal not read back is not reported as made
+ok   the unread renewal is reported
+ok   the holder is told to check status before retrying
+ok   a renewal comment that is not accepted as a claim is not reported as made
+ok   the rejected renewal is reported
+ok   a takeover during renewal keeps the other session's claim
+ok   the winner is named without calling it a first claim
+ok   the losing renewal is deleted
+ok   a release during renewal leaves the issue free
+ok   the renewal after the release is deleted
+ok   the release is named
+ok   a renewal works with GitHub-shaped comments
+ok   status reads the renewed GitHub-shaped comment
+ok   status reports the actual later time
+ok   claiming again renews this session's own lapsed claim
+ok   it says the claim had lapsed
+ok   it posts a new claim
+ok   it says it has the issue
+ok   the comment reads as a renewal (#933)
+ok   and not as somebody starting
+ok   it says to name who has any added or passed-on part
+ok   it asks once where else the cause fits, before anything is built
+ok   and the renewed claim is live
+ok   it says so
+ok   a worker whose issue was claimed for it is asked too
+ok   so another session can't take the issue
+ok   a push keeps this session's claim live
+ok   it counts from the push
+ok   it adds no comment
+ok   a claim of its own that may have lapsed is renewed
+ok   it posts a new claim
+ok   a session that took the lapsed claim first keeps the issue
+ok   it names that session
+ok   and the renewal that came second is deleted
+ok   a renewal that can't be read back is not reported as made
+ok   it says to claim again
+ok   an issue with a finished commit can be claimed once its claim has lapsed
+ok   the claimant hears that it's built
+ok   the claim links the commit, for a worker who only reads the issue
+ok   the claim keeps its marker
+ok   a later release with handoff text and saved work
+ok   the claim leads with the release and keeps the saved work
+ok   the session hears the release first and keeps the saved work
+ok   the older commit is not prescribed for a new pull request
+ok   a release edited after the saved note
+ok   the claim leads with the edited release
+ok   the session hears the edited release first
+ok   a newer release when the saved commit has a pull request
+ok   the existing pull request is still reported
+ok   a newer release when the saved work is held
+ok   the hold is still reported
+ok   a saved note edited after the release
+ok   the edited saved note keeps the existing claim wording
+ok   the edited saved note keeps the existing session wording
+ok   a release in the saved note itself
+ok   the same comment keeps the existing claim wording
+ok   the same comment keeps the existing session wording
+ok   a later release without handoff text
+ok   a bare release keeps the existing wording
+ok   claiming again
+ok   says it again
+ok   a takeover of finished work
+ok   says it's built
+ok   and links the commit on the issue
+ok   of several ready commits
+ok   the newest in this repository is the one
+ok   a ready commit that already has a pull request
+ok   points to the pull request that's open
+ok   and asks for no second one
+ok   a ready commit that merged, on an issue that's open
+ok   says to look at what's still wrong
+ok   and doesn't say it's built
+ok   a ready commit that merged, with open pull requests built on it
+ok   names the one that merged
+ok   and on the issue too
+ok   a ready commit in several open pull requests
+ok   names the one that ends at it
+ok   a ready commit that merged only into another branch
+ok   names the open one that brings it to main
+ok   a ready commit that merged only into another branch, with nothing open
+ok   says it isn't on main
+ok   a ready commit that merged, with an open pull request that mentions the issue
+ok   the comment names both
+ok   names both
+ok   saved work that's held
+ok   says so
+ok   and doesn't say to publish it
+ok   held work that has a pull request
+ok   says both
+ok   saved work whose pull requests can't be read
+ok   says to look for one
+ok   and doesn't say to open one
+ok   a ready commit on an issue an open pull request mentions
+ok   says to look there first
+ok   and still gives the commit
+ok   and the comment says to look there first
+ok   renewing a claim on an issue that another open pull request fixes
+ok   the comment names the one that fixes it
+ok   and tells nobody to open one
+ok   the session hears the same
+ok   and isn't told to open one
+ok   one that says Fixes https://github.com/ourostack/example/issues/7
+ok   fixes it too
+ok   one that says Closes: ourostack/example#7.
+ok   fixes it too
+ok   one that says Fixes https://github.com/ourostack/other/issues/7
+ok   doesn't
+ok   one that says Fixes https://github.com/ourostack/example/issues/70
+ok   doesn't
+ok   one that says Part of #7
+ok   doesn't
+ok   one whose pushes can't be read
+ok   is still named
+ok   one with no push on record
+ok   is named as well
+ok   one beside work that's held
+ok   is in the comment
+ok   one beside a commit whose pull requests can't be read
+ok   is in the comment too
+ok   one beside a newer release
+ok   comes after the release
+ok   one that has the commit, beside a newer release
+ok   is named once
+ok   an issue with no ready commit
+ok   is claimed as before
+ok   with nothing about finished work
+ok   --take-over with an empty reason fails
+ok   it says it needs a reason
+ok   --take-over with a blank reason fails
+ok   --take-over without a session name fails
+ok   it says it needs a session name
+ok   it posts nothing
+ok   --take-over with a reason takes a live claim over and proceeds
+ok   the takeover is posted, with the reason
+ok   it carries the marker for the new session
+ok   it says so
+ok   the branch is pushed
+ok   the PR is opened
+ok   a pull request GitHub refuses for now is opened once it takes posts again: pull request create failed: GraphQL: was
+ok   it asked until it was taken
+ok   it says that it waits, once
+ok   it goes on with the link it got
+ok   a pull request GitHub refuses for now is opened once it takes posts again: GraphQL: API rate limit already exceeded
+ok   it asked until it was taken
+ok   it says that it waits, once
+ok   it goes on with the link it got
+ok   a pull request GitHub refuses for now is opened once it takes posts again: HTTP 403: You have exceeded a secondary 
+ok   it asked until it was taken
+ok   it says that it waits, once
+ok   it goes on with the link it got
+ok   it gives up in the end
+ok   after as many tries as it has
+ok   it says there's no pull request
+ok   any other failure ends it
+ok   at the first try
+ok   with what GitHub said
+ok   a refusal over its labels, once it's open, ends it
+ok   at the first try too
+ok   another pull request for the issue, opened during the wait, ends it
+ok   it names that one
+ok   one for another issue, or from before, doesn't: 71 2099-01-01T00:00:00Z
+ok   one for another issue, or from before, doesn't: 7 2020-01-01T00:00:00Z
+ok   a refused assignment doesn't stop the publish
+ok   the PR is still opened
+ok   it says what finishes the assignment
+ok   a publish whose takeover came second goes on
+ok   it says who has the issue
+ok   and the branch and its pull request are there
+ok   which opens
+ok   an account assigned before it stays
+ok   a publish whose takeover GitHub refuses goes on
+ok   it says who has the issue still
+ok   and the pull request opens
+ok   --take-over in a dry run only prints
+ok   the takeover is printed, not posted
+ok   nothing is pushed
+ok   publishing a piece of an issue somebody holds
+ok   opens the PR
+ok   comments nothing on the issue
+ok   and assigns nobody
+ok   publishing a piece of an issue somebody holds, with --take-over
+ok   opens the PR
+ok   comments nothing on the issue
+ok   and assigns nobody
+ok   claim --take-over takes the issue over
+ok   whoever takes it over is asked where else the cause fits
+ok   the taker is assigned
+ok   the takeover is posted, with the marker
+ok   a takeover assigns in the very next call too
+ok   no separate claim is posted
+ok   the named holder can be taken over
+ok   the takeover names the expected holder
+ok   a stale expected holder cannot be taken over
+ok   it names the new holder and when
+ok   the stale takeover posts nothing
+ok   the stale takeover deletes nothing
+ok   the new holder keeps the claim
+ok   whoever was taken over lets go of nothing
+ok   it is told so
+ok   the taker lets it go too
+ok   then nobody has it
+ok   a different lapsed holder is not replaced
+ok   the lapsed holder is named
+ok   a lapsed mismatch writes nothing
+ok   the current session cannot bypass a stale expected holder
+ok   an own-claim mismatch writes nothing
+ok   a missing expected claim is not replaced
+ok   the missing claim is explained
+ok   a missing claim writes nothing
+ok   --from needs a takeover
+ok   --from needs a holder
+ok   --from rejects invalid names
+ok   --from cannot be repeated
+ok   --from is not a publish option
+ok   of two sessions taking an issue over together, the second stops
+ok   it names the first
+ok   its takeover is deleted
+ok   its account comes off, since the first is another's
+ok   a takeover GitHub doesn't show yet is not taken for a lost one
+ok   it says to claim again
+ok   it deletes nothing
+ok   a takeover another run of the same session just made is enough
+ok   it isn't posted twice
+ok   the taker is still assigned
+ok   a takeover another session just made stops this one
+ok   it names who has it
+ok   nothing is posted over it
+ok   a plain title, branch and body fix nothing
+ok   a title that starts with Fix is a fix
+ok   a conventional fix: title is a fix
+ok   a Hotfix title is a fix
+ok   a fix/ branch is a fix
+ok   a fix- segment in a branch is a fix
+ok   fixture and prefix in a branch are not fixes
+ok   a body that fixes an issue is a fix
+ok   fixing another repository's issue is a fix too
+ok   closing an issue is not by itself a fix
+ok   a Caught by line naming a check passes
+ok   Caught by: none with a reason passes
+ok   the line is matched without regard to case
+ok   no Caught by line fails
+ok   an empty Caught by line fails
+ok   Caught by: none without a reason fails
+ok   Caught by: none. without a reason fails
+ok   Caught by inside a sentence does not count
+ok   a fix without a Caught by line is refused
+ok   the refusal says why it is a fix and teaches the line
+ok   it shows both forms of the line
+ok   nothing was pushed for a fix without the line
+ok   no PR was opened for a fix without the line
+ok   a Fix title without the line is refused
+ok   the title is named as the reason
+ok   a fix/ branch without the line is refused
+ok   Caught by: none without a reason is refused
+ok   nothing was pushed for a bare none
+ok   Caught by: none with a reason opens the PR
+ok   the fix with a reason is pushed
+ok   a dry run of a fix without the line refuses too
+ok   a probe needs no Caught by line
+ok   a fix whose body comes from its commit is refused without the line
+ok   a fix whose commit carries the line opens the PR
+ok   a colon and another repository: the PR opens
+ok   a colon and another repository: the body
+ok   it says so
+ok   links: the PR opens
+ok   links: the body
+ok   a line break stays: the PR opens
+ok   a line break stays: the body
+ok   issues, closed pull requests, other paragraphs and code keep their words: the PR opens
+ok   issues, closed pull requests, other paragraphs and code keep their words: the body
+ok   nothing is said
+ok   backticks in a sentence hide nothing: the PR opens
+ok   backticks in a sentence hide nothing: the body
+ok   code that ends hides nothing after it: the PR opens
+ok   code that ends hides nothing after it: the body
+ok   GitHub doesn't answer: the PR opens
+ok   GitHub doesn't answer: the body
+ok   it says GitHub didn't
+ok   a check that breaks: the PR opens
+ok   a check that breaks: the body
+ok   it says it couldn't check
+ok   a commit message that closes one: the PR opens
+ok   it asks for the commit message to be reworded
+ok   another session's text is published all the same
+ok   the title and first line of prose are read back
+ok   once, among the last lines
+ok   a probe is read back too
+ok   a description that is only a heading shows it
+ok   an empty description is shown too
+ok   it says it's empty
+ok   text that can't be read back doesn't fail the publish
+ok   it says to look
+ok   a run on a PR that's already open passes
+ok   it says the text given wasn't used
+ok   so does one given no text
+ok   which says only what's there
+ok   a session name with a space is refused
+ok   the push rule refuses the credited commits themselves
+ok   a branch with a commit the rule refuses isn't published
+ok   it says nothing was pushed, and why
+ok   it names the one commit
+ok   it says which line to keep
+ok   the local branch is unchanged
+ok   GitHub has no such branch
+ok   when the rules can't be read the commits go out as they are, and GitHub's rule still decides
+ok   it says it could not look
+ok   GitHub's rule refused them
+ok   a branch pushed before the rule still takes new commits
+ok   they go out as they are
+ok   a pull request opens while another session moves origin/main
+ok   it did move meanwhile
+ok   the pull request was opened
+ok   the fetch that looks for conflicts before a merge gets through too
+ok   origin/main moved then as well
+ok   and it has GitHub's main
+ok   save 1 of a cloud branch is a plain push
+ok   GitHub has the same commits after save 1
+ok   save 2 of a cloud branch is a plain push
+ok   GitHub has the same commits after save 2
+ok   the saved commits keep the credit line
+ok   saving opens no pull request
+ok   ruleset-queue-push lets a cloud branch be published
+ok   ruleset-queue-push-ouro-ui lets a cloud branch be published
+ok   a cloud branch is published
+ok   the published commits are the local ones
+ok   ouro-ui's rule takes an ordinary bot
+ok   the other rule refuses it
+ok   a second rule counts, and so does an older commit
+ok   only the refused commit is named
+ok   a rule with .negate = false isn't one this can read
+ok   a rule with .operator = "contains" isn't one this can read
+ok   where no rule refuses them, credited commits go out as they are
+ok   the pushed commit is the local one
+ok   a branch made in the cloud is published
+ok   a dry run shows the line in the message, read from the branch, once
+ok   a pull request nobody else read is still published
+ok   its body says so
+ok   below what the writer said
+ok   and the writer is told to get a reader now
+ok   at the end of what it says
+ok   and how to say who it was
+ok   the writer's own file is left alone
+ok   one that merges itself is published
+ok   the post-open watch advice explains --all
+ok   with the message at the end
+ok   turning on auto-merge is the first thing it asks GitHub after opening it
+ok   one for an issue somebody has is published
+ok   auto-merge comes first there too
+ok   and the claimant hears once
+ok   one with its title given as --title=X is published
+ok   and what GitHub has is read, not guessed
+ok   one that took long to open is published
+ok   and how it merges is read again
+ok   with no GraphQL calls left, a new one waits for auto-merge too
+ok   until it's on
+ok   its writer is told to get a reader before the wait, once
+ok   or merges over REST once it may
+ok   with the message it opened with
+ok   but not while GitHub still names the commit before this one
+ok   so it merges nothing
+ok   one for a merge queue is published
+ok   one for a queue waits for calls as well
+ok   until it's on
+ok   and goes past no queue
+ok   and says the rest before it waits
+ok   with every GraphQL read refused, a new one is still published
+ok   it's opened
+ok   and auto-merge is on
+ok   a branch that has one already is published
+ok   to that one
+ok   and gets no second
+ok   one from a branch of the same name elsewhere isn't taken for it: {"full_name": "ourostack/another"}
+ok   so it gets its own
+ok   one from a branch of the same name elsewhere isn't taken for it: null
+ok   so it gets its own
+ok   one that can't be looked up at all stops there
+ok   nothing is opened
+ok   and it says so
+ok   a publish that fails after finding its repository
+ok   asked which repository it is
+ok   and whether it's public
+ok   is run again at once and publishes
+ok   without asking which repository it is again
+ok   or whether it's public
+ok   but asks again whether the branch has a pull request
+ok   and opens it
+ok   five minutes later it asks again
+ok   a branch whose lookup MS Desk's gh refuses
+ok   is looked up over REST
+ok   and goes to the pull request it has
+ok   with no second opened
+ok   a branch whose pull request can't be looked up
+ok   gets none opened
+ok   and nothing pushed
+ok   and is told why
+ok   and that an earlier run may have opened one
+ok   one gh says has none gets one
+ok   opened
+ok   one the queue won't take says so
+ok   with the message before the wait
+ok   one whose repository can't be read says so
+ok   and that nothing will merge it
+ok   with the message at the end
+ok   a reason for no reader is published: Read by: nobody but its writer, because it is one eight-line function.
+ok   as it was written
+ok   and its writer is told to get a reader now
+ok   a reason for no reader is published: **Read by:** Nobody but its writer. Its self-check runs in CI.
+ok   as it was written
+ok   and its writer is told to get a reader now
+ok   a reason for no reader is published: Read by: its writer. A second reader has not seen it.
+ok   as it was written
+ok   and its writer is told to get a reader now
+ok   a reason for no reader is published: Read by: the author alone.
+ok   as it was written
+ok   and its writer is told to get a reader now
+ok   a reason for no reader is published: Read by: _no one_ but me
+ok   as it was written
+ok   and its writer is told to get a reader now
+ok   a reason for no reader is published: Read by: N/A, docs only
+ok   as it was written
+ok   and its writer is told to get a reader now
+ok   a reason for no reader is published: Read by: its writer, because it is small
+ok   as it was written
+ok   and its writer is told to get a reader now
+ok   one that names its reader is published
+ok   with the line it came with
+ok   and nothing more is said
+ok   a reader who missed a late line is still a reader
+ok   so nothing more is said there either
+ok   one that names a reader is published: Read by: the author of the issue, who found nothing.
+ok   and nobody is told to get one
+ok   one that names a reader is published: Read by: its writer, then a fresh agent, which found a missing test.
+ok   and nobody is told to get one
+ok   one that names a reader is published: Read by: a fresh agent. It asked why "Read by: nobody" was missed.
+ok   and nobody is told to get one
+ok   one that names a reader is published: Read by: a fresh agent, which found nothing. / Read by: nobody but its writer.
+ok   and nobody is told to get one
+ok   one that names a reader is published: Read by: a fresh agent. /  / > Read by: nobody but its writer.
+ok   and nobody is told to get one
+ok   a reader is seen in: **Read by**: a fresh agent
+ok   a reader is seen in: - Read by: a fresh agent
+ok   a reader is seen in: ## Read by
+ok   a reader is seen in: Read by: [a fresh agent](https://example.test)
+ok   nobody is named in: **Read by:**
+ok   nobody is named in: Read by: <who, and what they found>
+ok   nobody is named in: ## Read bytes lazily
+ok   a body on standard input is published
+ok   whole
+ok   a body made from several commits
+ok   keeps who read each
+ok   and says nothing else about it
+ok   an empty line names nobody
+ok   so it says nobody
+ok   a sentence that mentions it isn't the line
+ok   so the line is added
+ok   a probe is opened
+ok   and needs no reader
+ok   nor is told to get one
+ok   a description names a wait: auto-merge stays off until the outside evaluation passes
+ok   a description names a wait: Pending: the Rust tests on macOS and the PR checks. Keep auto-merge off until they pass.
+ok   a description names a wait: This can't merge yet. The evaluation is still running.
+ok   a description names a wait: Do not merge until the evaluation passes.
+ok   a description names a wait: Waiting on the outside evaluation, because it failed once.
+ok   a description names a wait: On hold until the evaluation passes.
+ok   a description names a wait: Auto-merge is off. It goes on once the evaluation passes.
+ok   a description names a wait: Read by: an independent agent is reading it now; this waits, unmerged, for what it finds.
+ok   a description names a wait: **Qualification pending. Keep auto-merge off.**
+ok   a description names a wait: **Do not merge or release yet.**
+ok   a description names a wait: **It must not merge or deploy yet.** It waits for a trial.
+ok   a description names a wait: This pull request stays on hold so the trial can end.
+ok   a description names a wait: - Waiting on the evaluation, because it failed
+ok   a description names a wait: Do not merge this PR until it passes.
+ok   a description names a wait: Don’t merge until it passes.
+ok   a description names a wait: This PR is blocked on the evaluation.
+ok   a description names a wait: Auto-merge will stay off
+until it passes.
+ok   a description names a wait: This PR waits
+ok   not a pull request hold: The issue stays open until the release is checked.
+ok   not a pull request hold: The daemon waits for the server to start.
+ok   not a pull request hold: If the lock is held, this waits for it to be released.
+ok   not a pull request hold: Auto-merge was turned off by the old code until the checks passed; now it stays on.
+ok   not a pull request hold: It turns auto-merge off. It stands through later pushes until somebody ends it.
+ok   not a pull request hold: When a check is red, the pull request waits and its owner is told.
+ok   not a pull request hold: Fixes a bug where auto-merge stays off until someone pushes again.
+ok   not a pull request hold: This waits for the lock, then runs git merge.
+ok   not a pull request hold: <!-- Do not merge until reviewed -->
+ok   not a pull request hold: > Fix the PR that says auto-merge stays off until evaluation passes.
+ok   not a pull request hold: ```
+This PR waits for a test.
+```
+ok   a PR with an unrecorded wait is still published
+ok   its writer is told how to record the wait
+ok   merge resolves a number in the selected repository (-R)
+ok   the merge uses the resolved URL
+ok   wait resolves a number in the selected repository (-R)
+ok   the wait comments on that URL
+ok   merge resolves a number in the selected repository (--repo)
+ok   the merge uses the resolved URL
+ok   wait resolves a number in the selected repository (--repo)
+ok   the wait comments on that URL
+ok   GH_REPO selects the repository for merge
+ok   the merge keeps that URL
+ok   GH_REPO selects the repository for wait
+ok   the wait uses that URL
+ok   an explicit repository overrides GH_REPO
+ok   the explicit repository wins
+ok   claim reads the selected repository
+ok   claim does not read the checkout's issue
+ok   release reads the selected repository
+ok   release does not read the checkout's issue
+ok   unclaim reads the selected repository
+ok   unclaim does not read the checkout's issue
+ok   GH_REPO selects the issue repository
+ok   the selected issue is read
+ok   the explicit issue repository overrides GH_REPO
+ok   the explicit issue repository is read
+ok   wait accepts -R before its reason
+ok   the wait still uses the selected URL
+ok   merge acts on the selected repository, not the checkout or GH_REPO
+ok   the merge is sent to the resolved URL
+ok   the branch rules are read from the selected repository
+ok   no merge is sent to the checkout
+ok   the lowest open pull request of a stack merges
+ok   it keeps the head it checked and the clean message
+ok   it waits for GitHub's answer
+ok   it says it merged
+ok   a stack waits for a running check
+ok   the running check is looked at again
+ok   a merge GitHub refuses later fails
+ok   it says why
+ok   failed checks stop a stack's merge
+ok   and ask GitHub for nothing
+ok   open pull requests below it stop its merge
+ok   they are named
+ok   and none is merged with it
+ok   a stack that can't be read isn't merged
+ok   and nothing is asked of GitHub
+ok   a stack joins the merge queue where there is one
+ok   the queue decides the method and message
+ok   it isn't called merged
+ok   a stack merges where no check is required
+ok   with the same request
+ok   an ordinary merge asks nothing about stacks
+ok   gh's own output stays on standard output
+ok   and its warnings don't join it
+ok   publishing a stacked pull request adds it to the queue
+ok   with the same request to the queue
+ok   merge refuses a repository selector with a qualified target
+ok   the conflict is explained
+ok   the conflict causes no write
+ok   wait refuses a repository selector with a qualified target
+ok   the conflict is explained
+ok   the conflict causes no write
+ok   claim refuses a repository selector with a qualified target
+ok   the conflict is explained
+ok   the conflict causes no write
+ok   release refuses a repository selector with a qualified target
+ok   the conflict is explained
+ok   the conflict causes no write
+ok   merge refuses unknown flags
+ok   the rejected flag is named
+ok   nothing is written for an unknown flag
+ok   no PR is changed for an unknown flag
+ok   no PR is merged for an unknown flag
+ok   merge refuses a missing repository
+ok   merge refuses an invalid repository
+ok   wait refuses unknown flags
+ok   the rejected flag is named
+ok   nothing is written for an unknown flag
+ok   no PR is changed for an unknown flag
+ok   no PR is merged for an unknown flag
+ok   wait refuses a missing repository
+ok   wait refuses an invalid repository
+ok   claim refuses unknown flags
+ok   the rejected flag is named
+ok   nothing is written for an unknown flag
+ok   no PR is changed for an unknown flag
+ok   no PR is merged for an unknown flag
+ok   claim refuses a missing repository
+ok   claim refuses an invalid repository
+ok   release refuses unknown flags
+ok   the rejected flag is named
+ok   nothing is written for an unknown flag
+ok   no PR is changed for an unknown flag
+ok   no PR is merged for an unknown flag
+ok   release refuses a missing repository
+ok   release refuses an invalid repository
+ok   unclaim refuses unknown flags
+ok   the rejected flag is named
+ok   nothing is written for an unknown flag
+ok   no PR is changed for an unknown flag
+ok   no PR is merged for an unknown flag
+ok   unclaim refuses a missing repository
+ok   unclaim refuses an invalid repository
+ok   merge refuses another command as an extra argument
+ok   the extra argument is named
+ok   the extra argument starts no issue operation
+ok   merge refuses an empty target
+ok   wait refuses an empty target
+ok   a missing completion message cannot consume --dry-run
+ok   the missing completion message is explained
+ok   no PR is changed or merged
+ok   a missing takeover reason cannot consume --dry-run
+ok   a missing session name cannot consume --dry-run
+ok   status clearly refuses -R
+ok   the rejected status option is named
+ok   status refuses -R without a target
+ok   the rejected option is explained
+ok   watch clearly refuses -R
+ok   the rejected watch option is named
+ok   status recognizes a queued pull request with no auto-merge request
+ok   status says where and since when
+ok   status recognizes a repository-qualified pull request
+ok   the qualified pull request still shows its queue position
+ok   status says when it joined
+ok   status says how long it has waited and how many are behind
+ok   status says where an extra goes
+ok   status says to push an overlapping extra now
+ok   status says how to take a wrong one out
+ok   status changes nothing
+ok   status reports a failed queue build
+ok   status names the failed queue check and run
+ok   status explains HEADGREEN
+ok   status distinguishes its own failure
+ok   status does not call a failed build a conflict
+ok   status reports a queue startup failure
+ok   status names the startup check and its workflow run
+ok   status reports a failed legacy queue check
+ok   status names the legacy check and target
+ok   status reads a failed check beyond the first queue page
+ok   status names the later failed check and run
+ok   status continues the queue cursor independently
+ok   status reports a queue conflict
+ok   status preserves the conflict message
+ok   status reports an unknown queue problem
+ok   status does not guess when checks are unreadable
+ok   status does not call an unknown problem a conflict
+ok   status reports a missing queue commit field as unknown
+ok   status does not mistake a missing field for a null commit
+ok   status reports a queue build still in progress
+ok   status does not guess while the queue build runs
+ok   status reports a failure in an ALLGREEN queue
+ok   status does not promise HEADGREEN behavior in ALLGREEN
+ok   status still gives advice when queue details are inconsistent
+ok   status does not invent a wait or a count
+ok   status recognizes auto-merge
+ok   status says it is set to merge
+ok   status recognizes a named wait
+ok   status names the wait
+ok   status shows both a queue entry and a standing wait
+ok   the queue is shown
+ok   the wait is shown too
+ok   status recognizes an unset pull request
+ok   status says nobody set it to merge
+ok   status refuses to guess when comments cannot be read
+ok   status refuses to guess when the queue cannot be read
+ok   status recognizes a merged pull request
+ok   status says it merged
+ok   status refuses an incomplete response
+ok   a wait says what it's for
+ok   one without its reason is written all the same
+ok   as it is
+ok   and its writer is asked why
+ok   a wait is put on the pull request
+ok   it comments what and why
+ok   it writes a machine-readable review time
+ok   it says the time was set
+ok   it asks who starts the run
+ok   it asks for the command
+ok   it says that a wait for a release made after the merge can't end
+ok   it turns auto-merge off
+ok   a wait that names one waiting back: pull request #6, because its change needs this one
+ok   it says so once: pull request #6, because its change needs this one
+ok   it still writes the wait: pull request #6, because its change needs this one
+ok   a wait that names one waiting back: #6 to merge, because it needs this one
+ok   it says so once: #6 to merge, because it needs this one
+ok   it still writes the wait: #6 to merge, because it needs this one
+ok   a wait that names one waiting back: ourostack/example#6, because it needs this one
+ok   it says so once: ourostack/example#6, because it needs this one
+ok   it still writes the wait: ourostack/example#6, because it needs this one
+ok   a wait that names one waiting back: https://github.com/ourostack/example/pull/6, because it needs this one
+ok   it says so once: https://github.com/ourostack/example/pull/6, because it needs this one
+ok   it still writes the wait: https://github.com/ourostack/example/pull/6, because it needs this one
+ok   a wait that names one waiting back: _#6_ to merge, not #6b6b6b, because it needs this one
+ok   it says so once: _#6_ to merge, not #6b6b6b, because it needs this one
+ok   it still writes the wait: _#6_ to merge, not #6b6b6b, because it needs this one
+ok   a wait that names one waiting back: _ourostack/example#6_, because it needs this one
+ok   it says so once: _ourostack/example#6_, because it needs this one
+ok   it still writes the wait: _ourostack/example#6_, because it needs this one
+ok   a wait that names one waiting back: www.github.com/ourostack/example/pull/6/files, because it needs this one
+ok   it says so once: www.github.com/ourostack/example/pull/6/files, because it needs this one
+ok   it still writes the wait: www.github.com/ourostack/example/pull/6/files, because it needs this one
+ok   a wait that names one waiting back: #6 (https://github.com/OuroStack/Example/pull/6#issuecomment-9), because it needs this one
+ok   it says so once: #6 (https://github.com/OuroStack/Example/pull/6#issuecomment-9), because it needs this one
+ok   it still writes the wait: #6 (https://github.com/OuroStack/Example/pull/6#issuecomment-9), because it needs this one
+ok   a wait that names one waiting back in other words
+ok   it finds this pull request in: a run, because the checks don't show it.
+
+What ends the wait: [the fault](https://github.com/ourostack/example/pull/5#issuecomment-9) is fixed.
+ok   a wait that names one waiting back in other words
+ok   it finds this pull request in: OUROSTACK/EXAMPLE#5, because it needs this change
+ok   a wait that names one waiting back in other words
+ok   it finds this pull request in: __#5__ to land
+ok   a wait that names one waiting back in other words
+ok   it finds this pull request in: http://github.com/ourostack/example/pull/5
+ok   a wait that names one waiting back in other words
+ok   it finds this pull request in: the colour #5f5f5f and #5.
+ok   a wait that names one waiting back in other words
+ok   it finds this pull request in: https://example.com/board/#5, step_#5 and #5.
+ok   a wait on the other pull request
+ok   it says so from the other side
+ok   it writes the other wait
+ok   a wait written again with --which
+ok   it says so again
+ok   it rewrites the wait
+ok   a wait that names one with no wait
+ok   it says nothing new about one with no wait
+ok   it writes the wait that names one with no wait
+ok   a wait that names one that waits for something else
+ok   it says nothing new about one that waits for something else
+ok   it writes the wait that names one that waits for something else
+ok   a wait that names one whose wait has ended
+ok   it says nothing new about one whose wait has ended
+ok   it writes the wait that names one whose wait has ended
+ok   a wait that names one that has merged or closed
+ok   it says nothing new about one that has merged or closed
+ok   it writes the wait that names one that has merged or closed
+ok   a wait that names one whose comments can't be read
+ok   it says nothing new about one whose comments can't be read
+ok   it writes the wait that names one whose comments can't be read
+ok   GitHub never answers 'pulls/6 --jq .state' (a new wait)
+ok   it says that it ran out of time
+ok   the wait was written before that read
+ok   GitHub never answers 'pulls/6 --jq .state' (--which 101)
+ok   it says that it ran out of time
+ok   the wait was written before that read
+ok   GitHub never answers 'pull/6 --json comments' (a new wait)
+ok   it says that it ran out of time
+ok   the wait was written before that read
+ok   GitHub never answers 'pull/6 --json comments' (--which 101)
+ok   it says that it ran out of time
+ok   the wait was written before that read
+ok   a wait that names one that can't be read at all
+ok   it says nothing new about one that can't be read at all
+ok   it writes the wait that names one that can't be read at all
+ok   outside a queue, it takes nothing out of one
+ok   a wait on a queued pull request
+ok   takes it out of the queue
+ok   and says so
+ok   auto-merge goes off before the look, and the comment comes last
+ok   a wait that GitHub won't take out of the queue is an error
+ok   and says it can still merge
+ok   and doesn't say auto-merge is off
+ok   but the wait is written
+ok   one that merges before it can be taken out is an error
+ok   and says it merged
+ok   and writes no wait
+ok   one that is still set to merge is an error
+ok   and says so
+ok   an empty answer about the queue is an error
+ok   a wait that can't see the queue is an error
+ok   and says it may still merge
+ok   a dry run of a wait
+ok   says what it would do
+ok   doesn't say it left the queue
+ok   or that it waits
+ok   and takes nothing out
+ok   a file named like the deadline does not change it
+ok   the deadline comes from the clock, not the file
+ok   a supplied review time is kept
+ok   the supplied time is recorded
+ok   the default is not said for a supplied time
+ok   the run's owner and command are accepted
+ok   the owner is not asked for again
+ok   and is on the pull request
+ok   with the command
+ok   the command is not asked for again
+ok   an invalid review time does not refuse a wait
+ok   an invalid time is replaced by a usable default
+ok   and the unusable line is not left beside it
+ok   a review time in the sentence is kept
+ok   it is written on a line of its own
+ok   and is taken out of the sentence
+ok   no other time is set
+ok   words after a time are kept
+ok   with the first line's reason
+ok   and the second line's starter
+ok   at the last time given
+ok   and no other
+ok   a wait that is set again names the time that passed
+ok   its new time is the one recorded
+ok   and its words stay
+ok   a time inside a sentence leaves the sentence whole
+ok   in the comment
+ok   a time that has passed is recorded
+ok   and said
+ok   a time it can't read is recorded with one it sets
+ok   and said, with the way to write one
+ok   a wait is written again from its own comment
+ok   without its own first words twice
+ok   and in the words programs read
+ok   with everyone who looks
+ok   and who looks isn't who starts it
+ok   the writer's own lines are used
+ok   for what ends it
+ok   and only those
+ok   for who looks
+ok   an evaluation is asked for its command
+ok   a wait for one thing (#9)
+ok   ends when that closes, merged or not
+ok   and says to look for what took its place
+ok   with no word on how to say it
+ok   a wait for one thing (#9 closing)
+ok   ends when that closes, merged or not
+ok   and says to look for what took its place
+ok   with no word on how to say it
+ok   a wait for one thing (pull request #9 to merge first)
+ok   ends when that closes, merged or not
+ok   and says to look for what took its place
+ok   with no word on how to say it
+ok   a wait for one thing (https://github.com/ourostack/example/pull/9 to land)
+ok   ends when that closes, merged or not
+ok   and says to look for what took its place
+ok   with no word on how to say it
+ok   a wait for https://github.com/ourostack/example/actions/runs/7 to pass
+ok   is in words that count
+ok   and is written as given (https://github.com/ourostack/example/actions/runs/7 to pass)
+ok   a wait for https://github.com/ourostack/example/actions/runs/7 to be green
+ok   is in words that count
+ok   and is written as given (https://github.com/ourostack/example/actions/runs/7 to be green)
+ok   a wait for #9 (the fix)
+ok   is in words that count
+ok   and is written as given (#9 (the fix))
+ok   a wait for #9 lands first
+ok   is in words that count
+ok   and is written as given (#9 lands first)
+ok   a wait for #9 isn't merged yet
+ok   is in words that count
+ok   and is written as given (#9 isn't merged yet)
+ok   a wait for [#9](https://github.com/ourostack/example/pull/9)
+ok   is in words that count
+ok   and is written as given ([#9](https://github.com/ourostack/example/pull/9))
+ok   a wait for a release: .NET 10
+ok   is in words that count
+ok   and is written as given (a release: .NET 10)
+ok   a wait for a person: a reader
+ok   is in words that count
+ok   and is written as given (a person: a reader)
+ok   a wait for a release: the next one of ourostack/other, with #9
+ok   is in words that count
+ok   and is written as given (a release: the next one of ourostack/other, with #9)
+ok   a wait for a date: the offer ends on 20 January
+ok   is in words that count
+ok   and is written as given (a date: the offer ends on 20 January)
+ok   a wait for something outside GitHub: a parcel
+ok   is in words that count
+ok   and is written as given (something outside GitHub: a parcel)
+ok   a wait for 'run #7' is written all the same
+ok   on the pull request (run #7)
+ok   and its writer hears how to say it (run #7)
+ok   a wait for 'https://github.com/ourostack/example/actions/runs/7/job/8' is written all the same
+ok   on the pull request (https://github.com/ourostack/example/actions/runs/7/job/8)
+ok   and its writer hears how to say it (https://github.com/ourostack/example/actions/runs/7/job/8)
+ok   a wait for '#5 to merge' is written all the same
+ok   on the pull request (#5 to merge)
+ok   and its writer hears how to say it (#5 to merge)
+ok   a wait for 'OuroStack/Example#5' is written all the same
+ok   on the pull request (OuroStack/Example#5)
+ok   and its writer hears how to say it (OuroStack/Example#5)
+ok   a wait for 'https://github.com/ourostack/example/issues/5' is written all the same
+ok   on the pull request (https://github.com/ourostack/example/issues/5)
+ok   and its writer hears how to say it (https://github.com/ourostack/example/issues/5)
+ok   a wait for 'a person: Because' is written all the same
+ok   on the pull request (a person: Because)
+ok   and its writer hears how to say it (a person: Because)
+ok   a wait for 'a reader' is written all the same
+ok   on the pull request (a reader)
+ok   and its writer hears how to say it (a reader)
+ok   a wait for 'the next release' is written all the same
+ok   on the pull request (the next release)
+ok   and its writer hears how to say it (the next release)
+ok   a wait for 'a release, soon' is written all the same
+ok   on the pull request (a release, soon)
+ok   and its writer hears how to say it (a release, soon)
+ok   a wait for 'a person:' is written all the same
+ok   on the pull request (a person:)
+ok   and its writer hears how to say it (a person:)
+ok   a wait for 'a person: ' is written all the same
+ok   on the pull request (a person: )
+ok   and its writer hears how to say it (a person: )
+ok   a wait for 'https://github.com/ourostack/example/pull/9#issuecomment-4' is written all the same
+ok   on the pull request (https://github.com/ourostack/example/pull/9#issuecomment-4)
+ok   and its writer hears how to say it (https://github.com/ourostack/example/pull/9#issuecomment-4)
+ok   a date gives its reason by itself (a date: the offer ends on 20 January)
+ok   in the words programs read (a date: the offer ends on 20 January)
+ok   and isn't asked for another (a date: the offer ends on 20 January)
+ok   nor told that it may not count (a date: the offer ends on 20 January)
+ok   a date gives its reason by itself (A date: the offer ends on 20 January)
+ok   in the words programs read (A date: the offer ends on 20 January)
+ok   and isn't asked for another (A date: the offer ends on 20 January)
+ok   nor told that it may not count (A date: the offer ends on 20 January)
+ok   a date gives its reason by itself (**Waiting for:** a date: the offer ends on 20 January)
+ok   in the words programs read (**Waiting for:** a date: the offer ends on 20 January)
+ok   and isn't asked for another (**Waiting for:** a date: the offer ends on 20 January)
+ok   nor told that it may not count (**Waiting for:** a date: the offer ends on 20 January)
+ok   a date gives its reason by itself (Waiting on a date: the offer ends on 20 January)
+ok   in the words programs read (Waiting on a date: the offer ends on 20 January)
+ok   and isn't asked for another (Waiting on a date: the offer ends on 20 January)
+ok   nor told that it may not count (Waiting on a date: the offer ends on 20 January)
+ok   a person and no more says too little
+ok   and its writer hears it
+ok   a wait for **A release:** .NET 10, in bold or not
+ok   says a release: .NET 10
+ok   a wait for a person:**the designer**, in bold or not
+ok   says a person: **the designer**
+ok   a wait for a run https://github.com/o/r/actions/runs/7, in bold or not
+ok   says https://github.com/o/r/actions/runs/7
+ok   a wait for run https://example.com/deploy.sh on the mini, in bold or not
+ok   says run https://example.com/deploy.sh on the mini
+ok   a time and nothing else is no wait
+ok   and is not written
+ok   nor does it stop the merge
+ok   a wait for the pull request itself
+ok   says that it is the same one
+ok   a date has nobody who starts it
+ok   so nobody is asked for
+ok   text from Windows
+ok   loses only its \r
+ok   a wait for the run #7
+ok   says the run #7
+ok   a wait for run #7 to pass
+ok   says run #7 to pass
+ok   a wait for the pull request #7
+ok   says #7
+ok   a wait for PR ourostack/other#7
+ok   says ourostack/other#7
+ok   a wait for issue https://github.com/o/r/issues/7
+ok   says https://github.com/o/r/issues/7
+ok   a wait for the run https://github.com/o/r/actions/runs/7
+ok   says https://github.com/o/r/actions/runs/7
+ok   a wait for Waiting for: #7
+ok   says #7
+ok   a wait for the #12 run to pass
+ok   says the #12 run to pass
+ok   a wait for the issue #12 reporter to answer
+ok   says the issue #12 reporter to answer
+ok   a wait with nothing to run (a date: the offer ends)
+ok   is not asked for a command (a date: the offer ends)
+ok   a wait with nothing to run (a release: the next one)
+ok   is not asked for a command (a release: the next one)
+ok   a wait with nothing to run (something outside GitHub: a parcel)
+ok   is not asked for a command (something outside GitHub: a parcel)
+ok   a wait for a pull request and a run is written
+ok   with the writer's words
+ok   and asks for one wait each
+ok   a standing wait can be changed
+ok   in its own comment
+ok   with the new time
+ok   without a second wait
+ok   a time moved with no look
+ok   it is written (a time moved with no look)
+ok   asks what was looked at
+ok   a time moved with only the last look
+ok   it is written (a time moved with only the last look)
+ok   asks for a new one
+ok   a time moved with a new look
+ok   it is written (a time moved with a new look)
+ok   asks for nothing
+ok   and the look is on the pull request
+ok   the last look with other marks
+ok   it is written (the last look with other marks)
+ok   is still the last one
+ok   a look in code
+ok   it is written (a look in code)
+ok   is no look
+ok   and stays as it is
+ok   a look below code in a line
+ok   it is written (a look below code in a line)
+ok   counts
+ok   a look inside longer code
+ok   it is written (a look inside longer code)
+ok   doesn't
+ok   one somebody typed is rewritten: Waiting on #9, because x. Look again by: 2027-01-16T08:00Z
+ok   and its time hasn't moved: Waiting on #9, because x. Look again by: 2027-01-16T08:00Z
+ok   one somebody typed is rewritten: Waiting on #9, because x
+ok   and its time hasn't moved: Waiting on #9, because x
+ok   a time made earlier
+ok   it is written (a time made earlier)
+ok   asks for no look either
+ok   a wait with a claim's marker in it
+ok   keeps the words
+ok   and not what programs read
+ok   nor an end's
+ok   a look written as a list
+ok   it is written (a look written as a list)
+ok   stays as it is
+ok   and is not asked for again
+ok   a wait rewritten with the same time
+ok   it is written (a wait rewritten with the same time)
+ok   asks for no look
+ok   a comment that isn't a wait is left alone
+ok   nothing is written
+ok   a queue test can still be held
+ok   the queue advice is conditional
+ok   the hold an unread pull request is told to use works as printed
+ok   and it's on the pull request
+ok   a wait for a reader is not asked for a command
+ok   an existing PR with an unrecorded wait is still published
+ok   its actual description is checked
+ok   a description that cannot be read does not stop publishing
+ok   no unconfirmed wait is reported
+ok   a push after the wait ended is published
+ok   and says to take the wait out of the description
+ok   not to record it again
+ok   a waiting pull request is not merged
+ok   it says what it waits on
+ok   and merges nothing
+ok   a push to it still goes out
+ok   with auto-merge left off
+ok   an existing hold does not ask for another
+ok   the wait is ended with what came of it
+ok   the end is on the pull request
+ok   and it merges
+ok   one that says Waiting for, with a time, isn't merged
+ok   it says what it waits for
+ok   one that says Waiting for, with a time, isn't merged
+ok   it says what it waits for
+ok   one that says Waiting for, with a time, isn't merged
+ok   it says what it waits for
+ok   one that says Waiting for, with a time, isn't merged
+ok   it says what it waits for
+ok   gh's own jq finds the holds too
+ok   in italics too
+ok   text that isn't a closed code block holds: 
+
+```npm test``` fails
+Look again by: 2027-01-15T07:00Z
+ok   text that isn't a closed code block holds: 
+
+- ```
+  x
+  ```
+Look again by: 2027-01-15T07:00Z
+ok   text that isn't a closed code block holds: 
+
+```
+x
+Look again by: 2027-01-15T07:00Z
+ok   one that shows a marker and has another: No longer waiting for the look
+
+```
+<!-- ouro-hold-ended: 101 -->
+```
+
+ok   the one it shows still holds
+ok   the one it has is over
+ok   one that only shows a marker ends nothing: No longer waiting for the look
+
+```
+<!-- ouro-hold-ended: 101 -->
+```
+
+ok   and says so
+ok   one that shows a marker and has another: No longer waiting for the look, unlike <!-- ouro-hold-ended: 101 -->
+
+
+ok   the one it shows still holds
+ok   the one it has is over
+ok   one that only shows a marker ends nothing: No longer waiting for the look, unlike <!-- ouro-hold-ended: 101 -->
+
+
+ok   and says so
+ok   one that shows a marker and has another: No longer waiting on the look
+
+```
+<!-- ouro-hold-ended: 101 -->
+```
+
+ok   the one it shows still holds
+ok   the one it has is over
+ok   one that only shows a marker ends nothing: No longer waiting on the look
+
+```
+<!-- ouro-hold-ended: 101 -->
+```
+
+ok   and says so
+ok   one that shows a marker and has another: No longer waiting on the look, unlike <!-- ouro-hold-ended: 101 -->
+
+
+ok   the one it shows still holds
+ok   the one it has is over
+ok   one that only shows a marker ends nothing: No longer waiting on the look, unlike <!-- ouro-hold-ended: 101 -->
+
+
+ok   and says so
+ok   one that shows a marker and has another: No longer waiting: seen
+
+```
+<!-- ouro-hold-ended: 101 -->
+```
+
+ok   the one it shows still holds
+ok   the one it has is over
+ok   one that only shows a marker ends nothing: No longer waiting: seen
+
+```
+<!-- ouro-hold-ended: 101 -->
+```
+
+ok   and says so
+ok   one that shows a marker and has another: No longer waiting: seen, unlike <!-- ouro-hold-ended: 101 -->
+
+
+ok   the one it shows still holds
+ok   the one it has is over
+ok   one that only shows a marker ends nothing: No longer waiting: seen, unlike <!-- ouro-hold-ended: 101 -->
+
+
+ok   and says so
+ok   no hold: Waiting for CI
+ok   no hold: Waiting for #9, because this needs it. Look again by: 2027-01-15T07:00Z
+ok   no hold: Waiting for CI
+
+Look again by: tomorrow
+ok   no hold: Waiting for CI
+
+Look again by: 2027-01-15T07:00Z or so
+ok   no hold: Waiting for #9
+
+Look again by: 2027-01-15T07:00Z
+
+<!-- ouro-claim: session-a -->
+ok   no hold: Waiting for CI
+
+> Look again by: 2027-01-15T07:00Z
+ok   no hold: Waiting for CI
+
+```
+Look again by: 2027-01-15T07:00Z
+```
+ok   no hold: Waiting forever is no plan
+
+Look again by: 2027-01-15T07:00Z
+ok   No longer waiting for, which names no hold, ends none: Waiting on ten runs, because it failed once
+ok   says that it ended none
+ok   and gives the command that does
+ok   nor does one that only shows it: Waiting on ten runs, because it failed once
+ok   and ends the one it names: Waiting on ten runs, because it failed once
+ok   No longer waiting for, which names no hold, ends none: **Waiting for** #9 to merge
+
+Look again by: 2027-01-15T07:00Z
+ok   says that it ended none
+ok   and gives the command that does
+ok   nor does one that only shows it: **Waiting for** #9 to merge
+
+Look again by: 2027-01-15T07:00Z
+ok   and ends the one it names: **Waiting for** #9 to merge
+
+Look again by: 2027-01-15T07:00Z
+ok   an ended wait holds nothing
+ok   a commit has the line, the description doesn't: the squash message has it
+ok   with no wait put on it
+ok   several commits and the description have it: still once
+ok   whatever ends its lines, and wherever it is in the message
+ok   it joins the trailers that are there, and Ari's own line stays
+ok   with no description, the line is the message
+ok   a description that has it when no commit does credits nobody
+ok   other AI credit stays out
+ok   and a line that only holds it is not it
+ok   a dry run of a merge
+ok   shows the message, line and all
+ok   says nothing is armed
+ok   and merges nothing
+ok   commits that can't be read stop the merge, since one may have the line
+ok   it says why
+ok   auto-merge that was on with an older message is turned off
+ok   and nothing merges
+ok   where GitHub does the waiting
+ok   auto-merge is given the line too
+ok   once
+ok   a push to an open pull request
+ok   puts the pushed commit's line in the message
+ok   a description that can't be read stops the merge
+ok   so no empty message lands
+ok   two holds: it is not merged
+ok   the older hold shows
+ok   and the newer one
+ok   each with its own way to end it
+ok   two holds: ending one says which
+ok   so neither is ended
+ok   one of two holds is ended
+ok   its comment records which
+ok   the other still shows
+ok   and nothing merges
+ok   the hold that is left still holds
+ok   the ended one is gone
+ok   a push still goes out
+ok   with auto-merge left off for it
+ok   once the last hold ends
+ok   it merges
+ok   two holds, both ended, in either order: it merges
+ok   with two holds, an end that doesn't say which ends neither
+ok   so the older one still holds
+ok   and so does the newer
+ok   quoting an end doesn't end the hold
+ok   and quoting a hold doesn't add one
+ok   repeating the command that ended one hold doesn't end the other
+ok   so nothing is said on the pull request
+ok   and nothing merges
+ok   a wait ends while GitHub takes no new comment
+ok   and it merges
+ok   its own comment says that it ended, what came of it, when and what it waited for
+ok   so it holds nothing afterwards
+ok   and the PR clock reads it as one that ended, with its own words
+ok   one that says Waiting for ends there too
+ok   and the PR clock reads that
+ok   one of two waits ends in its own comment, and what came of it has code: ```
+9 passed
+```
+ok   that one has ended
+ok   and not the other
+ok   the PR clock agrees
+ok   and every word of it is there
+ok   one of two waits ends in a new one, and what came of it has code: ```
+9 passed
+```
+ok   that one has ended
+ok   and not the other
+ok   the PR clock agrees
+ok   and every word of it is there
+ok   one of two waits ends in its own comment, and what came of it has code: ```
+9 passed
+ok   that one has ended
+ok   and not the other
+ok   the PR clock agrees
+ok   and every word of it is there
+ok   one of two waits ends in a new one, and what came of it has code: ```
+9 passed
+ok   that one has ended
+ok   and not the other
+ok   the PR clock agrees
+ok   and every word of it is there
+ok   one of two waits ends in its own comment, and what came of it has code: all passed
+
+```
+<!-- ouro-hold-ended: 102 -->
+```
+
+> as it said
+ok   that one has ended
+ok   and not the other
+ok   the PR clock agrees
+ok   and every word of it is there
+ok   one of two waits ends in a new one, and what came of it has code: all passed
+
+```
+<!-- ouro-hold-ended: 102 -->
+```
+
+> as it said
+ok   that one has ended
+ok   and not the other
+ok   the PR clock agrees
+ok   and every word of it is there
+ok   one of two waits ends in its own comment, and what came of it has code: like <!-- ouro-hold-ended: 102 -->
+<!-- ouro-hold-ended: 102 -->
+ok   that one has ended
+ok   and not the other
+ok   the PR clock agrees
+ok   and every word of it is there
+ok   one of two waits ends in a new one, and what came of it has code: like <!-- ouro-hold-ended: 102 -->
+<!-- ouro-hold-ended: 102 -->
+ok   that one has ended
+ok   and not the other
+ok   the PR clock agrees
+ok   and every word of it is there
+ok   an end that could mean either of two
+ok   ends neither, and says so
+ok   nor the other
+ok   one of two waits ends in its own comment
+ok   the other's stays as it was
+ok   running that again without --which doesn't end the other
+ok   which still stands
+ok   a wait read over REST ends in its own comment too
+ok   which says so
+ok   and it merges
+ok   a wait whose edit is refused ends in a new comment
+ok   which says which
+ok   and it merges
+ok   when GitHub takes neither, nothing merges
+ok   it says that the wait still stands
+ok   with GitHub's own words
+ok   and leaves it alone
+ok   a dry run of an end
+ok   changes no comment
+ok   a wait typed by hand ends (author: bob)
+ok   with its words as they were
+ok   in a new comment, as before
+ok   and it merges
+ok   a wait typed by hand ends (author: )
+ok   with its words as they were
+ok   in a new comment, as before
+ok   and it merges
+ok   a wait typed by hand ends (author: alice)
+ok   with its words as they were
+ok   in a new comment, as before
+ok   and it merges
+ok   a wait of this tool's form ends when bob wrote it in the same form
+ok   with its words as they were
+ok   and it merges
+ok   a wait of this tool's form ends when bob changed it since
+ok   with its words as they were
+ok   and it merges
+ok   a wait of this tool's form ends when it was changed on the web since
+ok   with its words as they were
+ok   and it merges
+ok   a wait of this tool's form ends when a line was added below it
+ok   with its words as they were
+ok   and it merges
+ok   a wait changed while a run ends it isn't ended (before-look)
+ok   and keeps the new text
+ok   and nothing merges
+ok   which it says
+ok   a wait changed while a run ends it isn't ended (before-edit)
+ok   and keeps the new text
+ok   and nothing merges
+ok   which it says
+ok   a wait changed while a run ends it isn't ended (after-edit)
+ok   and keeps the new text
+ok   and nothing merges
+ok   which it says
+ok   nor is one a person typed (before-look)
+ok   it still stands with its new words
+ok   and nothing merges
+ok   nor is one a person typed (after-edit)
+ok   it still stands with its new words
+ok   and nothing merges
+ok   two runs can end one wait (before-look)
+ok   and readers get its own words
+ok   and it merges
+ok   two runs can end one wait (before-edit)
+ok   and readers get its own words
+ok   and it merges
+ok   two runs can end one wait (after-edit)
+ok   and readers get its own words
+ok   and it merges
+ok   a wait that ended meanwhile isn't set again (while-stopping)
+ok   it stays ended
+ok   and it says what to do
+ok   a wait that ended meanwhile isn't set again (before-edit)
+ok   it stays ended
+ok   and it says what to do
+ok   a wait nobody else touches is set again
+ok   and ends in its own comment later
+ok   without a new one
+ok   an edit that landed without an answer ends the wait
+ok   and it merges
+ok   one that can't be read back either doesn't merge
+ok   it says that it can't tell
+ok   and doesn't say that it still stands
+ok   running it again merges
+ok   a hold that isn't there can't be ended
+ok   and nothing is said on the pull request
+ok   --which says what came of it
+ok   a second note about a hold already ended doesn't end the other
+ok   a hold put on while its checks run stops the merge
+ok   it says what it waits on
+ok   and nothing merges
+ok   comments that can't be read, over REST either, stop the merge, since one may be a hold
+ok   so nothing merges
+ok   a stranger's comment holds nothing
+ok   merge waits for the checks where none is required
+ok   it watches them, then merges
+ok   without the watch that ends at the first refusal
+ok   and never asks for auto-merge
+ok   a pull request with no checks at all merges
+ok   for real
+ok   and says no checks run
+ok   so does one at the bottom of a stack
+ok   through GitHub's merge for stacks
+ok   and it joins the merge queue where there is one
+ok   which runs the checks it requires
+ok   a proven absent workflows directory permits a checkless merge
+ok   a workflows 404 contradicted by its parent cannot permit a merge
+ok   an incomplete parent listing cannot prove workflows are absent
+ok   a proven absent .github directory permits a checkless merge
+ok   a refused root listing cannot prove workflows are absent
+ok   malformed or unsafe YAML cannot permit a checkless merge: on: [
+ok   the parse refusal names the workflow
+ok   a parse refusal never merges
+ok   malformed or unsafe YAML cannot permit a checkless merge: on: *events
+ok   the parse refusal names the workflow
+ok   a parse refusal never merges
+ok   malformed or unsafe YAML cannot permit a checkless merge: on: !ruby/object:Object {}
+ok   the parse refusal names the workflow
+ok   a parse refusal never merges
+ok   a path-filtered workflow does not hold unrelated files
+ok   it pins the observed head
+ok   a timed-out diff stops rather than taking the shortcut
+ok   a timed-out diff prints the manual merge command
+ok   a timed-out diff does not merge automatically
+ok   a timed-out diff does not resume watching
+ok   a changed file without its status is an incomplete diff
+ok   an incomplete diff prints the manual merge command
+ok   an incomplete diff does not merge automatically
+ok   a check registered while workflows are inspected stops the merge
+ok   late checks are not merged
+ok   a newly-required check stops a checkless merge
+ok   new required checks leave a manual merge command
+ok   new required checks are not merged
+ok   an incomplete rules page cannot prove that no checks are required
+ok   incomplete rules leave a manual merge command
+ok   incomplete rules cannot merge automatically
+ok   a refused final rules query cannot prove no checks are required
+ok   a refused final rules query leaves a manual merge command
+ok   a refused final rules query does not merge
+ok   a required-check rule without its contexts cannot prove none are required
+ok   missing required contexts leave a manual merge command
+ok   missing required contexts cannot merge automatically
+ok   a check appearing during the final branch-rule check stops the merge
+ok   late checks at the final recheck leave a manual merge command
+ok   late checks at the final recheck are not merged
+ok   retargeting to a branch at the same commit stops the merge
+ok   retargeting leaves a manual merge command
+ok   retargeting does not merge under the old branch rules
+ok   a new head after watching cannot use the old observation
+ok   an unchanged workflow is rechecked after the base moves during inspection
+ok   the new base is inspected
+ok   a base move while waiting permits an unchanged workflow
+ok   it compares the watched base
+ok   a changed workflow on the new base prevents a checkless merge
+ok   the workflow change is explained
+ok   changed base workflows never merge
+ok   a base workflow without an identity cannot prove it unchanged
+ok   a workflow that could run leaves the merge to the person
+ok   it explains the uncertainty
+ok   it names the workflow and pull request trigger
+ok   it names the command without waiting
+ok   it does not merge
+ok   unsupported exclusions cannot prove that no workflow runs
+ok   paths-ignore can exclude every changed file
+ok   the documented 3000-file filter limit is accepted when all paths exclude
+ok   more than 3000 changed files cannot prove a path filter excludes the workflow
+ok   a PR with more than 1000 commits conservatively declines the path-filter shortcut
+ok   a push workflow could still report a check
+ok   an unfiltered push names the workflow and trigger
+ok   a push limited to another branch does not hold a checkless merge
+ok   one branch written without a list is still a branch limit
+ok   a filter written once and named again is read like one written twice
+ok   an older copy on the head branch without the branch limit still holds the merge
+ok   it names the head branch's copy
+ok   the older copy never merges
+ok   only the pushes in the head branch's copy count
+ok   a push pattern matching the head branch can still report a check
+ok   a matching push names the workflow and trigger
+ok   a push ignoring the head branch does not hold a checkless merge
+ok   unsupported branch patterns remain uncertain
+ok   an unsupported branch pattern names the trigger
+ok   a tag push could still report a check on the head commit
+ok   a workflow that only follows another one puts no check on a pull request
+ok   following another workflow does not excuse its other triggers
+ok   other automatic triggers remain uncertain
+ok   an unknown automatic trigger is named
+ok   a rename considers its old path as well
+ok   a changed workflow is not judged from the base alone
+ok   an unreadable workflow file cannot permit a checkless merge
+ok   it explains the unreadable workflow
+ok   an unreadable workflow never merges
+ok   a refused workflow read cannot prove that none runs
+ok   a failed check stops it
+ok   it says which
+ok   and it merges nothing
+ok   with rules/branches refused, the other way of asking is enough
+ok   so auto-merge is on
+ok   with refUpdateRule refused, the other way of asking is enough
+ok   so auto-merge is on
+ok   with refUpdateRule|rules/branches refused, it can't tell
+ok   says so, and why
+ok   says what to run next
+ok   never says none is required
+ok   and merges nothing
+ok   with refUpdateRule|/branches/main --jq .protection refused, it can't tell
+ok   says so, and why
+ok   says what to run next
+ok   never says none is required
+ok   and merges nothing
+ok   with refUpdateRule|^api repos/ourostack/example --jq \[ refused, it can't tell
+ok   says so, and why
+ok   says what to run next
+ok   never says none is required
+ok   and merges nothing
+ok   with REST and gh's own watch refused, it still sees the checks pass
+ok   and merges
+ok   where a check is required, GitHub does the waiting
+ok   auto-merge is turned off, then on: GitHub keeps the first message it's given
+ok   a refusal once is asked again
+ok   a refusal twice is an error
+ok   that says auto-merge is off now, and what to run
+ok   with auto-merge
+ok   with no calls left, auto-merge goes on once there are some again
+ok   it asked until it was taken
+ok   it says that it waits, once
+ok   and what came of it
+ok   while a required check is missing, it merges nothing itself
+ok   one GitHub calls clean is merged over REST meanwhile
+ok   with its message, on the commit that passed
+ok   and it says so
+ok   one GitHub calls unstable is merged over REST meanwhile
+ok   with its message, on the commit that passed
+ok   and it says so
+ok   one GitHub calls blocked isn't merged over REST
+ok   it asks nothing of the kind
+ok   one GitHub calls behind isn't merged over REST
+ok   it asks nothing of the kind
+ok   one GitHub calls dirty isn't merged over REST
+ok   it asks nothing of the kind
+ok   one GitHub calls draft isn't merged over REST
+ok   it asks nothing of the kind
+ok   one GitHub calls unknown isn't merged over REST
+ok   it asks nothing of the kind
+ok   one GitHub calls null isn't merged over REST
+ok   it asks nothing of the kind
+ok   it says auto-merge is off, and what to run
+ok   nor is one that goes to another branch by now
+ok   it asks nothing of the kind
+ok   nor is one put on hold a moment ago
+ok   it asks nothing of the kind
+ok   auto-merge from before is turned off
+ok   nor is one in a stack, which would take those below it along
+ok   it asks nothing of the kind
+ok   a refused merge over REST is no end either
+ok   one that merged meanwhile is done
+ok   and isn't merged again
+ok   one that was closed meanwhile ends it
+ok   after one try
+ok   and says why
+ok   where there's a merge queue, it only waits
+ok   and goes past no queue
+ok   a wait put on it meanwhile stops it
+ok   it says what it waits on
+ok   and auto-merge isn't asked for again
+ok   while its comments can't be read, a wait could be among them
+ok   so nothing is asked
+ok   with all of GraphQL refused, one that has passed is merged over REST
+ok   with the title and description REST gave
+ok   and one that hasn't isn't
+ok   though it asked again until its tries were up
+ok   it merges nothing
+ok   a wait is seen over REST too
+ok   it says what it waits on
+ok   and merges nothing
+ok   any other refusal ends it
+ok   at once
+ok   one writer per issue (#330): the other PR is named, the body relaxed for that issue, nothing refused
+ok   one writer per advisory: a second PR naming the same one is refused before a push, --take-over passes
+ok   at most three are named
+ok   same files (#964): the earlier of each pair is named last, and one this replaces or builds on is not
+ok   a failed build ahead can still merge and is compared
+ok   one whose list of files is cut short is still compared
+ok   what was found before time ran out is named
+ok   one behind this in the queue isn't named
+ok   at most three are named, the front ones
+ok   one this builds on isn't named
+ok   one that renames a file this changes is named
+ok   merge queue (#1156): one ahead that this conflicts with is named last, and one that merges cleanly is not
+ok   internal names (#528): a title, body or commit that holds one is refused before a push, without repeating it
+ok   instruction size: a pull request over its repository's own limit is told as it opens, and still opens
+ok   edit: new text for an open pull request passes the checks a new one's gets before GitHub has it

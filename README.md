@@ -2,6 +2,20 @@
 
 Output of Slugger's runs for the change in when a claim runs out: #1517 and ourostack/desk#4915. Nothing here is code and it never merges. Each folder is one pair of commits: `.github`, then Desk.
 
+## cf068791-48e2eb1e-with-4945
+
+ourostack/desk#4945 at `14790b69065a24ce2f00e4e2bbc9967907b45bdf` merged into Desk `48e2eb1ee6b78656d2a7d41fbe1a344e3fd6612d` without a clash, with .github `cf068791`, on slugger-mini, 2 January 2027.
+
+- `gate.txt`: `node live-claims.mjs <.github folder> <desk folder>`, script commit `a72fd83861510330d4e662c22b065a47c4bde50c`: PASS.
+- `tests.txt`: `node --import _isolated_env.mjs --test` on `runtime/work_*.test.js`, `runtime/drains.test.js` and `docs/work_rule_docs.test.js`, ended at about 15:11 UTC: 1,150 of 1,151 passed. The one that failed, "even paused, a card keeps its branch and reviews, not a mention, a prerequisite or a finished step", fails with the same values on main `2958ecc0` on this Mac, without either change. Why is not known.
+
+## end-wait-7b30596d
+
+`gh ouro-pr end-wait` and `wait --which`, .github `7b30596de0a822bfd61b5c16ea0a10b366459a1d`, by itself, on slugger-mini with bash 3.2.
+
+- `run.txt`: `bash tools/ouro-pr/test/run.sh`, ended at about 15:10 UTC: 2,660 passed, none failed.
+- `end-wait.txt`: `bash tools/ouro-pr/test/end-wait.sh`: 437 passed, none failed.
+
 ## cf068791-48e2eb1e
 
 The pair of 2 January 2027, 14:39 UTC. .github `cf068791b3444610294a29e2435d8b45fa38563b`, Desk `48e2eb1ee6b78656d2a7d41fbe1a344e3fd6612d`, on slugger-mini.

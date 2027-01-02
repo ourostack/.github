@@ -1,0 +1,437 @@
+ok   a wait says how to end it without merging
+ok   the wait stands
+ok   it ends by the pull request's number: read first
+ok   it ends by the pull request's number
+ok   nothing holds it now
+ok   in its own comment
+ok   and nothing merges
+ok   it says what merges it
+ok   ending it twice is no fault
+ok   and says so
+ok   an older wait ends by its comment's link: read first
+ok   an older wait ends by its comment's link
+ok   in its own comment too
+ok   with no second comment
+ok   one that somebody typed: read first
+ok   one that somebody typed
+ok   keeps its words
+ok   and has ended
+ok   of two waits it asks which
+ok   and shows both
+ok   without calling it unmerged
+ok   and ends neither
+ok   one of two, by its link alone: read first
+ok   one of two, by its link alone
+ok   ends that one
+ok   and says what still holds it
+ok   and nothing merges then either
+ok   with no wait on it
+ok   it says so
+ok   a wait changed in the same moment isn't ended: read first
+ok   a wait changed in the same moment isn't ended
+ok   and has the other's words
+ok   it says to read that first
+ok   one with more in it: Do not merge before Ari has looked at it.
+ok   shows that
+ok   and holds
+ok   the command it suggests, run as it is, changes nothing
+ok   a new first line
+ok   and a new time
+ok   in place of the old one
+ok   leave that, word for word
+ok   and the tool's own lines
+ok   and it holds still
+ok   in the same comment
+ok   one with more in it: It also needs #4 first.
+ok   shows that
+ok   and holds
+ok   the command it suggests, run as it is, changes nothing
+ok   a new first line
+ok   and a new time
+ok   in place of the old one
+ok   leave that, word for word
+ok   and the tool's own lines
+ok   and it holds still
+ok   in the same comment
+ok   one with more in it: Hold: h1:publish
+ok   shows that
+ok   and holds
+ok   the command it suggests, run as it is, changes nothing
+ok   a new first line
+ok   and a new time
+ok   in place of the old one
+ok   leave that, word for word
+ok   and the tool's own lines
+ok   and it holds still
+ok   in the same comment
+ok   one with more in it: It's Ari's $HOME `look` "first" \ !
+ok   shows that
+ok   and holds
+ok   the command it suggests, run as it is, changes nothing
+ok   a new first line
+ok   and a new time
+ok   in place of the old one
+ok   leave that, word for word
+ok   and the tool's own lines
+ok   and it holds still
+ok   in the same comment
+ok   what ends it follows the first line
+ok   a stop in the first line is kept too
+ok   and shown when it is replaced
+ok   a wait above a claim's marker holds still
+ok   with its marker
+ok   a hold that stood apart stands apart: Waiting on #3 /  / Hold: h1:build /  / Look again by: 2027-01-16T08:00Z
+ok   once
+ok   with one time
+ok   so it gets no code
+ok   a hold that stood apart stands apart: Waiting on #3 / Hold: h1:build
+ok   once
+ok   with one time
+ok   so it gets no code
+ok   a hold that stood apart stands apart: Waiting on #3, as planned. Look again by: 2027-01-16T08:00Z / Hold: h1:build
+ok   once
+ok   with one time
+ok   so it gets no code
+ok   a hold that stood apart stands apart: Waiting on #3 / Look again by: 2027-01-16T08:00Z /  / Hold: h1:build
+ok   once
+ok   with one time
+ok   so it gets no code
+ok   a wait's own hold stays below its time
+ok   once, too
+ok   and ends with it: read first
+ok   and ends with it
+ok   words behind "Once that has happened" are shown
+ok   and stay
+ok   words behind "To set a new time" are shown
+ok   and stay
+ok   a typed wait gets a new first line and time
+ok   and keeps every other line, and no more
+ok   opening with the word it had
+ok   a new line is added
+ok   code that is there isn't added again
+ok   and new code is whole
+ok   all of it written again changes nothing
+ok   without a new time it keeps the one it has
+ok   it says that the rest still stands
+ok   but not one that has passed
+ok   and has one
+ok   no code for a wait with its own line: Look again by: 2027-01-16T08:00Z / Hold: h1:publish.
+ok   and it says why
+ok   no code for a wait with its own line: Look again by: 2027-01-16T08:00Z /  / Hold: h1:publish.
+ok   and it says why
+ok   no code for a wait with its own line: Look again by: 2027-01-16T08:00Z / Hold: h1:publish (Ari)
+ok   and it says why
+ok   no code for a wait with its own line: Look again by: 2027-01-16T08:00Z /  / Hold: h1:publish (Ari)
+ok   and it says why
+ok   no code for a wait with its own line: Look again by: 2027-01-16T08:00Z / ## Blocked on the owner
+ok   and it says why
+ok   no code for a wait with its own line: Look again by: 2027-01-16T08:00Z /  / ## Blocked on the owner
+ok   and it says why
+ok   no code for a wait with its own line: Look again by: 2027-01-16T08:00Z / 2. Waiting for the owner
+ok   and it says why
+ok   no code for a wait with its own line: Look again by: 2027-01-16T08:00Z /  / 2. Waiting for the owner
+ok   and it says why
+ok   no code for a wait with its own line: Look again by: 2027-01-16T08:00Z / - [ ] Waiting for the owner
+ok   and it says why
+ok   no code for a wait with its own line: Look again by: 2027-01-16T08:00Z /  / - [ ] Waiting for the owner
+ok   and it says why
+ok   no code for a wait with its own line: Look again by: 2027-01-16T08:00Z / > - **Blocked by** #4
+ok   and it says why
+ok   no code for a wait with its own line: Look again by: 2027-01-16T08:00Z /  / > - **Blocked by** #4
+ok   and it says why
+ok   a wait as the tool writes it: #9 to merge, because this needs it: read first
+ok   a wait as the tool writes it: #9 to merge, because this needs it
+ok   ends
+ok   a wait as the tool writes it: a date: the offer opens then. Look again by: 2027-01-16T08:00Z: read first
+ok   a wait as the tool writes it: a date: the offer opens then. Look again by: 2027-01-16T08:00Z
+ok   ends
+ok   a wait as the tool writes it: a reader, because nobody else has read it: read first
+ok   a wait as the tool writes it: a reader, because nobody else has read it
+ok   ends
+ok   a wait as the tool writes it: https://github.com/o/r/actions/runs/7 to pass, because it failed once: read first
+ok   a wait as the tool writes it: https://github.com/o/r/actions/runs/7 to pass, because it failed once
+ok   ends
+ok   a wait that was rewritten since: read first
+ok   a wait that was rewritten since
+ok   is shown as it is now
+ok   not as it was
+ok   an outcome that was never filled in: <what came of it>
+ok   nor on an issue
+ok   nor with the one that merges
+ok   so nothing is asked of GitHub
+ok   an outcome that was never filled in: what came of it
+ok   nor on an issue
+ok   nor with the one that merges
+ok   so nothing is asked of GitHub
+ok   an outcome that was never filled in:  <What came of it> 
+ok   nor on an issue
+ok   nor with the one that merges
+ok   so nothing is asked of GitHub
+ok   an outcome that has those words among others: read first
+ok   an outcome that has those words among others
+ok   first it shows the comment (#5)
+ok   all of it, as it was written
+ok   with the code before it, so the end of it alone doesn't give that
+ok   harmless words need no edit by hand
+ok   and nothing ends
+ok   another code ends nothing
+ok   and shows it again
+ok   nor does it write
+ok   nor the code of what it said before
+ok   it says that it has changed
+ok   and shows what is new
+ok   the code of what it says now does
+ok   the wait has ended
+ok   and nothing merges
+ok   first it shows the comment (#7)
+ok   all of it, as it was written
+ok   with the code before it, so the end of it alone doesn't give that
+ok   harmless words need no edit by hand
+ok   for what still counts, an issue's comment keeps its opening, word for word
+ok   and its time
+ok   and loses only what is over
+ok   and nothing ends
+ok   another code ends nothing
+ok   and shows it again
+ok   nor does it write
+ok   nor the code of what it said before
+ok   it says that it has changed
+ok   and shows what is new
+ok   the code of what it says now does
+ok   the wait has ended
+ok   with all of it as a quote
+ok   the code of one comment doesn't end another with the same words
+ok   nor does it end another wait that took its place
+ok   which still holds
+ok   --read needs a code
+ok   and not something else
+ok   a line that counts by itself gives no code: Hold: h1:publish
+ok   it says why
+ok   and offers no code
+ok   nor does a code end it: Hold: h1:publish
+ok   nor on a pull request
+ok   and both stay
+ok   a line that counts by itself gives no code: Do not publish.
+ok   it says why
+ok   and offers no code
+ok   nor does a code end it: Do not publish.
+ok   nor on a pull request
+ok   and both stay
+ok   a line that counts by itself gives no code: <!-- ouro-claim-release: s -->
+ok   it says why
+ok   and offers no code
+ok   nor does a code end it: <!-- ouro-claim-release: s -->
+ok   nor on a pull request
+ok   and both stay
+ok   a line that counts by itself gives no code: Blocked on the owner: the price.
+ok   it says why
+ok   and offers no code
+ok   nor does a code end it: Blocked on the owner: the price.
+ok   nor on a pull request
+ok   and both stay
+ok   a line that counts by itself gives no code: - **Waiting for** the owner
+ok   it says why
+ok   and offers no code
+ok   nor does a code end it: - **Waiting for** the owner
+ok   nor on a pull request
+ok   and both stay
+ok   a line that counts by itself gives no code: Look again by: 2027-01-16T08:00Z
+ok   it says why
+ok   and offers no code
+ok   nor does a code end it: Look again by: 2027-01-16T08:00Z
+ok   nor on a pull request
+ok   and both stay
+ok   a ready line in code stays a quote
+ok   an issue's wait: Blocked on protected delivery for #6038.: read first
+ok   an issue's wait: Blocked on protected delivery for #6038.
+ok   its comment says that it's over
+ok   and every word it said is in it as a quote
+ok   what it said is shown
+ok   what it said is shown
+ok   nothing else was written
+ok   and again is no fault
+ok   an issue's wait: **Waiting for #9** to merge: read first
+ok   an issue's wait: **Waiting for #9** to merge
+ok   its comment says that it's over
+ok   and every word it said is in it as a quote
+ok   what it said is shown
+ok   what it said is shown
+ok   nothing else was written
+ok   and again is no fault
+ok   an issue's wait: Waiting on the owner's answer: read first
+ok   an issue's wait: Waiting on the owner's answer
+ok   its comment says that it's over
+ok   and every word it said is in it as a quote
+ok   what it said is shown
+ok   what it said is shown
+ok   nothing else was written
+ok   and again is no fault
+ok   an issue's wait: Blocked by: #3: read first
+ok   an issue's wait: Blocked by: #3
+ok   its comment says that it's over
+ok   and every word it said is in it as a quote
+ok   what it said is shown
+ok   what it said is shown
+ok   nothing else was written
+ok   and again is no fault
+ok   an issue's wait: Waiting for #9 to merge, because this needs its table.: read first
+ok   an issue's wait: Waiting for #9 to merge, because this needs its table.
+ok   its comment says that it's over
+ok   and every word it said is in it as a quote
+ok   what it said is shown
+ok   what it said is shown
+ok   nothing else was written
+ok   and again is no fault
+ok   an issue's wait: Waiting for a person: the owner, https://github.com/o/r/issues/5: read first
+ok   an issue's wait: Waiting for a person: the owner, https://github.com/o/r/issues/5
+ok   its comment says that it's over
+ok   and every word it said is in it as a quote
+ok   what it said is shown
+ok   what it said is shown
+ok   nothing else was written
+ok   and again is no fault
+ok   not a wait: Stop. I want to look first.
+ok   so it's as it was
+ok   not a wait: Please wait with this.
+ok   so it's as it was
+ok   not a wait: Hold: h1:publish
+ok   so it's as it was
+ok   not a wait: I'm waiting for a reader.
+ok   so it's as it was
+ok   another account's words
+ok   are left to them
+ok   and it says who can
+ok   a claim's own wait (101)
+ok   is its holder's
+ok   a claim's own wait (102)
+ok   is its holder's
+ok   and stays
+ok   one changed in the same moment: read first
+ok   one changed in the same moment
+ok   has the other's words
+ok   when GitHub refuses the edit: read first
+ok   when GitHub refuses the edit
+ok   it says that the wait still stands
+ok   and writes no comment, which would end nothing on an issue
+ok   an issue without the comment's link
+ok   asks for that link
+ok   a comment of another issue
+ok   is left alone
+ok   a pull request's comment under its issue link: read first
+ok   a pull request's comment under its issue link
+ok   is ended as a pull request's
+ok   ends nothing in one run: Do not start this before Ari has looked at it himself.
+ok   so it's left as it is
+ok   and that is shown
+ok   and nobody is told to take out a line that holds it
+ok   but to keep it a wait for what still counts
+ok   ends nothing in one run: Blocked on #3 DO NOT MERGE THIS
+ok   so it's left as it is
+ok   and that is shown
+ok   ends nothing in one run: Waiting for #9
+ok   so it's left as it is
+ok   and that is shown
+ok   ends nothing in one run: It also needs #4 first.
+ok   so it's left as it is
+ok   and that is shown
+ok   ends nothing in one run: Ari looks at it himself first
+ok   so it's left as it is
+ok   and that is shown
+ok   ends nothing in one run: and on Ari
+ok   so it's left as it is
+ok   and that is shown
+ok   ends nothing in one run: then Ari looks
+ok   so it's left as it is
+ok   and that is shown
+ok   ends nothing in one run: #4
+ok   so it's left as it is
+ok   and that is shown
+ok   ends nothing in one run: Ari has to see it
+ok   so it's left as it is
+ok   and that is shown
+ok   ends nothing in one run: nobody starts
+ok   so it's left as it is
+ok   and that is shown
+ok   ends nothing in one run: Look again by: 2027-01-17T08:00Z
+ok   so it's left as it is
+ok   and that is shown
+ok   ends nothing in one run: Hold: h1:publish
+ok   so it's left as it is
+ok   and that is shown
+ok   ends nothing in one run: Hold: h1:build
+ok   so it's left as it is
+ok   and that is shown
+ok   ends nothing in one run: Look again by: when Ari says so
+ok   so it's left as it is
+ok   and that is shown
+ok   ends nothing in one run: ouro-claim-release: s
+ok   so it's left as it is
+ok   and that is shown
+ok   ends nothing in one run: nobody builds this
+ok   so it's left as it is
+ok   and that is shown
+ok   ends nothing in one run: make test
+ok   so it's left as it is
+ok   and that is shown
+ok   ends nothing in one run: Ready for review: when Ari has looked
+ok   so it's left as it is
+ok   and that is shown
+ok   ends nothing in one run: Stop. Nobody builds this yet.
+ok   so it's left as it is
+ok   and that is shown
+ok   work that is ready waits
+ok   and once the wait ends: read first
+ok   and once the wait ends
+ok   it's ready
+ok   a ready line that is indented: read first
+ok   a ready line that is indented
+ok   is still found
+ok   one too long for GitHub once it's quoted: read first
+ok   one too long for GitHub once it's quoted
+ok   says so, because later won't help
+ok   an empty target ('')
+ok   asks GitHub for nothing
+ok   an empty target (' ')
+ok   asks GitHub for nothing
+ok   a link to something else ends nothing: /#issuecomment-999
+ok   a link to something else ends nothing: /commits/abc123#discussion_r55
+ok   a link to something else ends nothing: /files/a1..b2#issuecomment-999
+ok   a link to something else ends nothing: http://github.com/o/r/pull/5#issuecomment-999
+ok   a link to something else ends nothing: https://www.github.com/o/r/pull/5#issuecomment-999
+ok   a link to something else ends nothing: https://GitHub.com/o/r/pull/5#issuecomment-999
+ok   a link to something else ends nothing: o/r#5#issuecomment-999
+ok   a link to something else ends nothing: ?x=1#issuecomment-999
+ok   a link to something else ends nothing: /files#issuecomment-999
+ok   a link to something else ends nothing: #discussion_r55
+ok   a link to something else ends nothing: #pullrequestreview-9
+ok   a link to something else ends nothing: #issuecomment-999
+ok   its own link in another form: https://github.com/o/r/pull/5/files?x=1#issuecomment-101: read first
+ok   its own link in another form: https://github.com/o/r/pull/5/files?x=1#issuecomment-101
+ok   ends it
+ok   its own link in another form: https://github.com/o/r/pull/5/#issuecomment-101: read first
+ok   its own link in another form: https://github.com/o/r/pull/5/#issuecomment-101
+ok   ends it
+ok   its own link in another form: https://GitHub.com/o/r/pull/5#issuecomment-101: read first
+ok   its own link in another form: https://GitHub.com/o/r/pull/5#issuecomment-101
+ok   ends it
+ok   -R beside a link
+ok   ends nothing
+ok   a link in other capitals: read first
+ok   a link in other capitals
+ok   ends a wait in its own comment all the same
+ok   nothing said
+ok   only spaces said
+ok   two comments named
+ok   a dry run: read first
+ok   a dry run
+ok   writes nothing
+ok   another wait's marker in what came of it: read first
+ok   another wait's marker in what came of it
+ok   can't be taken for this one's
+ok   what came of it, in lines that would hold it again: read first
+ok   what came of it, in lines that would hold it again
+ok   leaves no such line bare
+ok   its help
+ok   says that it merges nothing
+ok   says what to do with an answer that changes nothing
+ok   with the command for a pull request
