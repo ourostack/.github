@@ -160,7 +160,7 @@ export function saysChance(issue, test) {
 }
 
 // A pull request's author writes this text, and it goes into a comment and the run's summary: no Markdown, no mentions, one line.
-const asRecorded = (text) => text.replace(/[^\x20-\x7e]/g, " ").replaceAll("`", "'");
+export const asRecorded = (text) => text.replace(/[^\x20-\x7e]/g, " ").replaceAll("`", "'");
 // GitHub reads ##[error] as a command wherever it stands in a log line, and drops what comes before it.
 export const plain = (text) => asRecorded(text).replaceAll("##[", "[").slice(0, 200);
 

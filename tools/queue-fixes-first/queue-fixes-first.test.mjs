@@ -1552,7 +1552,7 @@ test("the search for labelled pull requests and issues asks for `priority`", asy
   await main([], { ...g.deps, gql: (query, vars) => { asked.push(query); return g.deps.gql(query, vars); } });
   assert.match(asked[0], /labelled:search\(query:"[^"]* is:pr label:[^"\s]*\bpriority\b/);
   assert.match(asked[0], /reported:search\(query:"[^"]* is:issue in:title \\"main red\\""/);
-  assert.match(asked[0], /hit:search\(query:"[^"]* is:issue label:priority"/);
+  assert.match(asked[0], /hit:search\(query:"[^"]* is:issue label:priority linked:pr"/);
 });
 
 test("a read GitHub can't answer is tried at the next look; any other failure ends the run", async () => {
