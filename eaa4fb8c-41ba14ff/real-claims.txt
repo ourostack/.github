@@ -1,0 +1,41 @@
+read at 2027-01-02T11:33Z 1005 with a claim ever made; {"claimed -> claimed": 170, "lapsed -> lapsed": 98, "free -> free": 6, "claimed -> lapsed": 4, "closed -> closed": 2, "lapsed -> claimed": 1}
+
+desk#4464 (git)  main: claimed desk-issue-drain-4464-01012337 since 2027-01-02T08:09:47Z last-activity 2027-01-02T11:10:36Z
+   his:  lapsed desk-issue-drain-4464-01012337 since 2027-01-02T08:09:47Z last-activity 2027-01-02T08:09:47Z
+      2027-01-02T01:15 Claim renewed by desk-issue-drain-4464-01012337: still working on this.
+      2027-01-02T04:00 Claim renewed by desk-issue-drain-4464-01012337: still working on this.
+      2027-01-02T05:38 Claim renewed by desk-issue-drain-4464-01012337: still working on this.
+      2027-01-02T07:08 Claim renewed by desk-issue-drain-4464-01012337: still working on this.
+      2027-01-02T08:09 Claim renewed by desk-issue-drain-4464-01012337: still working on this.
+
+desk#4710 (git)  main: claimed desk-issue-drain-4710-01020653 since 2027-01-02T09:03:35Z last-activity 2027-01-02T11:26:59Z
+   his:  lapsed desk-issue-drain-4710-01020653 since 2027-01-02T09:03:35Z last-activity 2027-01-02T09:03:35Z
+      2027-01-02T09:02 Released by desk-issue-drain-4710-01020653: The reviewed change is saved and externally verifie
+      2027-01-02T09:03 Claimed by desk-issue-drain-4710-01020653: building this now. Read https://github.com/ourostack
+      2027-01-02T09:04 Claimed by desk-issue-drain-4710-01020653: building this now. Read https://github.com/ourostack
+      2027-01-02T10:05 Claimed by desk-issue-drain-4710-01020653: building this now. Read https://github.com/ourostack
+      2027-01-02T11:27 Claimed by desk-issue-drain-4710-01020653: building this now. Read https://github.com/ourostack
+
+desk#4761 (git)  main: claimed ouroboros-host-card-90aaf2e50661-1321 since 2027-01-02T08:08:51Z last-activity 2027-01-02T11:30:58Z
+   his:  lapsed ouroboros-host-card-90aaf2e50661-1321 since 2027-01-02T08:08:51Z last-activity 2027-01-02T09:25:39Z
+      2027-01-02T03:06 Claimed by slugger-mini-card-90aaf2e50661-0e1e: building this now.
+      2027-01-02T03:50 Taken over by ouroboros-host-card-90aaf2e50661-2947 from slugger-mini-card-90aaf2e50661-0e1e: I
+      2027-01-02T06:13 Claimed by slugger-mini-card-90aaf2e50661-ac63: building this now.
+      2027-01-02T06:49 Taken over by ouroboros-host-card-90aaf2e50661-1321 from slugger-mini-card-90aaf2e50661-ac63: I
+      2027-01-02T08:08 Claim renewed by ouroboros-host-card-90aaf2e50661-1321: still working on this.
+
+ouroboros#3238 (git)  main: claimed slugger-mini-card-5b11721576ed-93cd since 2027-01-02T03:47:53Z last-activity 2027-01-02T11:00:58Z
+   his:  lapsed slugger-mini-card-5b11721576ed-93cd since 2027-01-02T03:47:53Z last-activity 2027-01-02T04:07:02Z
+      2027-01-02T02:11 Claimed by ouroboros-host-card-5b11721576ed-5777: building this now. Read https://github.com/ou
+      2027-01-02T02:54 Taken over by ouroboros-host-card-5b11721576ed-6213 from ouroboros-host-card-5b11721576ed-5777:
+      2027-01-02T03:04 Taken over by slugger-mini-card-5b11721576ed-f4c7 from ouroboros-host-card-5b11721576ed-6213: I
+      2027-01-02T03:05 Released by slugger-mini-card-5b11721576ed-f4c7: nothing was started
+      2027-01-02T03:47 Claimed by slugger-mini-card-5b11721576ed-93cd: building this now. Read https://github.com/ouro
+
+poopalz#606 (git)  main: lapsed ouroboros-host-card-e3e2c6d96c66-fa32 since 2027-01-02T09:29:23Z last-activity 2027-01-02T09:29:23Z
+   his:  claimed ouroboros-host-card-e3e2c6d96c66-fa32 since 2027-01-02T09:29:23Z last-activity 2027-01-02T10:26:12Z
+      2027-01-01T14:24 Claimed by ouroboros-host-card-e3e2c6d96c66-a3ed: building this now.
+      2027-01-01T17:02 Claimed by slugger-mini-card-e3e2c6d96c66-8538: building this now.
+      2027-01-01T21:56 Claimed by slugger-mini-card-e3e2c6d96c66-5d2e: building this now.
+      2027-01-02T00:47 Released by slugger-mini-card-e3e2c6d96c66-5d2e: Its session has ended, so nobody is on this un
+      2027-01-02T09:29 Claimed by ouroboros-host-card-e3e2c6d96c66-fa32: building this now.

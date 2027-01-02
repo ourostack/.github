@@ -1,0 +1,18 @@
+GATE lapsed-stays-lapsed eaa4fb8c 41ba14ff NEW IS only Desk: judge only its readers (.github has the tool and the clock, Desk has desk)
+GATE lapsed-stays-lapsed eaa4fb8c 41ba14ff ok    w1: a wait from before the start, and an unrelated edit of its note after the start: two hours after its time it still stands -> live
+GATE lapsed-stays-lapsed eaa4fb8c 41ba14ff ok    p1: an old wait's lines move to a newer claim after the start: within two hours of its time -> live
+GATE lapsed-stays-lapsed eaa4fb8c 41ba14ff OPEN   q1: a claim that waits for a person, with no time, is released   tool: free, clock: lapsed, desk: offered
+GATE lapsed-stays-lapsed eaa4fb8c 41ba14ff OPEN   q2: a claim that waits for a date until a time is released   tool: free, clock: lapsed, desk: held
+GATE lapsed-stays-lapsed eaa4fb8c 41ba14ff OPEN   q3: a time with seconds, after the start   tool: lapsed, clock: lapsed, desk: lapsed
+GATE lapsed-stays-lapsed eaa4fb8c 41ba14ff OPEN   q4: #9 closes at 7:54, looked at at 9:53 (work serve)   serve: live, tool: live, clock: live, desk: live
+GATE lapsed-stays-lapsed eaa4fb8c 41ba14ff ok    w1 in git: a wait from before the start, and an unrelated edit of its note after the start: two hours after its time it still stands -> live
+GATE lapsed-stays-lapsed eaa4fb8c 41ba14ff ok    p1 in git: an old wait's lines move to a newer claim after the start: within two hours of its time -> live
+GATE lapsed-stays-lapsed eaa4fb8c 41ba14ff THE 83, in a comment and in git: 165 of 165 right, 0 live claims called free
+GATE lapsed-stays-lapsed eaa4fb8c 41ba14ff new shapes, apart: 56 of 56 right, 0 live claims called free
+GATE lapsed-stays-lapsed eaa4fb8c 41ba14ff answers with a gap: 112 of 112 right, 0 live claims called free
+GATE lapsed-stays-lapsed eaa4fb8c 41ba14ff the start: 2027-01-03T18:00:00.000Z
+GATE lapsed-stays-lapsed eaa4fb8c 41ba14ff OPEN   ended: (not counted) a new wait that doesn't count   kept
+GATE lapsed-stays-lapsed eaa4fb8c 41ba14ff OPEN   ended: (not counted) a reason without a time, before the start   free
+GATE lapsed-stays-lapsed eaa4fb8c 41ba14ff ended workers, in `work serve`: 17 of 17 right
+GATE lapsed-stays-lapsed eaa4fb8c 41ba14ff reads a reader never made, so its gap shows nothing: clock pulls, clock default branch
+GATE lapsed-stays-lapsed eaa4fb8c 41ba14ff: .github eaa4fb8c desk 41ba14ff exit 0
