@@ -2757,7 +2757,7 @@ do_claim() {
           assigner="an earlier run of yours" say_kept_assigned "$name" "$n" "your claim came second"
         fi
       fi
-      # Its comment goes last, because it's how a rerun knows there is a user to take off.
+      # Its comment goes last, because it's how a rerun knows to say that the user stays assigned.
       drop_second_claims "$name" "$n" "$session" "$events"
       if took_over "$who" "$session" "$url" "$events"; then
         say "$who took #$n over from you at $since ($url). If you have finished work, push it and tell them on #$n where it is. Once you know they have stopped, you can take it back: gh ouro-pr claim https://github.com/$name/issues/$n --as $session${handing_out:+ --handing-out} --take-over \"<reason>\" --from $who"
