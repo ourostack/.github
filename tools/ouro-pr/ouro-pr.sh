@@ -1168,9 +1168,10 @@ lose() {
 
 # Says why issue $2 stays assigned to this run's user though $3. GitHub answers an assignment with the assignees it has then, so when
 # somebody else, such as a maintainer, assigned the same account just before, the answer is the same as when this run did, and taking
-# the account off would delete their assignment (#1547).
+# the account off would delete their assignment (#1547). assigner is the run that asked, when it wasn't this one.
+assigner=""
 say_kept_assigned() {
-  say "#$2 stays assigned to $user_login, though $3: this run asked GitHub to assign it, and GitHub's answer can't show whether somebody else, such as a maintainer, assigned $user_login at the same moment. If nobody else did, take it off: gh issue edit https://github.com/$1/issues/$2 --remove-assignee $user_login"
+  say "#$2 stays assigned to $user_login, though $3: ${assigner:-this run} asked GitHub to assign it, and GitHub's answer can't show whether somebody else, such as a maintainer, assigned $user_login at the same moment. If nobody else did, take it off: gh issue edit https://github.com/$1/issues/$2 --remove-assignee $user_login"
 }
 
 # Whether the claim at link $3 is $1's takeover from session $2, by the events in $4.
@@ -1282,7 +1283,7 @@ settle() {
   [ -n "$user_login" ] || read_user "$name"
   # A renewal of its own isn't what this looks for. The run that was cut off assigned in the very next call after its claim, and
   # whether GitHub took that can't be read now, so a claim taken back here says that the user stays assigned.
-  local renew_claim=0 assigned_here=1
+  local renew_claim=0 assigned_here=1 assigner="an earlier run of yours, which was cut off,"
   confirm_claim "$name" "$n" "$session" "" || got=$?
   [ "$got" = 0 ] || say_who_is_left "$name" "$n" "$session" ""
   mine="" base="" rival=""
@@ -2747,11 +2748,14 @@ do_claim() {
       [ "$dry" = 1 ] || { say_assigned "$n" "gh ouro-pr claim https://github.com/$name/issues/$n --as $session"; what_next "$name" "$n" "$session"; }
       return 0
     else
-      # An earlier run may have been cut off before it said that its user stays assigned. The holder's has to be there too, or the issue would look free.
-      if awk -F'|' -v session="$session" '$2 == session { if ($1 == "release") open = 0; else if ($1 == "claim" || $1 == "by") open = 1 } END { exit !open }' <<<"$events"; then
+      # An earlier run may have been cut off before it said that its user stays assigned, while its claim that came second is still there to drop.
+      # The holder's has to be there too, or the issue would look free.
+      if [ -n "$(printf '%s\n' "$events" | claim_status 0 "$claim_lapse_seconds" "$session")" ]; then
         read_user "$name"
         holder=$(claimant_user "$who" "$events")
-        if [ -n "$user_login" ] && [ "$holder" != "$user_login" ] && [[ ",$assigned," = *",$user_login,"* && ",$assigned," = *",${holder:-,},"* ]]; then say_kept_assigned "$name" "$n" "your claim came second"; fi
+        if [ -n "$user_login" ] && [ "$holder" != "$user_login" ] && [[ ",$assigned," = *",$user_login,"* && ",$assigned," = *",${holder:-,},"* ]]; then
+          assigner="an earlier run of yours" say_kept_assigned "$name" "$n" "your claim came second"
+        fi
       fi
       # Its comment goes last, because it's how a rerun knows there is a user to take off.
       drop_second_claims "$name" "$n" "$session" "$events"

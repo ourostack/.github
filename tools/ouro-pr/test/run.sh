@@ -493,7 +493,7 @@ check "it shows no unassignment" bash -c "! grep -qF 'DELETE repos/ourostack/exa
 # Its account may be a maintainer's assignment made at the same moment, which nothing here can tell apart, so it stays (#1547).
 expect 1 "claiming again after a run cut off before it knew it came second" ouro "$work/c1/clone" session-b claim 7
 check "leaves its account on the issue" lacks "--method DELETE repos/ourostack/example/issues/7/assignees"
-check "and says why, and how to take it off" outputs "#7 stays assigned to alice, though your claim came second: this run asked GitHub to assign it, and GitHub's answer can't show whether somebody else, such as a maintainer, assigned alice at the same moment. If nobody else did, take it off: gh issue edit https://github.com/ourostack/example/issues/7 --remove-assignee alice"
+check "and says why, and how to take it off" outputs "#7 stays assigned to alice, though your claim came second: an earlier run of yours asked GitHub to assign it, and GitHub's answer can't show whether somebody else, such as a maintainer, assigned alice at the same moment. If nobody else did, take it off: gh issue edit https://github.com/ourostack/example/issues/7 --remove-assignee alice"
 check "and deletes its claim" logged "--method DELETE repos/ourostack/example/issues/comments/2"
 stub ""; { ev claim session-a bob "$RECENT" "$RECENT_ISO" https://example.test/c1; second7 session-b; } >"$work/stub/events"; echo alice >"$work/stub/assignees"
 expect 1 "claiming again when the holder isn't assigned" ouro "$work/c1/clone" session-b claim 7
@@ -506,7 +506,7 @@ check "and it says why" outputs "#7 stays assigned to alice, though your claim w
 stub ""; taken_over >"$work/stub/events"; echo alice,carol >"$work/stub/assignees"
 expect 1 "claiming again after a run cut off before it knew it was taken over" ouro "$work/c1/clone" session-b claim 7
 check "leaves its account on too" lacks "--method DELETE repos/ourostack/example/issues/7/assignees"
-check "and says why" outputs "#7 stays assigned to alice, though your claim came second"
+check "and doesn't call it a claim that came second" lacks_out "stays assigned to alice"
 stub ""; { ev claim session-a bob "$RECENT" "$RECENT_ISO" https://example.test/c1; second7 session-b; } >"$work/stub/after-comment"
 { ev claim session-a bob "$RECENT" "$RECENT_ISO" https://example.test/c1; ev by session-d alice "$NOW" now u4; ev takeover session-d session-a "$NOW" now u4; } >"$work/stub/after-unassign"
 expect 1 "a second claim stops while another session on its account takes the issue over" ouro "$work/c1/clone" session-b claim 7
