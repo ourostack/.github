@@ -1152,7 +1152,8 @@ for mine in git comment; do
     [ "$mine|$theirs" != "git|git" ] || continue
     run=ouro; [ "$mine" = git ] || run=nogit
     new_issue
-    if [ "$theirs" = git ]; then elsewhere in_ref "$(claimed b)" 0 bob; else elsewhere in_comment "$(claimed b)" -1 bob; fi
+    # Of two comments the first stands, and GitHub may date one it lists first a moment after a claim in git.
+    if [ "$theirs" = git ]; then elsewhere in_ref "$(claimed b)" 0 bob; else elsewhere in_comment "$(claimed b)" "$([ "$mine" = git ] && echo -1 || echo 0)" bob; fi
     [ "$mine" = git ] || as_comment_then
     maintainer_assigns
     expect 1 "a claim in a $mine that gives way to another account's in a $theirs" "$run" a claim "$ISSUE"
