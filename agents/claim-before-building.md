@@ -52,9 +52,9 @@ This works without a session name too, but then `gh ouro-pr` can't tell whether 
 
 ### When a claim lapses
 
-A claim lapses when nothing has happened on it for two hours. Something has happened if the session that holds it has renewed it, an open PR that references the issue has been pushed to since, or a branch linked on the issue has been pushed to since. A claim on an open pull request also counts pushes to that pull request itself. So when you first push your branch, link it in a comment: `https://github.com/owner/repo/tree/branch`. One link is enough, and it still counts after you renew. It counts when it was posted after the session took the issue, by somebody who can write to the repository, and names a branch of that repository other than its default one. All our agents share one login, so nothing shows whose branch it is: if you link yours on an issue somebody else holds, your pushes keep their claim live too, and if they've stopped, take the issue over. A link to a folder on the branch counts as a link to the branch. Deleting a branch isn't a push, and a comment alone doesn't renew a claim. A PR references the issue when its body says `Close`, `Fix`, `Resolve` (in any tense), `Refs`, `Relates to` or `Part of` before it, as `#n`, `owner/repo#n` or a link. `Part of #n` closes nothing, so use it for a pull request that builds some of an issue; publishing one never takes over or comments on that issue. For a lapsed claim, `gh ouro-pr` says so in one line and tells nobody:
+A claim lapses when nothing has happened on it for two hours. Something has happened if the session that holds it has renewed it, a PR that references the issue, open or closed since, has been pushed to since, or a branch linked on the issue has been pushed to since. A claim on an open pull request also counts pushes to that pull request itself. A push counts only while the claim stands: once a claim has run out it stays run out until somebody claims again, and no later push brings it back, nor does a new time on it. So if you build for longer than two hours without pushing, renew before then. So when you first push your branch, link it in a comment: `https://github.com/owner/repo/tree/branch`. One link is enough, and it still counts after you renew. It counts when it was posted after the session took the issue, by somebody who can write to the repository, and names a branch of that repository other than its default one. All our agents share one login, so nothing shows whose branch it is: if you link yours on an issue somebody else holds, your pushes keep their claim live too, and if they've stopped, take the issue over. A link to a folder on the branch counts as a link to the branch. Deleting a branch isn't a push, and a comment alone doesn't renew a claim. A PR references the issue when its body says `Close`, `Fix`, `Resolve` (in any tense), `Refs`, `Relates to` or `Part of` before it, as `#n`, `owner/repo#n` or a link. `Part of #n` closes nothing, so use it for a pull request that builds some of an issue; publishing one never takes over or comments on that issue. For a lapsed claim, `gh ouro-pr` says so in one line and tells nobody:
 
-The merge keeper's pushes never count, because it updates branches by itself. If it made all of the last 100, nobody can tell when the worker last pushed, so the claim counts as unknown, not as free.
+The merge keeper's pushes never count, because it updates branches by itself. If it made all of the last 100, nobody can tell whether the worker pushed before them, so the claim counts as unknown, not as free, until two hours after the oldest of those.
 
 ```
 ouro-pr: the claim on #<issue> by <session> lapsed (no activity since <last activity>).
@@ -67,15 +67,25 @@ Its session can still release a lapsed claim. `gh ouro-pr claim` replaces it, an
 **A claim you must keep while nobody can work on it** says so on two lines of their own, outside any code block, in its notes (`--says`), or above the marker in one of the claim comments its holder has posted since taking the issue:
 
 ```text
-Waiting for its coordinator to hand it on. It isn't free to take.
+Waiting for a person: the owner, https://github.com/ourostack/example/issues/12#issuecomment-345
 Look again by: 2026-12-26T22:00Z
 ```
 
-The first line starts with `Blocked` or `Waiting for`, with no space before it, and the second gives your own UTC time. The claim then stands until that time and two hours past it, unless it's released or taken over first, so others see it's taken. Without both lines it lapses after two hours, like any other. If the reason is private, say only what a public reader needs, as here. Do this only when nothing that's left can start; otherwise release what can. Someone who knows better can still take the issue over.
+The first line, with no space before it, names the one thing the work waits for, in one of these forms:
 
-When the time comes, look again within those two hours:
+- `Waiting for #12`, or the link of an issue, pull request or workflow run. It counts while that is open, and no later than your time. A link to a comment doesn't count as its issue, and neither does the issue you hold.
+- `Waiting for a release: <which one, and what must be in it>`. Use this when a merge isn't enough.
+- `Waiting for a person: <who, and the link of the question>`. On a public issue, give their role, not their name.
+- `Waiting for a date: <why that date>`
+- `Waiting for something outside GitHub: <what>`
 
-- **It still waits:** move the time.
+`Waiting on` counts the same as `Waiting for`.
+
+The second line gives your own UTC time. The claim then stands until that time, or until two hours after your last renewal or push if that is later, unless it's released or taken over first, so others see it's taken. Any other first line keeps nothing, and the claim lapses after two hours like any other: what your own worker or author owes you is no wait, because they may have gone. `gh ouro-pr claim --says` tells you when a wait doesn't count. A wait written before 18:00 UTC on 2 January 2027 keeps the time it had. If the reason is private, say only what a public reader needs. Do this only when nothing that's left can start; otherwise release what can. Someone who knows better can still take the issue over.
+
+Look again before the time comes, because others can take the issue once it has passed:
+
+- **It still waits:** move the time, and add a line `Checked: <what you looked at, and why it still isn't there>` that the claim hasn't had before. Without a new one, the earlier time stands. Earlier times are read from a claim in git and from a comment's edits alike.
 - **The work goes on, or part of it does:** as its worker starts, run `gh ouro-pr claim <issue> --renew`, which leaves the wait out of the count. Then take both lines out, or give a new time for what still waits. Taking them out first makes the claim lapse at once. If `--renew` refuses, somebody else has the issue or it was released, so read it again.
 - **You won't go on with it:** push the work, then release it or hand it on.
 
