@@ -8,6 +8,12 @@ Output of Slugger's runs for the change in when a claim runs out: #1517 and ouro
 
 - `claims.txt`: `bash tools/ouro-pr/test/claims.sh` from that commit, in full, on slugger-mini with the bash 3.2 that comes with macOS. Ended 2 January 2027 at 12:44:46 UTC after 123 minutes: 1,093 passed, 2 failed. Line 1108, "is told so", is a fault in `ouro-pr.sh` line 1863 on a Mac. Line 1302, "a wait in other words", is a fault in the test.
 
+## eaa4fb8c-d321630e
+
+.github `eaa4fb8c9298c463c92f0bfffcfa60e3d49b7683`, Desk `d321630e5f4680166d560cd570b8e49323104897`, on slugger-mini, 2 January 2027.
+
+- `gate.txt`: `WHY=1 node live-claims.mjs <.github folder> <desk folder>`, script commit `a72fd83861510330d4e662c22b065a47c4bde50c` on `slugger/live-claim-cases`. Ended at 12:52:14 UTC: PASS. This is the whole output, with a line for each case. Lines that start with OPEN are printed and not counted.
+
 ## eaa4fb8c-41ba14ff
 
 .github `eaa4fb8c9298c463c92f0bfffcfa60e3d49b7683`, Desk `41ba14ff22b5fb9cc923d47c7dc6e7587b9be737`, on slugger-mini, 2 January 2027.

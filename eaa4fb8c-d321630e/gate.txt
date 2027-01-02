@@ -1,0 +1,375 @@
+TAP version 13
+ok    plain: nothing since, 1h59 -> live
+ok    plain: nothing since, 2h01 -> lapsed
+ok    plain: an open pull request pushed at 90 -> live
+ok    plain: the same, 2h01 after that push -> lapsed
+ok    plain: a linked branch pushed at 90 -> live
+ok    plain: an open pull request pushed only when it was too late -> lapsed
+ok    a1: pushed at 90, closed at 100, nothing after -> live
+ok    a2: the same, and the branch is deleted -> live
+ok    a3: closed one pushed at 90, its successor pushed at 180 -> live
+ok    a4: three in a row, each bridges the next -> live
+ok    a5: closed one pushed at 90, 2h01 after that -> lapsed
+ok    a6: it closed before the claim -> lapsed
+ok    a7: closed, and pushed only when it was too late -> lapsed
+ok    a8: a closed one that names another issue -> lapsed
+ok    b1: the note's branch a (pushed 110) replaced by b at 115 (pushed 200) -> live
+ok    b2: the same, nothing pushed to b yet -> live
+ok    b3: a second comment links b, a was pushed before -> live
+ok    b4: replaced, and a is deleted -> live
+ok    b5: b is pushed only when the claim had run out -> lapsed
+ok    b6: a linked branch became a pull request from another branch -> live
+ok    c1: the link to a taken out at 115, nothing else -> live
+ok    c2: a comment's link taken out, a pull request pushed at 200 -> live
+ok    c3: 'I'm implementing this' at 100, edited at 115, pushed at 200 (only Desk counts the words) -> lapsed
+ok    c4: the same words, never edited -> lapsed
+ok    c5: those words first written in an edit at 150, too late -> lapsed
+ok    x1: replaced twice, each branch pushed while the claim stood -> live
+ok    x2: the link is taken out only after the claim's first two hours, which its push had lengthened -> live
+ok    x3: the link stands in the first claim, which was renewed at 100 -> live
+ok    x4: a closed pull request's branch is pushed again after it closed, for something else -> lapsed
+ok    x5: the link moved out of the claim into a comment -> live
+ok    r1: a claim that waits for a person until a time is released: the issue stays held (before the start) -> lapsed
+ok    r2: the same after the start -> lapsed
+ok    s1: a time with a space and Z, before the start -> live
+ok    s2: a time with a space and Z, after the start -> live
+ok    s3: a time with a space and UTC, before the start -> live
+ok    s4: a time with a space and UTC, after the start -> live
+ok    s5: a time with a space ends like any other, a minute after it -> lapsed
+ok    x6: an old wait, its claim renewed after the start with the same wait: within two hours of its time -> live
+ok    x7: the same, over two hours after its time -> lapsed
+ok    x8: renewed with a later time: the old time and two hours count -> live
+ok    x9: renewed twice after the start with the same wait -> live
+ok    x10: renewed after the start, and the wait said again a minute later -> live
+ok    x11: the same, over two hours after its time -> lapsed
+ok    x12: an old wait in a comment, and the claim renewed in git after the start -> live
+ok    k1: a claim links a branch in a repository that can't be read: Desk never offers it, and the other two look only at their own repository -> lapsed
+ok    k2: a wait for a run whose link has a query, still going -> live
+ok    k3: the same, and the run ended at 150 -> lapsed
+ok    k4: a link to a run without a query, still going -> live
+ok    k5: an old claim that says only Look again by: tomorrow keeps its hold in Desk after an unrelated edit -> lapsed
+ok    m1: an old wait until 480, and a newer claim by the same holder that waits only until 400: the old one keeps its full time -> live
+ok    m2: the same, over two hours after the old time -> lapsed
+ok    m3: released in between, so only the newer one counts -> lapsed
+ok    m4: taken over in between, so only the newer one counts -> lapsed
+ok    e1: #9 closes at 5:00: held at 6:59 -> live
+ok    e2: and free at 7:01 -> lapsed
+ok    e3: #9 closes at 7:54: held at 9:53 -> live
+ok    e4: and free at 9:55 -> lapsed
+ok    e5: #9 closed at 0:30, before the wait was written: held at 2:29 -> live
+ok    e6: and free at 2:31 -> lapsed
+ok    e7: #9 is still open at 8:00: held at 7:59 -> live
+ok    e8: and free at 8:01 -> lapsed
+ok    e9: #9 closes at 8:10, after its time: free at 8:20 -> lapsed
+ok    e10: #9 can't be read: nobody can tell at 9:59, and Desk holds it -> unknown
+ok    e11: and it's free at 10:01 -> lapsed
+ok    e12: a wait from before the start keeps its time and two hours, whatever #9 does: held at 9:59 -> live
+ok    e13: and free at 10:01 -> lapsed
+ok    y1: a pull request stopped naming the issue at 115, and was pushed at 110 -> live
+ok    y2: a comment that linked a is rewritten twice before the push that it kept the claim for -> live
+ok    y3: the link is put in by an edit, and taken out by the next one -> live
+ok    z1: a pull request the claim never named stopped naming the issue at 115, and was pushed at 110 (only the issue's timeline still shows it) -> live
+ok    w1: a wait from before the start, and an unrelated edit of its note after the start: two hours after its time it still stands -> live
+ok    w2: the same, over two hours after its time -> lapsed
+ok    w3: a run-out claim whose later Checked would make an earlier moved time count, and so lift itself up -> lapsed
+ok    w4: a comment that opens 'PR #45 fails too' doesn't make #45 the claim's -> lapsed
+ok    w5: the claim's pull request line was replaced at 115, and the first one was pushed at 110 -> live
+ok    w6: y1 again, while gh prints its debug lines -> live
+ok    u1: a wait written before the start, after the claim had run out, keeps what it had: before the start -> live
+ok    u2: the same, looked at after the start, within two hours of its time -> live
+ok    u3: the same, over two hours after its time -> lapsed
+ok    u4: the same wait first written after the start brings nothing back -> lapsed
+ok    t1: u2 and w1 together: written after it ran out, then an unrelated edit after the start -> live
+ok    v1: claimed again after it ran out, then a wait for something else without Checked, which needs a new Checked line and does not count without it -> lapsed
+ok    v2: the same with Checked, which does -> live
+ok    y4: the link is put in only after the claim ran out, to a branch pushed while it stood -> live
+ok    y5: a link that stood before the claim was made, edited out since -> lapsed
+ok    saved1: a claim that notes a saved copy, in time -> live
+ok    saved2: the same, run out -> lapsed
+ok    saved3: the saved copy is noted by an edit at 60, which is no sign of work -> lapsed
+ok    saved4: a saved copy noted at 60, and a push at 90 -> live
+ok    saved5: an old wait with a saved copy beside it keeps its time -> live
+ok    saved6: released after a saved copy -> lapsed
+ok    saved7: somebody else's claim after such a release, in time -> live
+ok    saved8: the same, run out -> lapsed
+ok    t2: an old wait, taken over after the start by a claim without one: in time -> live
+ok    t3: the same, over two hours after the takeover, though the old wait had longer -> lapsed
+ok    r3: a claim that waits for nothing is released -> lapsed
+ok    s6: a time with a space is moved without Checked -> lapsed
+ok    s7: the same with Checked -> live
+ok    p1: an old wait's lines move to a newer claim after the start: within two hours of its time -> live
+ok    p2: the same, over two hours after its time -> lapsed
+ok    p3: the same as p1, but the older claim keeps its lines too -> live
+ok    p4: the lines move and get a later time, without Checked -> lapsed
+ok    n1: a run-out claim whose line names its pull request and the issue: PR: #12 for #7 -> lapsed
+ok    n2: the same line, and the pull request was pushed at 110 -> live
+ok    o1: handed to a worker, and nothing said for 31 minutes: Desk offers it, and `status` calls it claimed for two hours -> live
+ok    o2: handed to a worker, which said at 20 that it builds, by an edit of the same claim -> live
+ok    o3: the same, half a minute after the edit -> live
+ok    o4: handed to a worker, which pushed at 20 -> live
+ok    j1: a claim taken over at 20, whose comment is edited at 25 -> live
+ok    j2: the same claim taken over, whose first text was edited away -> live
+ok    h1: a claim that waits for #9, which is open -> live
+OPEN   q1: a claim that waits for a person, with no time, is released   tool: free, clock: lapsed, desk: offered
+OPEN   q2: a claim that waits for a date until a time is released   tool: free, clock: lapsed, desk: held
+OPEN   q3: a time with seconds, after the start   tool: lapsed, clock: lapsed, desk: lapsed
+OPEN   q4: #9 closes at 7:54, looked at at 9:53 (work serve)   serve: live, tool: live, clock: live, desk: live
+OPEN   q5: an old wait inside a code fence, its claim renewed after the start with it (work serve)   serve: lapsed, tool: lapsed, clock: lapsed, desk: lapsed
+OPEN   q6: an old wait until 24:00 (work serve)   serve: lapsed, tool: lapsed, clock: lapsed, desk: live
+ok    plain in git: nothing since, 1h59 -> live
+ok    plain in git: nothing since, 2h01 -> lapsed
+ok    plain in git: an open pull request pushed at 90 -> live
+ok    plain in git: the same, 2h01 after that push -> lapsed
+ok    plain in git: a linked branch pushed at 90 -> live
+ok    plain in git: an open pull request pushed only when it was too late -> lapsed
+ok    a1 in git: pushed at 90, closed at 100, nothing after -> live
+ok    a2 in git: the same, and the branch is deleted -> live
+ok    a3 in git: closed one pushed at 90, its successor pushed at 180 -> live
+ok    a4 in git: three in a row, each bridges the next -> live
+ok    a5 in git: closed one pushed at 90, 2h01 after that -> lapsed
+ok    a6 in git: it closed before the claim -> lapsed
+ok    a7 in git: closed, and pushed only when it was too late -> lapsed
+ok    a8 in git: a closed one that names another issue -> lapsed
+ok    b1 in git: the note's branch a (pushed 110) replaced by b at 115 (pushed 200) -> live
+ok    b2 in git: the same, nothing pushed to b yet -> live
+ok    b3 in git: a second comment links b, a was pushed before -> live
+ok    b4 in git: replaced, and a is deleted -> live
+ok    b5 in git: b is pushed only when the claim had run out -> lapsed
+ok    b6 in git: a linked branch became a pull request from another branch -> live
+ok    c1 in git: the link to a taken out at 115, nothing else -> live
+ok    c2 in git: a comment's link taken out, a pull request pushed at 200 -> live
+ok    c3 in git: 'I'm implementing this' at 100, edited at 115, pushed at 200 (only Desk counts the words) -> lapsed
+ok    c4 in git: the same words, never edited -> lapsed
+ok    c5 in git: those words first written in an edit at 150, too late -> lapsed
+ok    x1 in git: replaced twice, each branch pushed while the claim stood -> live
+ok    x2 in git: the link is taken out only after the claim's first two hours, which its push had lengthened -> live
+ok    x3 in git: the link stands in the first claim, which was renewed at 100 -> live
+ok    x4 in git: a closed pull request's branch is pushed again after it closed, for something else -> lapsed
+ok    x5 in git: the link moved out of the claim into a comment -> live
+ok    r1 in git: a claim that waits for a person until a time is released: the issue stays held (before the start) -> lapsed
+ok    r2 in git: the same after the start -> lapsed
+ok    s1 in git: a time with a space and Z, before the start -> live
+ok    s2 in git: a time with a space and Z, after the start -> live
+ok    s3 in git: a time with a space and UTC, before the start -> live
+ok    s4 in git: a time with a space and UTC, after the start -> live
+ok    s5 in git: a time with a space ends like any other, a minute after it -> lapsed
+ok    x6 in git: an old wait, its claim renewed after the start with the same wait: within two hours of its time -> live
+ok    x7 in git: the same, over two hours after its time -> lapsed
+ok    x8 in git: renewed with a later time: the old time and two hours count -> live
+ok    x9 in git: renewed twice after the start with the same wait -> live
+ok    x10 in git: renewed after the start, and the wait said again a minute later -> live
+ok    x11 in git: the same, over two hours after its time -> lapsed
+ok    k1 in git: a claim links a branch in a repository that can't be read: Desk never offers it, and the other two look only at their own repository -> lapsed
+ok    k2 in git: a wait for a run whose link has a query, still going -> live
+ok    k3 in git: the same, and the run ended at 150 -> lapsed
+ok    k4 in git: a link to a run without a query, still going -> live
+ok    k5 in git: an old claim that says only Look again by: tomorrow keeps its hold in Desk after an unrelated edit -> lapsed
+ok    m1 in git: an old wait until 480, and a newer claim by the same holder that waits only until 400: the old one keeps its full time -> live
+ok    m2 in git: the same, over two hours after the old time -> lapsed
+ok    m3 in git: released in between, so only the newer one counts -> lapsed
+ok    m4 in git: taken over in between, so only the newer one counts -> lapsed
+ok    e1 in git: #9 closes at 5:00: held at 6:59 -> live
+ok    e2 in git: and free at 7:01 -> lapsed
+ok    e3 in git: #9 closes at 7:54: held at 9:53 -> live
+ok    e4 in git: and free at 9:55 -> lapsed
+ok    e5 in git: #9 closed at 0:30, before the wait was written: held at 2:29 -> live
+ok    e6 in git: and free at 2:31 -> lapsed
+ok    e7 in git: #9 is still open at 8:00: held at 7:59 -> live
+ok    e8 in git: and free at 8:01 -> lapsed
+ok    e9 in git: #9 closes at 8:10, after its time: free at 8:20 -> lapsed
+ok    e10 in git: #9 can't be read: nobody can tell at 9:59, and Desk holds it -> unknown
+ok    e11 in git: and it's free at 10:01 -> lapsed
+ok    e12 in git: a wait from before the start keeps its time and two hours, whatever #9 does: held at 9:59 -> live
+ok    e13 in git: and free at 10:01 -> lapsed
+ok    y1 in git: a pull request stopped naming the issue at 115, and was pushed at 110 -> live
+ok    y2 in git: a comment that linked a is rewritten twice before the push that it kept the claim for -> live
+ok    y3 in git: the link is put in by an edit, and taken out by the next one -> live
+ok    z1 in git: a pull request the claim never named stopped naming the issue at 115, and was pushed at 110 (only the issue's timeline still shows it) -> live
+ok    w1 in git: a wait from before the start, and an unrelated edit of its note after the start: two hours after its time it still stands -> live
+ok    w2 in git: the same, over two hours after its time -> lapsed
+ok    w3 in git: a run-out claim whose later Checked would make an earlier moved time count, and so lift itself up -> lapsed
+ok    w4 in git: a comment that opens 'PR #45 fails too' doesn't make #45 the claim's -> lapsed
+ok    w5 in git: the claim's pull request line was replaced at 115, and the first one was pushed at 110 -> live
+ok    w6 in git: y1 again, while gh prints its debug lines -> live
+ok    u1 in git: a wait written before the start, after the claim had run out, keeps what it had: before the start -> live
+ok    u2 in git: the same, looked at after the start, within two hours of its time -> live
+ok    u3 in git: the same, over two hours after its time -> lapsed
+ok    u4 in git: the same wait first written after the start brings nothing back -> lapsed
+ok    t1 in git: u2 and w1 together: written after it ran out, then an unrelated edit after the start -> live
+ok    v1 in git: claimed again after it ran out, then a wait for something else without Checked, which needs a new Checked line and does not count without it -> lapsed
+ok    v2 in git: the same with Checked, which does -> live
+ok    y4 in git: the link is put in only after the claim ran out, to a branch pushed while it stood -> live
+ok    y5 in git: a link that stood before the claim was made, edited out since -> lapsed
+ok    saved1 in git: a claim that notes a saved copy, in time -> live
+ok    saved2 in git: the same, run out -> lapsed
+ok    saved3 in git: the saved copy is noted by an edit at 60, which is no sign of work -> lapsed
+ok    saved4 in git: a saved copy noted at 60, and a push at 90 -> live
+ok    saved5 in git: an old wait with a saved copy beside it keeps its time -> live
+ok    saved6 in git: released after a saved copy -> lapsed
+ok    saved7 in git: somebody else's claim after such a release, in time -> live
+ok    saved8 in git: the same, run out -> lapsed
+ok    t2 in git: an old wait, taken over after the start by a claim without one: in time -> live
+ok    t3 in git: the same, over two hours after the takeover, though the old wait had longer -> lapsed
+ok    r3 in git: a claim that waits for nothing is released -> lapsed
+ok    s6 in git: a time with a space is moved without Checked -> lapsed
+ok    s7 in git: the same with Checked -> live
+ok    p1 in git: an old wait's lines move to a newer claim after the start: within two hours of its time -> live
+ok    p2 in git: the same, over two hours after its time -> lapsed
+ok    p3 in git: the same as p1, but the older claim keeps its lines too -> live
+ok    p4 in git: the lines move and get a later time, without Checked -> lapsed
+ok    n1 in git: a run-out claim whose line names its pull request and the issue: PR: #12 for #7 -> lapsed
+ok    n2 in git: the same line, and the pull request was pushed at 110 -> live
+ok    o1 in git: handed to a worker, and nothing said for 31 minutes: Desk offers it, and `status` calls it claimed for two hours -> live
+ok    o2 in git: handed to a worker, which said at 20 that it builds, by an edit of the same claim -> live
+ok    o3 in git: the same, half a minute after the edit -> live
+ok    o4 in git: handed to a worker, which pushed at 20 -> live
+ok    j1 in git: a claim taken over at 20, whose comment is edited at 25 -> live
+ok    j2 in git: the same claim taken over, whose first text was edited away -> live
+ok    h1 in git: a claim that waits for #9, which is open -> live
+OPEN   q1 in git: a claim that waits for a person, with no time, is released   tool: free, clock: lapsed, desk: offered
+OPEN   q2 in git: a claim that waits for a date until a time is released   tool: free, clock: lapsed, desk: held
+OPEN   q3 in git: a time with seconds, after the start   tool: lapsed, clock: lapsed, desk: lapsed
+OPEN   q4 in git: #9 closes at 7:54, looked at at 9:53 (work serve)   serve: live, tool: live, clock: live, desk: live
+OPEN   q5 in git: an old wait inside a code fence, its claim renewed after the start with it (work serve)   serve: lapsed, tool: lapsed, clock: lapsed, desk: lapsed
+OPEN   q6 in git: an old wait until 24:00 (work serve)   serve: lapsed, tool: lapsed, clock: lapsed, desk: live
+ok    claim, an error: plain: nothing since, 1h59   tool: ERROR gh: Bad Gateway (HTTP 502) ouro-pr, clock: ? could not read its issues, desk: not offered
+ok    claim, nothing at all: plain: nothing since, 1h59   tool: ERROR ouro-pr: could not read #7's comme, clock: ? could not read its issues, desk: not offered
+ok    claim, null: plain: nothing since, 1h59   tool: ERROR 32, 105, 116, 101, 114, 97, 116, 1, clock: ? could not read its issues, desk: not offered
+ok    claim, no fields: plain: nothing since, 1h59   tool: ERROR jq: error (at <stdin>:1): null (nu, clock: ? could not read its issues, desk: not offered
+ok    claim, cut off: plain: nothing since, 1h59   tool: live, clock: live, desk: live
+ok    claim, no dates: plain: nothing since, 1h59   tool: ERROR jq: error (at <stdin>:1): strptime, clock: ? could not read its issues, desk: live
+ok    claim, empty entries: plain: nothing since, 1h59   tool: ERROR jq: error (at <stdin>:1): null (nu, clock: ? could not read its issues, desk: not offered
+ok    comments, an error: plain: nothing since, 1h59   tool: ERROR gh: Bad Gateway (HTTP 502) ouro-pr, clock: ? could not read its issues, desk: not offered
+ok    comments, nothing at all: plain: nothing since, 1h59   tool: ERROR ouro-pr: could not read #7's comme, clock: ? could not read its issues, desk: not offered
+ok    comments, null: plain: nothing since, 1h59   tool: ERROR 32, 40, 97, 116, 32, 60, 115, 116,, clock: ? could not read its issues, desk: not offered
+ok    comments, no fields: plain: nothing since, 1h59   tool: ERROR 114, 105, 110, 103, 32, 105, 110, , clock: ? could not read its issues, desk: not offered
+ok    comments, cut off: plain: nothing since, 1h59   tool: ERROR gh: Bad Gateway (HTTP 502) ouro-pr, clock: ? could not read its issues, desk: not offered
+ok    comments, no dates: plain: nothing since, 1h59   tool: ERROR 114, 105, 110, 103, 32, 105, 110, , clock: ? could not read its issues, desk: not offered
+ok    comments, empty entries: plain: nothing since, 1h59   tool: ERROR 114, 105, 110, 103, 32, 105, 110, , clock: live, desk: not offered
+ok    comments, an error: b3: a second comment links b, a was pushed before   tool: ERROR gh: Bad Gateway (HTTP 502) ouro-pr, clock: ? could not read its issues, desk: not offered
+ok    comments, nothing at all: b3: a second comment links b, a was pushed before   tool: ERROR ouro-pr: could not read #7's comme, clock: ? could not read its issues, desk: not offered
+ok    comments, null: b3: a second comment links b, a was pushed before   tool: ERROR 32, 40, 97, 116, 32, 60, 115, 116,, clock: ? could not read its issues, desk: not offered
+ok    comments, no fields: b3: a second comment links b, a was pushed before   tool: ERROR 114, 105, 110, 103, 32, 105, 110, , clock: ? could not read its issues, desk: not offered
+ok    comments, cut off: b3: a second comment links b, a was pushed before   tool: ERROR gh: Bad Gateway (HTTP 502) ouro-pr, clock: ? could not read its issues, desk: not offered
+ok    comments, no dates: b3: a second comment links b, a was pushed before   tool: ERROR 114, 105, 110, 103, 32, 105, 110, , clock: ? could not read its issues, desk: not offered
+ok    comments, empty entries: b3: a second comment links b, a was pushed before   tool: ERROR 114, 105, 110, 103, 32, 105, 110, , clock: live, desk: not offered
+ok    edits, an error: b1: the note's branch a (pushed 110) replaced by b at 115 (pushed 200)   tool: unknown, clock: ? could not read its issues, desk: live
+ok    edits, nothing at all: b1: the note's branch a (pushed 110) replaced by b at 115 (pushed 200)   tool: unknown, clock: ? could not read its issues, desk: live
+ok    edits, null: b1: the note's branch a (pushed 110) replaced by b at 115 (pushed 200)   tool: unknown, clock: ? could not read its issues, desk: live
+ok    edits, no fields: b1: the note's branch a (pushed 110) replaced by b at 115 (pushed 200)   tool: unknown, clock: ? could not read its issues, desk: live
+ok    edits, cut off: b1: the note's branch a (pushed 110) replaced by b at 115 (pushed 200)   tool: unknown, clock: ? could not read its issues, desk: live
+ok    edits, no dates: b1: the note's branch a (pushed 110) replaced by b at 115 (pushed 200)   tool: unknown, clock: ? could not read its issues, desk: live
+ok    edits, empty entries: b1: the note's branch a (pushed 110) replaced by b at 115 (pushed 200)   tool: unknown, clock: ? could not read its issues, desk: live
+ok    edits, an error: c2: a comment's link taken out, a pull request pushed at 200   tool: unknown, clock: ? could not read its issues, desk: live
+ok    edits, nothing at all: c2: a comment's link taken out, a pull request pushed at 200   tool: unknown, clock: ? could not read its issues, desk: live
+ok    edits, null: c2: a comment's link taken out, a pull request pushed at 200   tool: unknown, clock: ? could not read its issues, desk: live
+ok    edits, no fields: c2: a comment's link taken out, a pull request pushed at 200   tool: unknown, clock: ? could not read its issues, desk: live
+ok    edits, cut off: c2: a comment's link taken out, a pull request pushed at 200   tool: unknown, clock: ? could not read its issues, desk: live
+ok    edits, no dates: c2: a comment's link taken out, a pull request pushed at 200   tool: unknown, clock: ? could not read its issues, desk: live
+ok    edits, empty entries: c2: a comment's link taken out, a pull request pushed at 200   tool: unknown, clock: ? could not read its issues, desk: live
+ok    pushes, an error: plain: an open pull request pushed at 90   tool: unknown, clock: ? could not read its issues, desk: unknown
+ok    pushes, nothing at all: plain: an open pull request pushed at 90   tool: unknown, clock: ? could not read its issues, desk: unknown
+ok    pushes, null: plain: an open pull request pushed at 90   tool: unknown, clock: ? could not read its issues, desk: unknown
+ok    pushes, no fields: plain: an open pull request pushed at 90   tool: unknown, clock: ? could not read its issues, desk: unknown
+ok    pushes, cut off: plain: an open pull request pushed at 90   tool: unknown, clock: ? could not read its issues, desk: unknown
+ok    pushes, no dates: plain: an open pull request pushed at 90   tool: unknown, clock: ? could not read its issues, desk: unknown
+ok    pushes, empty entries: plain: an open pull request pushed at 90   tool: unknown, clock: ? could not read its issues, desk: unknown
+ok    pushes, an error: plain: a linked branch pushed at 90   tool: unknown, clock: ? could not read its issues, desk: unknown
+ok    pushes, nothing at all: plain: a linked branch pushed at 90   tool: unknown, clock: ? could not read its issues, desk: unknown
+ok    pushes, null: plain: a linked branch pushed at 90   tool: unknown, clock: ? could not read its issues, desk: unknown
+ok    pushes, no fields: plain: a linked branch pushed at 90   tool: unknown, clock: ? could not read its issues, desk: unknown
+ok    pushes, cut off: plain: a linked branch pushed at 90   tool: unknown, clock: ? could not read its issues, desk: unknown
+ok    pushes, no dates: plain: a linked branch pushed at 90   tool: unknown, clock: ? could not read its issues, desk: unknown
+ok    pushes, empty entries: plain: a linked branch pushed at 90   tool: unknown, clock: ? could not read its issues, desk: unknown
+ok    pushes, an error: a1: pushed at 90, closed at 100, nothing after   tool: unknown, clock: ? could not read its issues, desk: live
+ok    pushes, nothing at all: a1: pushed at 90, closed at 100, nothing after   tool: unknown, clock: ? could not read its issues, desk: unknown
+ok    pushes, null: a1: pushed at 90, closed at 100, nothing after   tool: unknown, clock: ? could not read its issues, desk: unknown
+ok    pushes, no fields: a1: pushed at 90, closed at 100, nothing after   tool: unknown, clock: ? could not read its issues, desk: unknown
+ok    pushes, cut off: a1: pushed at 90, closed at 100, nothing after   tool: unknown, clock: ? could not read its issues, desk: live
+ok    pushes, no dates: a1: pushed at 90, closed at 100, nothing after   tool: unknown, clock: ? could not read its issues, desk: unknown
+ok    pushes, empty entries: a1: pushed at 90, closed at 100, nothing after   tool: unknown, clock: ? could not read its issues, desk: unknown
+ok    pulls, an error: plain: an open pull request pushed at 90   tool: unknown, clock: live (never asked), desk: unknown
+ok    pulls, nothing at all: plain: an open pull request pushed at 90   tool: unknown, clock: live (never asked), desk: unknown
+ok    pulls, null: plain: an open pull request pushed at 90   tool: unknown, clock: live (never asked), desk: unknown
+ok    pulls, no fields: plain: an open pull request pushed at 90   tool: unknown, clock: live (never asked), desk: unknown
+ok    pulls, cut off: plain: an open pull request pushed at 90   tool: unknown, clock: live (never asked), desk: unknown
+ok    pulls, no dates: plain: an open pull request pushed at 90   tool: live, clock: live (never asked), desk: unknown
+ok    pulls, empty entries: plain: an open pull request pushed at 90   tool: unknown, clock: live (never asked), desk: unknown
+ok    closed pulls, an error: a1: pushed at 90, closed at 100, nothing after   tool: unknown, clock: ? could not read its issues, desk: unknown
+ok    closed pulls, nothing at all: a1: pushed at 90, closed at 100, nothing after   tool: unknown, clock: ? could not read its issues, desk: unknown
+ok    closed pulls, null: a1: pushed at 90, closed at 100, nothing after   tool: unknown, clock: ? could not read its issues, desk: unknown
+ok    closed pulls, no fields: a1: pushed at 90, closed at 100, nothing after   tool: unknown, clock: ? could not read its issues, desk: unknown
+ok    closed pulls, cut off: a1: pushed at 90, closed at 100, nothing after   tool: unknown, clock: ? could not read its issues, desk: unknown
+ok    closed pulls, no dates: a1: pushed at 90, closed at 100, nothing after   tool: unknown, clock: ? could not read its issues, desk: unknown
+ok    closed pulls, empty entries: a1: pushed at 90, closed at 100, nothing after   tool: unknown, clock: ? could not read its issues, desk: unknown
+ok    one pull, an error: y1: a pull request stopped naming the issue at 115, and was pushed at 110   tool: unknown, clock: ? could not read its issues, desk: live (never asked)
+ok    one pull, nothing at all: y1: a pull request stopped naming the issue at 115, and was pushed at 110   tool: unknown, clock: ? could not read its issues, desk: live (never asked)
+ok    one pull, null: y1: a pull request stopped naming the issue at 115, and was pushed at 110   tool: unknown, clock: ? could not read its issues, desk: live (never asked)
+ok    one pull, no fields: y1: a pull request stopped naming the issue at 115, and was pushed at 110   tool: unknown, clock: ? could not read its issues, desk: live (never asked)
+ok    one pull, cut off: y1: a pull request stopped naming the issue at 115, and was pushed at 110   tool: live, clock: live, desk: live (never asked)
+ok    one pull, no dates: y1: a pull request stopped naming the issue at 115, and was pushed at 110   tool: live, clock: live, desk: live (never asked)
+ok    one pull, empty entries: y1: a pull request stopped naming the issue at 115, and was pushed at 110   tool: live, clock: live, desk: live (never asked)
+ok    one pull, an error: w5: the claim's pull request line was replaced at 115, and the first one was pushed at 110   tool: unknown, clock: ? could not read its issues, desk: unknown
+ok    one pull, nothing at all: w5: the claim's pull request line was replaced at 115, and the first one was pushed at 110   tool: unknown, clock: ? could not read its issues, desk: unknown
+ok    one pull, null: w5: the claim's pull request line was replaced at 115, and the first one was pushed at 110   tool: unknown, clock: ? could not read its issues, desk: unknown
+ok    one pull, no fields: w5: the claim's pull request line was replaced at 115, and the first one was pushed at 110   tool: unknown, clock: ? could not read its issues, desk: unknown
+ok    one pull, cut off: w5: the claim's pull request line was replaced at 115, and the first one was pushed at 110   tool: live, clock: live, desk: live
+ok    one pull, no dates: w5: the claim's pull request line was replaced at 115, and the first one was pushed at 110   tool: live, clock: live, desk: live
+ok    one pull, empty entries: w5: the claim's pull request line was replaced at 115, and the first one was pushed at 110   tool: live, clock: live, desk: live
+ok    timeline, an error: z1: a pull request the claim never named stopped naming the issue at 115, and was pushed at 110 (only the issue's timeline still shows it)   tool: unknown, clock: ? could not read its issues, desk: unknown
+ok    timeline, nothing at all: z1: a pull request the claim never named stopped naming the issue at 115, and was pushed at 110 (only the issue's timeline still shows it)   tool: unknown, clock: ? could not read its issues, desk: unknown
+ok    timeline, null: z1: a pull request the claim never named stopped naming the issue at 115, and was pushed at 110 (only the issue's timeline still shows it)   tool: unknown, clock: ? could not read its issues, desk: unknown
+ok    timeline, no fields: z1: a pull request the claim never named stopped naming the issue at 115, and was pushed at 110 (only the issue's timeline still shows it)   tool: unknown, clock: ? could not read its issues, desk: unknown
+ok    timeline, cut off: z1: a pull request the claim never named stopped naming the issue at 115, and was pushed at 110 (only the issue's timeline still shows it)   tool: unknown, clock: ? could not read its issues, desk: unknown
+ok    timeline, no dates: z1: a pull request the claim never named stopped naming the issue at 115, and was pushed at 110 (only the issue's timeline still shows it)   tool: unknown, clock: ? could not read its issues, desk: unknown
+ok    timeline, empty entries: z1: a pull request the claim never named stopped naming the issue at 115, and was pushed at 110 (only the issue's timeline still shows it)   tool: unknown, clock: ? could not read its issues, desk: unknown
+ok    texts, an error: z1: a pull request the claim never named stopped naming the issue at 115, and was pushed at 110 (only the issue's timeline still shows it)   tool: unknown, clock: ? could not read its issues, desk: unknown
+ok    texts, nothing at all: z1: a pull request the claim never named stopped naming the issue at 115, and was pushed at 110 (only the issue's timeline still shows it)   tool: unknown, clock: ? could not read its issues, desk: unknown
+ok    texts, null: z1: a pull request the claim never named stopped naming the issue at 115, and was pushed at 110 (only the issue's timeline still shows it)   tool: unknown, clock: ? could not read its issues, desk: unknown
+ok    texts, no fields: z1: a pull request the claim never named stopped naming the issue at 115, and was pushed at 110 (only the issue's timeline still shows it)   tool: unknown, clock: ? could not read its issues, desk: unknown
+ok    texts, cut off: z1: a pull request the claim never named stopped naming the issue at 115, and was pushed at 110 (only the issue's timeline still shows it)   tool: unknown, clock: ? could not read its issues, desk: unknown
+ok    texts, no dates: z1: a pull request the claim never named stopped naming the issue at 115, and was pushed at 110 (only the issue's timeline still shows it)   tool: unknown, clock: ? could not read its issues, desk: live
+ok    texts, empty entries: z1: a pull request the claim never named stopped naming the issue at 115, and was pushed at 110 (only the issue's timeline still shows it)   tool: unknown, clock: ? could not read its issues, desk: unknown
+ok    thing, an error: h1: a claim that waits for #9, which is open   tool: unknown, clock: ? could not read its issues, desk: unknown
+ok    thing, nothing at all: h1: a claim that waits for #9, which is open   tool: unknown, clock: ? could not read its issues, desk: unknown
+ok    thing, null: h1: a claim that waits for #9, which is open   tool: unknown, clock: ? could not read its issues, desk: unknown
+ok    thing, no fields: h1: a claim that waits for #9, which is open   tool: unknown, clock: ? could not read its issues, desk: unknown
+ok    thing, cut off: h1: a claim that waits for #9, which is open   tool: live, clock: live, desk: unknown
+ok    thing, no dates: h1: a claim that waits for #9, which is open   tool: live, clock: live, desk: unknown
+ok    thing, empty entries: h1: a claim that waits for #9, which is open   tool: live, clock: live, desk: unknown
+ok    default branch, an error: plain: a linked branch pushed at 90   tool: unknown, clock: live (never asked), desk: unknown
+ok    default branch, nothing at all: plain: a linked branch pushed at 90   tool: unknown, clock: live (never asked), desk: unknown
+ok    default branch, null: plain: a linked branch pushed at 90   tool: live, clock: live (never asked), desk: unknown
+ok    default branch, no fields: plain: a linked branch pushed at 90   tool: live, clock: live (never asked), desk: unknown
+ok    default branch, cut off: plain: a linked branch pushed at 90   tool: live, clock: live (never asked), desk: live
+ok    default branch, no dates: plain: a linked branch pushed at 90   tool: live, clock: live (never asked), desk: live
+ok    default branch, empty entries: plain: a linked branch pushed at 90   tool: live, clock: live (never asked), desk: live
+THE 83, in a comment and in git: 165 of 165 right, 0 live claims called free
+new shapes, apart: 56 of 56 right, 0 live claims called free
+answers with a gap: 112 of 112 right, 0 live claims called free
+seconds: the claim tool 229, the other two 49
+the start: 2027-01-03T18:00:00.000Z
+ok    ended: no wait, before the start -> free
+ok    ended in git: no wait, before the start -> free
+ok    ended: no wait, after it -> free
+ok    ended in git: no wait, after it -> free
+ok    ended: an old wait -> kept
+ok    ended in git: an old wait -> kept
+ok    ended: an old wait, its claim renewed after the start with it -> kept
+ok    ended in git: an old wait, its claim renewed after the start with it -> kept
+ok    ended: an old wait, renewed, and said again a minute later -> kept
+ok    ended in git: an old wait, renewed, and said again a minute later -> kept
+ok    ended in git: an old wait in a comment, renewed in git -> kept
+ok    ended: an old wait that was taken out -> free
+ok    ended in git: an old wait that was taken out -> free
+ok    ended: a new wait that counts -> kept
+ok    ended in git: a new wait that counts -> kept
+ok    ended: an old wait, but another worker's claim -> kept
+ok    ended in git: an old wait, but another worker's claim -> kept
+OPEN   ended: (not counted) a new wait that doesn't count   kept
+OPEN   ended in git: (not counted) a new wait that doesn't count   kept
+OPEN   ended: (not counted) a reason without a time, before the start   free
+OPEN   ended in git: (not counted) a reason without a time, before the start   free
+ended workers, in `work serve`: 17 of 17 right
+reads a reader never made, so its gap shows nothing: clock pulls, clock default branch
+PASS
