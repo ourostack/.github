@@ -1067,7 +1067,8 @@ for where in pull branch; do
   done
 done
 # A claim taken back takes its account off the issue only when GitHub assigned it for this run. When GitHub refused, this run added nothing,
-# and an assignment somebody else made meanwhile, such as a maintainer's of the same account, stays (#1506).
+# and an assignment somebody else made meanwhile, such as a maintainer's of the same account, stays (#1506). A takeover taken back has
+# asked for no assignment at all (#1538).
 assign_refused='method POST repos/ourostack/example/issues/7/assignees'
 for where in pull branch; do
   for kept in git comment; do
@@ -1080,7 +1081,7 @@ for where in pull branch; do
       echo "echo alice >'$work/stub/assignees'" >>"$hook"
       expect 1 "a claim in a $kept over one whose $where $([ "$why" = push ] && echo "gets a push" || echo "can't be read") as it's kept, and which GitHub didn't assign, is taken back" "$run" a claim "$ISSUE"
       has "and says so" "your claim was taken back, and b still has it."
-      same "and leaves the assignment somebody else made meanwhile" "1 0" "$(grep -c "$assign_refused" "$work/stub/log") $(unassigned)"
+      same "and leaves the assignment somebody else made meanwhile" "0 0" "$(grep -c "$assign_refused" "$work/stub/log") $(unassigned)"
     done
   done
 done
@@ -1135,7 +1136,7 @@ for kept in git comment; do
   own_push 170 7; echo 'method POST repos/ourostack/example/issues/7/assignees' >"$work/stub/refuse"
   expect 1 "a takeover in a $kept that stands, where GitHub refuses the assignment," "$run" a claim "$ISSUE"
   same "stays claimed" "claimed a" "$(rm "$work/stub/refuse"; standing)"
-  has "and says it isn't assigned" "#7 is claimed, but GitHub didn't assign it to alice. Run gh ouro-pr claim $ISSUE --as a to finish."
+  has "and says it isn't assigned" "#7 is claimed, but GitHub didn't assign it to alice. Run the same command again to finish."
 done
 own_push 10 7; echo /activity >"$work/stub/refuse"
 expect 1 "when that push can't be read, status doesn't say the claim lapsed" ouro "" status "$ISSUE"
