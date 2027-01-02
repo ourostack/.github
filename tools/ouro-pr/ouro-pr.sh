@@ -2809,8 +2809,29 @@ names_worker() {
   return 1
 }
 
-# Claims issue $2 of $1 as $3 and runs the command that starts its worker, then exits as that did. However this ends, unless the command succeeded, it
-# lets go of a claim that no worker has made its own. Callers that did so themselves, in a later step, kept issues for up to 40 minutes that nobody was on.
+# Whether a worker claims issue $2 of $1 as $3 soon after its start succeeded. One launcher reported success for a worker that had already ended
+# without a claim, and the issue looked taken for half an hour. Letting go costs a slow worker nothing: it can still claim while the issue is free.
+claim_soon_seconds=${OURO_PR_CLAIM_SOON:-300}
+# Returns 1 when none has in time, 2 when GitHub couldn't be read at the end, and 3 when the claim is gone.
+claimed_soon() {
+  local until=$((SECONDS + claim_soon_seconds)) events who
+  [ "$claim_soon_seconds" != 0 ] || return 0 # the tests' starts without a worker
+  while :; do
+    [ -z "$stopped" ] || until=$SECONDS
+    if events=$(claim_events "$1" "$2"); then
+      if worker_claimed "$3" <<<"$events"; then return 0; fi
+      IFS='|' read -r _ who _ <<<"$(claim_status "$(now_epoch)" "$claim_lapse_seconds" <<<"$events")"
+      if [ -n "$who" ] && [ "$who" != "$3" ]; then claim_tried=""; return 3; fi # somebody else has it, so nothing of this run's is left
+      if awk -F'|' -v who="$3" '$1 == "release" && $2 == who { found = 1 } END { exit !found }' <<<"$events"; then return 3; fi
+      [ "$SECONDS" -lt "$until" ] || return 1
+    else [ "$SECONDS" -lt "$until" ] || return 2; fi
+    sleep "$((claim_soon_seconds < 20 ? 1 : 20))" >/dev/null 2>&1 & # a stop ends a wait at once, but not a command in front
+    wait $! || true
+  done
+}
+
+# Claims issue $2 of $1 as $3 and runs the command that starts its worker, then exits as that did, or with 1 when it succeeded and no worker claims.
+# However this ends, it lets go of a claim that no worker has made its own. Callers that did so themselves, in a later step, kept issues for up to 40 minutes that nobody was on.
 start_worker() {
   local got=0 signal said
   worker_started=""
@@ -2822,7 +2843,8 @@ start_worker() {
   # Another run made the same claim at the same moment, and starts the worker. Of two in comments the first does.
   [ -n "$already" ] || [[ "$mine " == *" $(awk -F'|' -v who="$3" '($1 == "claim" || $1 == "takeover") && $2 == who { print $6; exit }' <<<"$looked") "* ]] || already=1
   if [ -n "$already" ]; then say "another run has just claimed #$2 as $3, so this one starts nobody."; exit 1; fi
-  trap : INT TERM HUP # stopped while the command runs, it goes by how that ends
+  # Stopped while the command runs, it goes by how that ends, and then waits for nobody.
+  for signal in INT:130 TERM:143 HUP:129; do trap "stopped=${signal#*:}" "${signal%:*}"; done
   # gh's wrapper on our Macs sets GH_DEBUG for its own count, and the command's own gh would then print every request.
   # Its stderr is shown once it ends, and the last line is kept for the release. A pipe would last as long as a worker that still holds it.
   said=$(mktemp "${TMPDIR:-/tmp}/ouro-pr-said.XXXXXX") || said=/dev/null
@@ -2834,7 +2856,18 @@ start_worker() {
     start_said=$(last_said <"$said" | said_safely) || start_said=""
     rm -f "$said" 2>/dev/null || true # Windows keeps a file that a worker still has open
   fi
-  if [ "$got" = 0 ]; then worker_started=1
+  if [ "$got" = 0 ]; then
+    start_silent="but the run was stopped before a worker had claimed"
+    for signal in INT:130 TERM:143 HUP:129; do trap "exit ${signal#*:}" "${signal%:*}"; done
+    local soon=0
+    claimed_soon "$1" "$2" "$3" || soon=$?
+    case $soon in
+      0) worker_started=1 ;;
+      2) worker_started=1; say "the start succeeded, but GitHub couldn't be read, so this doesn't know whether the worker has claimed #$2. The claim stays. Check later: gh ouro-pr status https://github.com/$1/issues/$2" ;;
+      *) if [ -n "$stopped" ]; then exit "$stopped"; fi
+        got=1 start_silent="but no worker claimed"; [ "$soon" = 3 ] || start_silent+=" within $((claim_soon_seconds / 60)) minutes"
+        say "the start said last: ${start_silent#but }" ;;
+    esac
   elif [ -n "$start_said" ]; then say "the start said last: $start_said"; fi # a claim in front of this one looks for this line
   exit "$got"
 }
@@ -2850,12 +2883,13 @@ let_go_unless_started() {
     case $got in
       0) leave; exit "$ended" ;;
       3) ;; # It may have been stopped before it heard that GitHub took the claim, which can take a moment to show.
-      7) leave; say "no worker was started on #$n, or its start ended with exit $ended, but a worker has claimed it as $session, so it wasn't let go. See who has it: gh ouro-pr status https://github.com/$name/issues/$n"; exit "$ended" ;;
+      7) leave; [ -z "$start_silent" ] || { say "its worker has just claimed #$n as $session."; exit 0; } # and its start succeeded
+        say "no worker was started on #$n, or its start ended with exit $ended, but a worker has claimed it as $session, so it wasn't let go. See who has it: gh ouro-pr status https://github.com/$name/issues/$n"; exit "$ended" ;;
     esac
   done
   leave
   [ "$got" != 3 ] || { say "no worker was started on #$n (exit $ended), and it doesn't show a claim by $session. If one still appears, run this: gh ouro-pr release https://github.com/$name/issues/$n --as $session \"no worker started\""; exit "$ended"; }
-  say "no worker was started on #$n (exit $ended), and the claim couldn't be released. Run this: gh ouro-pr release https://github.com/$name/issues/$n --as $session \"no worker started\""
+  say "no worker has claimed #$n that this could see (exit $ended), and the claim couldn't be released. Unless gh ouro-pr status https://github.com/$name/issues/$n shows a worker's claim, run this: gh ouro-pr release https://github.com/$name/issues/$n --as $session \"no worker started\""
   exit "$ended"
 }
 # Whether a worker has claimed as session $1, by claim_events lines on stdin. Each start has a name of its own, so any claim in it but the run's is a worker's.
@@ -2866,7 +2900,8 @@ worker_claimed() {
 free_unstarted() {
   local name=$1 n=$2 session=$3 events who got=0 released words ended
   # Some launchers stop waiting while their worker may still come up, so this says what is known: nobody has claimed.
-  if [ -n "$start_ran" ]; then ended="The command that starts one ended with exit $4${start_said:+ and said last: \"$start_said\"}"
+  if [ -n "$start_silent" ]; then ended="The command that starts one succeeded, $start_silent"
+  elif [ -n "$start_ran" ]; then ended="The command that starts one ended with exit $4${start_said:+ and said last: \"$start_said\"}"
   else ended="The run ended with exit $4 before it started one"; fi
   words=$(printf 'Released by %s: no worker has claimed this. %s. A worker that still turns up has to claim it first, as anybody else does.\n\n<!-- ouro-claim-release: %s -->' "$session" "$ended" "$session")
   unstarted_or_stop() {
@@ -3133,7 +3168,7 @@ little_allowance() {
 
 main() {
 title="" body_file="" base="" dry=0 merge_pr="" wait_pr="" stay_for="" take_out=0 wait_for="" done_waiting="" hold="" as="" probe=0 claim_cmd="" claim_issue="" claim_repo="" left="" to="" takes="" take_over="" take_over_from="" take_over_set=0 renew_claim=0 says_set=0 claim_says="" handing_out="" starts=0 building="" selected_repo="" command=""
-start_command=() already="" worker_started="" claim_tried="" start_ran="" start_said=""
+start_command=() already="" worker_started="" claim_tried="" start_ran="" start_said="" start_silent="" stopped=""
 extra=()
 repo_args=()
 # `gh ouro-pr <command> --help`: that command's own help.
@@ -3188,7 +3223,8 @@ gh ouro-pr claim <issue> [-R owner/repo] [--as <name>] [--handing-out [-- <comma
   handed an issue, even though it's already in your name.
   With -- <command> it then runs that command, which starts the worker, and exits as it does. If the command fails and no worker has
   claimed the issue, it lets go at once, and the release gives the last line the command wrote to stderr. Only words from a
-  fixed list, small numbers and error codes are kept. That stderr is shown once the command ends, and what a worker writes there later is lost,
+  fixed list, small numbers and error codes are kept. After a start that succeeded it waits until the worker has claimed, and lets go
+  and exits 1 after 5 minutes without that. The command's stderr is shown once it ends, and what a worker writes there later is lost,
   so give a worker a log of its own. Use a new name for each start, and tell the worker to claim with it before anything else.
   For an issue and its pull request (as https://github.com/<owner>/<repo>/issues/<its number>), the command can be a second gh ouro-pr claim, and the
   worker claims both. If either is refused or the start fails, it lets go of each one that no worker has claimed.
