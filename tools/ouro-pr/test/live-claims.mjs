@@ -8,7 +8,7 @@
 // gap per case: an error, no answer, null, missing fields, a cut-off list, no dates, and empty entries. A reader that never makes that read proves nothing about its gap.
 // It runs `status --claim`, not `claim` itself: what only a claim or a takeover asks GitHub isn't covered. Other new shapes are printed apart. "the pretend gh wasn't ready for" is a gap in this script. WHY=1 says what Desk couldn't tell.
 // Times are minutes since the claim. It puts one file beside Desk's tests, whose pretend GitHub it uses, and takes it away again.
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { execFile } from "node:child_process";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -66,6 +66,15 @@ function serve(k,w){base=k.base??0;const [c,...earlier]=w.commits.map((x)=>({com
  
  const nodes=w.comments.map((x)=>({body:x.body,createdAt:x.created_at,updatedAt:x.updated_at,viewerDidAuthor:true}));
  const l=Serve.gateLatest(c,{comments:{nodes}});return l?.message.includes("ouro-claim:")&&Serve.gateLapses(l)>Z.NOW+(k.now+base)*6e4?"live":"lapsed"}
+// A worker whose agent has ended: `work serve` releases its claim unless claimKept says why not. This runs the real one, its query included, with a gh that
+// answers what the query asks for: as many commits before the newest as it has "parents" in it, and the fields it names.
+const ghDir=join(tmp,"serve-gh");mkdirSync(ghDir);writeFileSync(join(ghDir,"gh"),`#!/usr/bin/env node
+const q=process.argv.find((a)=>a.startsWith("query=")),w=JSON.parse(require("fs").readFileSync(process.env.SERVE_WORLD,"utf8"));
+const deep=(q.match(/parents\\(/g)??[]).length,chain=(i,d)=>{const c=w.commits[i];return c&&{committedDate:c.commit.committer.date,message:c.commit.message,...(d<deep?{parents:{nodes:[chain(i+1,d+1)].filter(Boolean)}}:{})}};
+const out={};for(const m of q.matchAll(/(a\\d+):repository/g))out[m[1]]={object:chain(0,0)??null,issueOrPullRequest:{id:"I_7",__typename:"Issue",comments:{pageInfo:{hasPreviousPage:false},nodes:w.comments.map((c)=>({body:c.body,viewerDidAuthor:true,...(/createdAt/.test(q)?{createdAt:c.created_at}:{}),updatedAt:c.updated_at}))}}};
+console.log(JSON.stringify({data:out}));
+`);chmodSync(join(ghDir,"gh"),0o755);
+async function ended(k,worker="peer"){const f=join(ghDir,"world.json");writeFileSync(f,JSON.stringify(build(k)));try{return (await Serve.claimKept(`${repo}#7`,{prefix:"refs/ouro-claims/",worker,env:{...process.env,PATH:ghDir+":"+process.env.PATH,SERVE_WORLD:f}}))?"kept":"free"}catch(e){return "ERROR "+e.message.slice(0,120)}}
 const P=(n,branch,x={})=>({n,branch,...x}), link=(b)=>`\n\nBranch: https://github.com/${repo}/tree/${b}`, I="I'm implementing this.";
 export const cases=[
  // the pretend GitHub itself: what was right before must be right here too
@@ -223,7 +232,17 @@ const read=(at)=>readFileSync(at,"utf8"),epoch=/^waits_strict_from=(\d+)/m.exec(
 const starts={"ouro-pr.sh":epoch?new Date(epoch*1e3).toISOString():"none","red-owner.mjs":iso3(read(join(tools,"tools/pr-clock/red-owner.mjs")))??"none","Desk's issue-claims.js":iso3(read(join(deskAt,"plugins/desk/mcp/src/runtime/issue-claims.js")))??"none"};
 const same=new Set(Object.values(starts).map((t)=>t==="none"?t:Date.parse(t))).size===1;
 console.log(`${same?"the start":"THE START DIFFERS"}: ${same?Object.values(starts)[0]:Object.entries(starts).map(([n,t])=>`${n} ${t}`).join(", ")}`);
+// The claim of a worker that has ended. Without a wait it comes free, and a wait keeps it, as main does. In git and in a comment.
+const endedCount=[0,0];if(!process.env.ONLY||/ended/.test(process.env.ONLY)){const w=old("the author.",480),A={base:OLD,now:400},N={base:NEW,now:100};
+ const list=[["no wait, before the start",{base:OLD,now:100},"free"],["no wait, after it",N,"free"],["an old wait",{...A,note:w},"kept"],["an old wait, its claim renewed after the start with it",{...A,note:w,renews:[[370,w]]},"kept"],
+  ["an old wait, renewed, and said again a minute later",{...A,note:w,noteEdits:[[371,""]],comments:[{at:370,body:claim,edits:[{at:371,body:claim+w}]}],inGit:{noteEdits:[],comments:[],renews:[[370,""]],says:[[371,1,""],[371,50,w]]}},"kept"],
+  ["an old wait in a comment, renewed in git",{...A,only:true,git:true,first:"nobody's claim",comments:[{at:0,body:claim+w}],renews:[[370,w]]},"kept"],["an old wait that was taken out",{...A,note:w,noteEdits:[[371,""]],inGit:{noteEdits:[],says:[[371,1,""]]}},"free"],
+  ["a new wait that counts",{...N,note:fresh("a date: the offer opens then",480)},"kept"],["an old wait, but another worker's claim",{...A,note:w,who:"other"},"kept"],
+  ["(not counted) a new wait that doesn't count",{...N,note:fresh("the author.",480)},""],["(not counted) a reason without a time, before the start",{base:OLD,now:100,note:"\n\nWaiting for the author."},""]];
+ for(const [name,k,want] of list)for(const how of k.only?[k]:[k,{...k,git:true,...k.inGit}]){const got=await ended(how,k.who),n=`ended${how.git?" in git":""}: ${name}`;if(!want){console.log(`OPEN   ${n}   ${got}`);continue}
+  endedCount[0]++;endedCount[1]+=got!==want;console.log(`${got===want?"ok    ":"WRONG "}${n} -> ${want}${got===want?"":"   serve: "+got}`)}
+ console.log(`ended workers, in \`work serve\`: ${endedCount[0]-endedCount[1]} of ${endedCount[0]} right`)}
 const words=[...new Set(read(join(tools,"agents/claim-before-building.md")).match(/\d\d:\d\d UTC on \d+ \w+ \d{4}/g)??[])],start=new Date(START),said=`${start.toISOString().slice(11,16)} UTC on ${start.getUTCDate()} ${start.toLocaleString("en-GB",{month:"long",timeZone:"UTC"})} ${start.getUTCFullYear()}`;
 if(words.some((w)=>w!==said))console.log(`NOTE, not counted: agents/claim-before-building.md says ${words.join(" and ")}, and the code ${said}`);
 console.log("reads a reader never made, so its gap shows nothing: "+(Object.entries(asked).flatMap(([read,by])=>Object.entries(by).filter(([,times])=>!times).map(([n])=>`${n} ${read}`)).join(", ")||"none"));
-const pass=same&&!count.gate[1]&&!count.broke[1];if(count.trial[2])console.log(`NOTE, not counted in PASS yet: ${count.trial[2]} live claims called free among the new shapes`);console.log(process.env.ONLY?"ONLY SOME CASES RAN":pass?"PASS":"FAIL");process.exit(pass?0:1);
+const pass=same&&!count.gate[1]&&!count.broke[1]&&!endedCount[1];if(count.trial[2])console.log(`NOTE, not counted in PASS yet: ${count.trial[2]} live claims called free among the new shapes`);console.log(process.env.ONLY?"ONLY SOME CASES RAN":pass?"PASS":"FAIL");process.exit(pass?0:1);
