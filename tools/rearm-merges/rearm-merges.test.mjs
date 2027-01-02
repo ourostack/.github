@@ -1471,7 +1471,7 @@ test("only confirmed base conflicts leave a REBASE queue, without suggesting a m
   ]);
   assert.match(writes[1][1].b, /rebase onto `trunk`/i);
   assert.doesNotMatch(writes[1][1].b, /or merge|merge `trunk`/i);
-  assert.match(writes[1][1].b, /If you pushed this branch's last commit yourself, keep this pull request: .*--force-with-lease=fix:<the commit you last pushed> origin fix`\. If you only fetched that commit, claim this pull request first \(`gh ouro-pr claim https:\/\/github\.com\/[^`]+\/issues\/1`\), and right after that read which commit the branch is at \(`git ls-remote origin fix`\)\. Start from that commit, do the same, and name it in the lease\. Open a replacement that says `Replaces #1` in its description only if somebody else has pushed since,/, "its writer keeps the number (ouroboros#4394)");
+  assert.match(writes[1][1].b, /If you pushed this branch's last commit yourself, keep this pull request: .*--force-with-lease=fix:<the commit you last pushed> origin fix`\. If you only fetched that commit, claim this pull request first \(`gh ouro-pr claim https:\/\/github\.com\/[^`]+\/issues\/1`\), and right after that read which commit the branch is at \(`git ls-remote origin fix`\)\. Start from that commit, do the same, and name it in the lease\. If that push is refused as stale .* Open a replacement that says `Replaces #1` in its description only if GitHub won't let you push to this branch at all\./, "its writer keeps the number (ouroboros#4394)");
   assert.match(writes[3][1].b, /required checks failed/);
 });
 
@@ -1704,8 +1704,8 @@ test("a PR dropped over a conflict that nobody takes up is offered to a Dev Box 
   assert.deepEqual(writes.map(([op]) => op), ["addLabelsToLabelable", "addComment"]);
   assert.deepEqual(writes[0][1], { id: "out", l: "L" });
   const { b: text } = writes[1][1];
-  assert.match(text, /keep this pull request\. Nobody is on it, so whoever holds its claim may rebase its branch\. Claim it first, read which commit.*finish the rebase.*`git push --force-with-lease=<branch>:<the commit it was at right after you claimed it> origin <branch>`\. Never name one you fetched later: it isn't yours, even under our shared account's name/, "whoever takes the offer keeps the number (ouroboros#4394)");
-  assert.match(text, /Open one replacement only if\*\* that push is refused as stale.*`Replaces #8`.*close this one without a comment/);
+  assert.match(text, /keep this pull request\. Nobody is on it, so whoever holds its claim may rebase its branch\. Claim it first, read which commit.*finish the rebase.*`git push --force-with-lease=<branch>:<the commit it was at right after you claimed it> origin <branch>`\. Never name another unless all of its change is in what you push: it isn't yours, even under our shared account's name/, "whoever takes the offer keeps the number (ouroboros#4394)");
+  assert.match(text, /Open one replacement only if\*\* GitHub won't let you push to this branch at all.*`Replaces #8`.*close this one without a comment/);
   assert.doesNotMatch(text, /origin HEAD/, "in a stopped rebase that would empty the pull request");
   assert.match(text, /gh ouro-pr claim https:\/\/github\.com\/o\/r\/issues\/8/);
   assert.doesNotMatch(text, /^Waiting on|Look again by/im, "it must not read as a hold");
@@ -2155,7 +2155,7 @@ test("a queued PR is told which one ahead it conflicts with, once for each (#115
   const [queued, merged] = text.split("**Once #7 has merged:**");
   assert.doesNotMatch(queued, /force/, "nobody pushes to it while it's queued");
   assert.match(merged, /Finish the cherry-pick, check that `git diff origin\/main\.\.\.<new branch>` shows this one's whole change and nothing else/, "an unfinished one would leave the pull request empty");
-  assert.match(merged, /If you pushed this pull request's last commit yourself, or hold its claim, keep it\.\*\* Never name any other commit in the lease: a commit you only fetched isn't yours, even under our shared account's name\. Wait until it's out of the queue.*`git push --force-with-lease=<this one's branch>:<the commit you last pushed there, or the one it was at right after you claimed it> origin <new branch>:<this one's branch>`[^]*If it's neither, claim it first,\*\* and right after that read which commit its branch is at.*If the new branch wasn't made from that commit, settle it again from there[^]*If that push is refused as stale,.*settle it again from this pull request's newest commit.*`Replaces #8`.*close this one without a comment/, "keeping it comes before replacing it");
+  assert.match(merged, /If you pushed this pull request's last commit yourself, or hold its claim, keep it\.\*\* Never name any other commit in the lease unless all of its change is in what you push: a commit you only fetched isn't yours, even under our shared account's name\. Wait until it's out of the queue.*`git push --force-with-lease=<this one's branch>:<the commit you last pushed there, or the one it was at right after you claimed it> origin <new branch>:<this one's branch>`[^]*If it's neither, claim it first,\*\* and right after that read which commit its branch is at.*If the new branch wasn't made from that commit, settle it again from there[^]*If the push is refused:\*\* If that push is refused as stale.*Open a replacement only if GitHub won't let you push to this one's branch at all.*`Replaces #8`.*close this one without a comment/, "keeping it comes before replacing it");
   assert.match(tell(behindOne(), [5, 6, 7]).writes[0][1].b, /conflicts with #5, #6 and #7, ahead of it.*one of them merges/);
   assert.deepEqual(tell(behindOne(says(clashNote()))).writes, []);
   assert.deepEqual(tell(behindOne(says(clashNote("6,7")))).writes, []);
@@ -3471,7 +3471,8 @@ import { asWordedNow, rewordNotes } from "./rearm-merges.mjs";
 
 // What the keeper posts today, and the same notes as they were worded before, each beside what was true only for that one.
 const OLD_RULE = "If you only fetched that commit, open a replacement that says `Replaces #8` in its description.";
-const CLAIM_RULE = "If you only fetched that commit, claim this pull request first (`gh ouro-pr claim https://github.com/o/r/issues/8`), and right after that read which commit the branch is at (`git ls-remote origin lane/fix`). Start from that commit, do the same, and name it in the lease. Open a replacement that says `Replaces #8` in its description only if somebody else has pushed since, GitHub won't take the push for another reason than the queue, or somebody else has the claim or is still on the branch and this can't wait.";
+const REFUSED_RULE = "If that push is refused as stale and this hasn't merged, somebody else has pushed, and their work stays. Fetch it, and look whether they're still working on it (`gh ouro-pr status` here and on its issue): they are if their claim is live, or if they pushed in the last hour and haven't released their claim since; a bot or Desk itself never is. If they are, leave it to them, even with a conflict: save your work on another branch and say here where it is. If not, settle it again with what they pushed, check that all of their change is in the result, and push with the lease naming the exact commit you settled with. Write that commit down when you fetch, and don't look it up again: a newer one could be there by then. After a second refusal, stop, save your work the same way and leave it.";
+const CLAIM_RULE = `If you only fetched that commit, claim this pull request first (\`gh ouro-pr claim https://github.com/o/r/issues/8\`), and right after that read which commit the branch is at (\`git ls-remote origin lane/fix\`). Start from that commit, do the same, and name it in the lease. ${REFUSED_RULE} Open a replacement that says \`Replaces #8\` in its description only if GitHub won't let you push to this branch at all.`;
 const takenOutNote = (rule) => `Taken out of the merge queue: it conflicts with \`main\`. If you pushed this branch's last commit yourself, keep this pull request: rebase onto \`main\`, resolve the conflict and run \`git push --force-with-lease=lane/fix:<the commit you last pushed> origin lane/fix\`. ${rule} After a push here, the merge keeper then turns auto-merge back on, which queues it once green.\n\n<!-- ourostack:rearm-merges:dequeued -->`;
 const withNotes = (notes, over = {}) => dropped({ comments: { totalCount: notes.length, nodes: notes.map(([body, createdAt], i) => ({ ...keeperSaid(body, createdAt), id: `note${i}` })) }, ...over });
 function reword(t, prs, { refs = {}, ...opts } = {}) {
@@ -3491,6 +3492,14 @@ test("a note the keeper posts today is left as it is, whatever kind it is (ourob
   for (const [kind, body] of Object.entries(posted(t))) {
     if (kind === "armedOffer" && !body) continue;
     assert.equal(asWordedNow(dropped(), body), body, kind);
+  }
+});
+
+test("every note says what to do when somebody else pushed meanwhile, and none asks for a new number over it (ouroboros#4394)", (t) => {
+  for (const kind of ["offer", "clash", "takenOut"]) {
+    const body = posted(t)[kind];
+    assert.ok(body.includes(REFUSED_RULE), kind);
+    assert.doesNotMatch(body, /only if[^.]*(?:pushed since|refused as stale and|can't wait)/, kind);
   }
 });
 
