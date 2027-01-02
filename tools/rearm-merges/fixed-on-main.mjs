@@ -6,8 +6,9 @@
 // A pass on a newer main doesn't prove the fault is fixed: a test that fails by chance passes there too, and so does one that this
 // pull request breaks. So a failed check gets one new run at first. If it fails again there, and main itself hasn't failed it since the
 // main it was tested with, there are no more, also after a push, and a comment on each commit that fails asks somebody to read it: a run
-// hides the failure behind checks that are still going, so nobody comes. Of the runs from 31 December 2026 to 2 January 2027 for a check main hadn't failed, 32 of
-// the 87 first ones passed, and 7 of the 64 that came after one had failed (#1461).
+// hides the failure behind checks that are still going, so nobody comes. One that's also red over something main did fail still gets its
+// run. Of the runs from 31 December 2026 to 2 January 2027 for a check main hadn't failed, 32 of the 87 first ones passed, and 7 of the
+// 64 that came after one had failed (#1461).
 //
 // Where main did fail it, or doesn't run it, the next run comes after 3 hours, then 12, then 48 and so on, counted again from the start
 // once it passes or the author pushes. When main fails the check and is fixed again after the last run, the next doesn't wait.
@@ -268,7 +269,7 @@ function askToRead(pr, { dryRun, log }) {
   const checks = failedRuns(pr).filter(({ name }) => pr.again.includes(name)).map(({ name, url }) => (url ? `[\`${name}\`](${url})` : `\`${name}\``)).join(", ");
   if (dryRun) return log(`would ask somebody to read ${label(pr)}: ${checks}`);
   const base = `\`${pr.baseRefName}\``;
-  gql(ADD, { id: pr.id, b: `**This failed again after a new run with a newer ${base}, so the cause is probably in this change:** ${checks}.\n\n${base} itself hasn't failed since the one this was tested with, so merging it in again wouldn't help. Somebody has to read the failure and push a fix. If it looks like chance, run only the job that failed again.\n\n${READ_IT} ${pr.headRefOid} -->` });
+  gql(ADD, { id: pr.id, b: `**This failed again after a new run with a newer ${base}, so the cause is probably in this change:** ${checks}.\n\n${base} itself hasn't failed any of that since the one this was tested with, so merging it in again wouldn't help. Somebody has to read the failure and push a fix. If it looks like chance, run only the job that failed again.\n\n${READ_IT} ${pr.headRefOid} -->` });
   log(`asked somebody to read ${label(pr)}`);
 }
 
@@ -342,8 +343,9 @@ export function whyNot(pr, main, now, { testsIn, readDiff, log }) {
   const broughtTests = () => failed.flatMap((it) => notOnMain(it.url, passed[it.name].url, reading).map((test) => ({ ...it, test })));
   const ownTest = "it failed a test of its own, and its owner was told";
   const ran = lastRun(pr);
-  // A status doesn't say when its run started, so this goes by the push where that's earlier.
-  if (ran && !find(names, (name) => main.failedSince(...where, name, Math.min(testedAt[name], pushed)) !== false)) {
+  // A status, which has no page here, doesn't say when its run started: that was after this commit was made.
+  const testedFrom = Object.fromEntries(failed.map((it) => [it.name, it.url ? it.testedAt : Math.min(it.testedAt, pushed)]));
+  if (ran && !find(names, (name) => main.failedSince(...where, name, testedFrom[name]) !== false)) {
     const red = "it failed again in a new run, and not because of main, so somebody has to read it";
     if (wasAsked(pr)) return red;
     if (failed.some((it) => wasTold(pr, it))) return ownTest;

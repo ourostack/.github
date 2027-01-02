@@ -85,7 +85,7 @@ function world({ prs = [{}], main = FIXED, beforeUpdate = () => {}, others = {},
     if (query.includes("commits(last:5)")) return { node: { commits: { nodes: nodes(pr) } } };
     if (query.includes("isRequired")) {
       return { node: { commits: { nodes: [{ commit: { statusCheckRollup: { state: state(pr), contexts: { pageInfo: { hasNextPage: false }, nodes: pr.checks.map(([name, conclusion, started, ended, required = true, suite = started]) => (
-        { __typename: "CheckRun", name, conclusion, startedAt: started, completedAt: ended, detailsUrl: pr.job ?? FAILED_JOB, checkSuite: { createdAt: suite }, isRequired: required })) } } } }] } } };
+        { __typename: "CheckRun", name, conclusion, startedAt: started, completedAt: ended, detailsUrl: pr.job === undefined ? FAILED_JOB : pr.job, checkSuite: { createdAt: suite }, isRequired: required })) } } } }] } } };
     }
     if (seen.has(pr)) beforeUpdate(pr, act);
     seen.add(pr);
@@ -315,7 +315,7 @@ test("a check that failed again in its new run gets no more while main never fai
   assert.deepEqual(red({ pr: two, others: { Lint: FIXED }, minutes: 185 }).names, RAN_AGAIN, "or the other one");
   assert.deepEqual(red({ pr: two }).names, ASKED);
   const meanwhile = [landed(ago(60), [["SUCCESS", ago(55)]]), landed(ago(175), [["SUCCESS", ago(174)]]), landed(ago(190), [["FAILURE", ago(185)]])];
-  assert.deepEqual(red({ main: meanwhile, minutes: 185, pr: { checks: [["Tests", "FAILURE", ago(150), ago(145)]] } }).names, RAN_AGAIN, "it says only when it ended, after main's fix (a status)");
+  assert.deepEqual(red({ main: meanwhile, minutes: 185, pr: { job: null, checks: [["Tests", "FAILURE", ago(150), ago(145)]] } }).names, RAN_AGAIN, "it says only when it ended, after main's fix (a status)");
   const before = [landed(ago(60), [["SUCCESS", ago(55)]]), landed(ago(190), [["SUCCESS", ago(185)]]), landed(ago(400), [["FAILURE", ago(395)]])];
   assert.deepEqual(red({ main: before }).names, ASKED, "its last run already had that fix");
 
