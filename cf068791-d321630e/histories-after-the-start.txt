@@ -1,0 +1,89 @@
+on .github cf068791 and desk d321630e tool v-his.sh
+ok      nothing since -> lapsed
+ok      late push -> lapsed
+ok      push a minute late -> lapsed
+ok      worker in time -> live
+ok      keeps pushing -> live
+ok      a gap between pushes -> lapsed
+ok      wait, a minute before -> live
+ok      wait, a minute after -> lapsed
+ok      push after the wait -> lapsed
+ok      push during the wait -> live
+ok      in time, new time only -> lapsed
+ok      in time, both -> live
+ok      in time, Checked and the old time -> lapsed
+ok      run out, new time only -> lapsed
+ok      run out, both -> lapsed
+ok      never waited, run out, then waits -> lapsed
+ok      wait, a minute before, in a comment -> live
+ok      wait, a minute after, in a comment -> lapsed
+ok      push after the wait, in a comment -> lapsed
+ok      push during the wait, in a comment -> live
+ok      in time, new time only, in a comment -> lapsed
+ok      in time, both, in a comment -> live
+ok      in time, Checked and the old time, in a comment -> lapsed
+ok      run out, new time only, in a comment -> lapsed
+ok      run out, both, in a comment -> lapsed
+ok      never waited, run out, then waits, in a comment -> lapsed
+ok      LIVE: notes in a comment edited at 9:00, a push at 9:50 -> live
+ok      LIVE: the wait was taken out while work went on -> live
+ok      LIVE: pushed while it waited for #9, which closed later -> live
+ok      LIVE: a shorter new time, then work in time -> live
+ok      DEAD: pushed after #9 had closed and the claim had run out -> lapsed
+ok      DEAD: an edit takes the wait out, a push comes later -> lapsed
+ok      DEAD: a wait for its own issue, then a push -> lapsed
+ok      DEAD: an edit and a push, both late -> lapsed
+ok      earlier texts can't be read, the time is ahead -> unknown
+ok      the same, over by every reading -> lapsed
+ok      the same, but live by work -> live
+ok      #9 can't be read -> unknown
+ok      #9 can't be read, its time and two hours are over -> lapsed
+ok      a full page of pushes may hide some -> unknown
+ok      a full page, all too old -> lapsed
+ok      its own issue -> lapsed
+ok      #9, open -> live
+ok      #9, closed at 10:30, two hours to go on -> live
+ok      #9, closed at 10:30, and those are over -> lapsed
+ok      an author's answer -> lapsed
+ok      Blocked -> lapsed
+ok      claimed again after running out -> live
+ok      OLD wait, ahead of its time -> live
+ok      OLD wait, 1h59 after its time -> live
+ok      OLD wait, 2h01 after its time -> lapsed
+ok      OLD wait for the next day, past the start -> live
+ok      OLD wait moved after the start, new time only -> lapsed
+ok      OLD wait moved after the start, with Checked -> live
+ok      OLD wait that gave no time (Desk holds it) -> lapsed
+ok      a person's stop beside a claim that ran out (Desk holds it) -> lapsed
+ok      a person's stop beside an OLD wait that is over (Desk holds it) -> lapsed
+ok      SETTLED b: an OLD note with a time and no reason, before its time -> lapsed
+ok      SETTLED b: an OLD note with a time and no reason, 1h59 after it -> lapsed
+ok      SETTLED b: an OLD note with a time and no reason, 2h01 after it -> lapsed
+ok      SETTLED b: an OLD note with a time and no reason, a day later -> lapsed
+ok      SETTLED b: the same beside a person's stop -> lapsed
+ok      BACK: an old reason without a time, taken out before the start, written again after it -> lapsed
+ok      BACK: the same, taken out after the start -> lapsed
+ok      BACK: the same words with a new time, no Checked -> lapsed
+ok      BACK: an old wait with a time, taken out, written again with that time -> lapsed
+ok      BACK: never taken out, only something else changed after the start: Desk keeps it -> lapsed
+WRONG   BACK, alive: an old reason without a time, taken out, written again after the start, a day later -> lapsed  got {"tool":"lapsed","clock":"lapsed","desk":"live"}
+ok      BACK, alive: other words without a time, first written after the start, a day later -> lapsed
+ok      BACK, alive: an old wait with a time, taken out, written again with that time, over two hours after it -> lapsed
+ok      CIRCLE: a later Checked can't make an older time count after the claim ran out -> lapsed
+ok      CIRCLE: a later Checked can't make an older time count after the claim ran out, in a comment -> lapsed
+ok      SETTLED a: a note edited after it ran out, then claimed again -> live
+ok      SETTLED a: a note edited after it ran out, then claimed again, in a comment -> live
+ok      SETTLED a: the same, without claiming again -> lapsed
+{
+  cases: 775,
+  answers: 775,
+  liveCalledFree: 0,
+  deadKept: 1,
+  other: 0,
+  readersDiffer: 1,
+  different: 768,
+  count: { lapsed: 627, live: 145, unknown: 3 },
+  heldInDesk: {},
+  oldNotesKeepItOnlyInDesk: 0,
+  noteEditedWhileRunOutThenClaimedAgain: 0
+}

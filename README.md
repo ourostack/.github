@@ -7,6 +7,7 @@ Output of Slugger's runs for the change in when a claim runs out: #1517 and ouro
 The pair of 2 January 2027, 13:10 UTC. .github `cf068791b3444610294a29e2435d8b45fa38563b`, Desk `d321630e5f4680166d560cd570b8e49323104897`, on slugger-mini.
 
 - `gate.txt`: `WHY=1 node live-claims.mjs <.github folder> <desk folder>`, script commit `a72fd83861510330d4e662c22b065a47c4bde50c`. Ended at 13:16:30 UTC: PASS. The whole output.
+- `histories-after-the-start.txt`: `SHOW=8 node claims4.mjs 8001 700`, script beside it. Named cases and 700 made-up histories of claims after the start, the claim tool, the PR clock and Desk's claim reader against a separate version of the rule. Ended at about 14:36 UTC: 775 cases, no live claim called free. One difference: Desk keeps one dead claim, known and left for after the start. `work serve` isn't in this. The runs across the start, and with the new words for a wait, are still to come.
 
 ## cf068791
 
