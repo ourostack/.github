@@ -829,6 +829,14 @@ new_issue; : >"$work/stub/is-pull"
 expect 0 "a run claims a pull request for a worker to come" ouro a claim "$ISSUE" --handing-out
 same "which nobody may take like that" "1 0" "$(commits) $(offers)"
 
+# The caller has looked at the issue twice itself, as before each start: that must not keep it from being claimed.
+new_issue; : >"$work/stub/repeats"
+expect 0 "a session that has looked at the issue twice can claim it" ouro a claim "$ISSUE"
+same "and the claim is there" 1 "$(github log -1 --format=%B refs/ouro-claims/7 | grep -c '^Claimed by a: building this now')"
+expect 0 "and release it" ouro a release "$ISSUE" "done here"
+has "with the issue unassigned" "unassigned"
+rm -f "$work/stub/repeats"
+
 # A claim that starts the worker itself: whatever keeps one from starting, the issue is free at once.
 export OURO_PR_CLAIM_SOON=0 # most starts here have no worker behind them
 starter() { printf '#!/bin/sh\n%s\n' "$1" >"$work/start"; chmod +x "$work/start"; } # starter <what it does>

@@ -750,6 +750,14 @@ fold_claims() {
       else map(if .sha == $on.sha then .body = ($on.text // "") | .updated_at = $c.at else . end) end)'
 }
 
+# Issue $2 of $1 as it is now, read just before or after a claim, a release or a handover. A gh that refuses a session's third look at the same thing counts the
+# caller's own two looks at the issue, and then nothing was claimed and no worker started. So this one is asked for as no repeat, and not from a copy.
+issue_now() {
+  local name=$1 n=$2
+  shift 2
+  MS_DESK_GH_CACHE_TTL=1 MS_DESK_GH_REPEAT_WINDOW=0 gh api "repos/$name/issues/$n" "$@"
+}
+
 # What filter $2 makes of the list at $1, 100 to a page. One page a call, because GitHub answers a page that hasn't changed for free, and a gh that
 # refuses a session's repeated reads counts only the others: a claim reads the same comments four times or more, and every one matters. Each page
 # starts with a word, because that gh can't keep an empty answer to compare the next with. It also answers from its own copy for a minute, unless told
@@ -2515,7 +2523,7 @@ check_claims() {
   local name=$1 session=$2 body=$3 now n issue_state assigned events status claim_state who since url last waits
   now=$(now_epoch)
   for n in $(closing_issues "$name" <"$body"); do
-    if ! issue_state=$(gh api "repos/$name/issues/$n" --jq '.state + "|" + ([.assignees[].login] | join(","))' 2>/dev/null); then
+    if ! issue_state=$(issue_now "$name" "$n" --jq '.state + "|" + ([.assignees[].login] | join(","))' 2>/dev/null); then
       say "could not read #$n, so its claim is not checked."
       continue
     fi
@@ -2609,7 +2617,7 @@ do_claim() {
   fi
   [ -n "$session" ] || { say "claim needs a session name: set OURO_SESSION or pass --as <name>."; exit 2; }
   now=$(now_epoch)
-  issue_state=$(gh api "repos/$name/issues/$n" --jq '.state + "|" + ([.assignees[].login] | join(","))') || { say "could not read #$n, so nothing was claimed."; exit 1; }
+  issue_state=$(issue_now "$name" "$n" --jq '.state + "|" + ([.assignees[].login] | join(","))') || { say "could not read #$n, so nothing was claimed."; exit 1; }
   IFS='|' read -r issue_state assigned <<<"$issue_state"
   [ "$issue_state" = open ] || { say "#$n is $issue_state: nothing to claim."; exit 2; }
   events=$(issue_events "$name" "$n") || { say "could not read #$n's comments, so nothing was claimed."; exit 1; }
@@ -3034,14 +3042,14 @@ do_release() {
     # An earlier run may have released it, and not heard that it had, or been cut off before it took its user off.
     IFS='|' read -r _ here _ <<<"$(claim_status "$now" "$claim_lapse_seconds" "" yes <<<"$events")"
     if [ -z "$who" ] && [ "$here" = "$session" ] && [ "$dry" != 1 ]; then
-      assigned=$(gh api "repos/$name/issues/$n" --jq '.state + "|" + ([.assignees[].login] | join(","))' 2>/dev/null) || assigned=""
+      assigned=$(issue_now "$name" "$n" --jq '.state + "|" + ([.assignees[].login] | join(","))' 2>/dev/null) || assigned=""
       read_user "$name"
       [ -z "$user_login" ] || [[ ",${assigned#*|}," != *",$user_login,"* ]] || unassign_user "$name" "$n" "$session"
     fi
     return 0
   fi
   if [ -n "$to" ]; then
-    issue_state=$(gh api "repos/$name/issues/$n" --jq '.state + "|" + ([.assignees[].login] | join(","))') || { say "could not read #$n, so nothing was handed over."; exit 1; }
+    issue_state=$(issue_now "$name" "$n" --jq '.state + "|" + ([.assignees[].login] | join(","))') || { say "could not read #$n, so nothing was handed over."; exit 1; }
     IFS='|' read -r issue_state assigned <<<"$issue_state"
     [ "$issue_state" = open ] || { say "#$n is $issue_state: nothing to hand over."; exit 1; }
     says=$(printf '%s' "$left" | tr '\r\n' '  ')
