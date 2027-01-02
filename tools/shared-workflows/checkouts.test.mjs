@@ -204,3 +204,11 @@ test("a push to main runs nothing that reads every repository on this repository
   assert.deepEqual(found, []);
   for (const tool of Object.keys(readsOnPush)) assert.ok(files.some((f) => jobs(f).some((job) => steps(job).some((s) => s.includes(tool)))), `no workflow runs ${tool}`);
 });
+
+// 14 of ouroboros's waiting runs on 2 January 2027 were this guard's, for commits nobody would merge any more (#922).
+test("a newer commit stops the older run of a guard every repository calls, and never one of the merge queue", () => {
+  for (const [file, job] of [["private-details-pr.yml", "guard"], ["sign-up-reusable.yml", "protected"]]) {
+    const text = jobs(file).find((j) => j.startsWith(`  ${job}:`));
+    assert.match(text, /\n {4}concurrency:\n {6}group: [\w-]+-\$\{\{ github\.event\.pull_request\.number \|\| github\.run_id \}\}\n {6}cancel-in-progress: \$\{\{ github\.event_name == 'pull_request' \}\}\n/, file);
+  }
+});
