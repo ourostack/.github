@@ -4,10 +4,10 @@
 //
 //   pick <folder>     finds up to AT_ONCE that nobody has, the newest drop first because waiting adds conflicts, and claims them as SESSION
 //   make <folder>     makes one into a single commit on main, which try-settled.sh then compiles and tests
-//   finish <folder> <results>   pushes each that passed, with a lease on the commit it was made from, and releases every claim
+//   finish <folder> <results>   pushes each that passed and still fits main, with a lease on the commit it was made from, and releases every claim
 //
 // The merge keeper then turns its auto-merge back on, as it does after anybody's push. One that fails is left as it was, for a Dev Box, and
-// isn't tried again until somebody pushes to it. Needs GH_TOKEN for pick and finish, and a clone with all of main's history in <folder>.
+// isn't tried again until somebody pushes to it, unless main moved against it meanwhile: then once more. Needs GH_TOKEN for pick and finish, and a clone with all of main's history in <folder>.
 import { spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -191,13 +191,20 @@ export function finish(repo, picked, results, { now = Date.now(), log = console.
           must(["fetch", "-q", "--no-tags", resolve(from, "settled.bundle"), "+HEAD:refs/settled"]);
           const settled = must(["rev-parse", "refs/settled"]);
           if (must(["rev-list", "--parents", "-n", "1", settled]) !== `${settled} ${base}`) throw new Error("the bundle holds something else");
-          // A push git may have taken before the connection broke is there or not: ask.
-          const pushed = git(["push", "-q", `--force-with-lease=refs/heads/${branch}:${head}`, url, `${settled}:refs/heads/${branch}`]);
-          if (pushed.status !== 0 && must(["ls-remote", url, `refs/heads/${branch}`]).split("\t")[0] !== settled) throw new Error(`the push was refused: ${pushed.stderr.trim().split("\n").at(-1)}`);
-          how = "yes";
-          why = `its conflict is settled and pushed as ${settled}.`;
-          log(`#${number}: pushed ${settled} at ${new Date().toISOString()}`);
-          gql(COMMENT, { id: pr.id, b: `**A script settled this pull request's conflict with \`main\`, so it can go back to the merge queue once its checks pass.** It compiled and passed the engine's tests on Linux before the push. It's one commit now, and the branch was at ${head} before.\n\n${note(head, "yes")}\n<!-- ouro-settled: ${settled} -->` });
+          // Testing it takes a while, and main moves meanwhile. The next pass starts from the new main.
+          must(["fetch", "-q", "--no-tags", url, "+refs/heads/main:refs/remotes/origin/main"]);
+          const fits = git(["merge-tree", "--write-tree", "origin/main", settled]);
+          if (fits.status !== 0 && fits.status !== 1) throw new Error(`git merge-tree failed: ${(fits.stderr || fits.error?.message || "no reason given").trim().split("\n")[0]}`);
+          if (fits.status === 1) why = "main got a change meanwhile that conflicts with what was tested. Nothing was pushed.";
+          else {
+            // A push git may have taken before the connection broke is there or not: ask.
+            const pushed = git(["push", "-q", `--force-with-lease=refs/heads/${branch}:${head}`, url, `${settled}:refs/heads/${branch}`]);
+            if (pushed.status !== 0 && must(["ls-remote", url, `refs/heads/${branch}`]).split("\t")[0] !== settled) throw new Error(`the push was refused: ${pushed.stderr.trim().split("\n").at(-1)}`);
+            how = "yes";
+            why = `its conflict is settled and pushed as ${settled}.`;
+            log(`#${number}: pushed ${settled} at ${new Date().toISOString()}`);
+            gql(COMMENT, { id: pr.id, b: `**A script settled this pull request's conflict with \`main\`, so it can go back to the merge queue once its checks pass.** It compiled and passed the engine's tests on Linux before the push. It's one commit now, and the branch was at ${head} before.\n\n${note(head, "yes")}\n<!-- ouro-settled: ${settled} -->` });
+          }
         }
       }
     } catch (err) {
