@@ -70,6 +70,9 @@ check "and says what merges it" outputs "any green build behind it merges it. Ta
 check "and the wait is written" logged "Waiting for #12 to merge"
 check "with how to take it out" logged '"<the fix>, because <why>" --take-out'
 check "and how to rewrite it so that it still stays" logged "--which <the link of this comment> --stay-for 12"
+in_queue; expect 0 "one that stays and waits for an answer" wait5 "a person: the owner's answer on #12, because #12 fixes the test that failed here" --stay-for 12
+check "its question says it can still merge" grep -qF "it is still in the merge queue and can merge at any time: " "$work/out"
+check "and a no takes it out of the queue" grep -qE "^    gh ouro-pr wait .* MISSING --which [0-9]+ --take-out$" "$work/out"
 for them in "12,13" "#12" "https://github.com/ourostack/example/pull/12"; do
   in_queue; expect 0 "one that stays for $them" wait5 "$flaky" --stay-for "$them"; check "stays" lacks "dequeuePullRequest"
 done

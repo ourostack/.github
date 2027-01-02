@@ -110,6 +110,8 @@ gh ouro-pr merge <pr> --done-waiting "<what came of it>"
 gh ouro-pr end-wait <pr> "<what came of it>"
 ```
 
+When a wait is for somebody's answer, `gh ouro-pr wait` prints lines for your question. Paste them in word for word, wherever you ask, so that whoever answers can end the wait.
+
 On an issue, give `end-wait` the link of the waiting comment, if that is from your account. A later comment that says it's over leaves the issue held. If the comment says more than the one wait, `end-wait` shows that first: read all of it, and go on with the code it gives you only if nothing in it still counts.
 
 Both work while GitHub refuses new comments, unless somebody typed the wait by hand. If somebody changes it meanwhile, it stands: read it, then run the command again if that has ended too. With several waits, `gh ouro-pr merge <pr>` lists the command for each.
