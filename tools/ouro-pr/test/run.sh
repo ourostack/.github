@@ -2970,6 +2970,24 @@ for one in "a date: the offer ends on 20 January" "A date: the offer ends on 20 
   check "and isn't asked for another ($one)" silent "Say why it waits"
   check "nor told that it may not count ($one)" silent "may not count"
 done
+# #6006 in ouroboros waited for an answer that was given on its issue, where nobody saw the wait.
+question="put these lines in your question"
+for one in "a person: the coordinator's answer on #9" "the coordinator's decision on the setting"; do
+  stub ""; waiting_pr
+  expect 0 "a wait for an answer ($one)" ouro "$clone" s wait 5 "$one, because only they know"
+  check "gives the lines for the question ($one)" outputs "$question"
+  check "with the link of the wait and the command that ends it" outputs 'run `gh ouro-pr end-wait https://github.com/ourostack/example/pull/5#issuecomment-'
+  check "what that can set off" outputs "With no wait left, the pull request can merge"
+  check "and how to keep it waiting" outputs 'run `gh ouro-pr wait https://github.com/ourostack/example/pull/5 "<what is still missing>, because <why>" --which '
+done
+for one in "#9 to merge, because its author's answer needs it" "a release: .NET 10, because this needs it" "a date: the offer ends on 20 January"; do
+  stub ""; waiting_pr
+  expect 0 "a wait for no answer ($one)" ouro "$clone" s wait 5 "$one"
+  check "gives no lines for a question ($one)" silent "$question"
+done
+stub ""; waiting_pr
+expect 0 "a dry run of a wait for an answer" ouro "$clone" s wait 5 "a person: a reader, because nobody has read it" --dry-run
+check "has no comment to link, so it gives none" silent "$question"
 stub ""; waiting_pr
 expect 0 "a person and no more says too little" ouro "$clone" s wait 5 "a person: because nobody has looked"
 check "and its writer hears it" outputs "may not count"
