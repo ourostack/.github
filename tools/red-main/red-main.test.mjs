@@ -583,7 +583,7 @@ test("a later pass on main clears a failed push whatever started it, but not fro
   const of = (id, sha, conclusion, min, event) => run(sha, "casks", conclusion, min, min + 5, { id, workflow_id: 1, path: ".github/workflows/casks.yml", event });
   const order = ["old", "bad", "worse", "fix"];
   const failed = [of(2, "bad", "failure", 10, "push"), of(3, "worse", "failure", 20, "push")];
-  const jobs = { 2: { lint: "success", test: "failure" }, 3: { lint: "failure", test: "success" } };
+  const jobs = { 2: { lint: "success", test: "failure" }, 3: { lint: "failure", test: "cancelled" } };
   let lost = null;
   let skipsStep = false;
   const red = async (...others) => {
@@ -627,4 +627,92 @@ test("a later pass on main clears a failed push whatever started it, but not fro
   lost = null;
   skipsStep = true;
   assert.deepEqual(await red(of(4, "fix", "success", 30, "workflow_dispatch")), ["bad"], "a dry run that skipped the failed step");
+});
+
+// Each run is [its end, its jobs]: a job is a conclusion, or [conclusion, annotation title] to say why it failed.
+const jobsRedNow = async (runs, { yml = "", query } = {}) => {
+  const ci = ".github/workflows/ci.yml";
+  const all = runs.map(([conclusion], i) => run(`c${i}`, "CI", conclusion, i * 10, i * 10 + 9, { id: i + 1, node_id: `n${i + 1}`, workflow_id: 1, path: ci, status: conclusion ? "completed" : "in_progress" }));
+  const jobs = runs.map(([, js], i) => Object.entries(js).map(([name, c], k) => {
+    const [conclusion, title, message] = [c].flat();
+    return { id: (i + 1) * 100 + k, name, conclusion, title, message, completed_at: new Date(at(i * 10 + 2)).toISOString(), runner_id: 5, steps: [{ name: "run", conclusion }] };
+  }));
+  const asked = [];
+  const get = async (path) => {
+    asked.push(path);
+    if (path.includes("/workflows/1/runs?")) return { workflow_runs: [] };
+    const status = /status=(\w+)/.exec(path)?.[1];
+    if (path.includes("/actions/runs?")) return { workflow_runs: all.filter((r) => !status || r.conclusion === status) };
+    const id = /runs\/(\d+)\/attempts\/1\/jobs/.exec(path)?.[1];
+    if (id) return { jobs: jobs[id - 1] };
+    const check = /check-runs\/(\d+)\/annotations/.exec(path)?.[1];
+    if (check) {
+      const { title = "", message = "Process completed with exit code 1." } = jobs.flat().find((j) => j.id === Number(check));
+      return [{ title, message }];
+    }
+    if (path.endsWith("/logs")) return "1 test failed";
+    if (path.includes(`/contents/${ci}`)) return { content: Buffer.from(yml).toString("base64") };
+    if (path.includes("/contents/")) return [{ path: ci }];
+    if (path.includes("/actions/workflows/")) return { state: "active" };
+    throw new Error(path);
+  };
+  const red = (await redNow("o/r", "main", get, query?.(jobs))).map((f) => [f.sha, f.at]);
+  return { red, asked };
+};
+
+test("main is red from the first run a job really failed in, however that run ended, until the job passes (#1142)", async () => {
+  const since = (i) => [[`c${i}`, at(i * 10 + 2)]];
+  const cases = [
+    // ouro-ui-apple run 52676112259, and the cancelled runs after it that had tested nothing.
+    ["a job failed, then the run was cancelled", 0, ["cancelled", { "Xcode 27": "failure", "Xcode 27.1": ["failure", "infra"], README: "cancelled" }], ["cancelled", { "Xcode 27": "cancelled" }]],
+    ["only stopped and cancelled jobs say nothing", null, ["cancelled", { "Xcode 27.1": ["failure", "infra"], README: "cancelled" }]],
+    // poopalz run 53168725793 and those after it.
+    ["it passed in a later run that ended cancelled", null, ["failure", { Android: "failure", iPhone: "cancelled" }], ["cancelled", { Android: "success", iPhone: "cancelled" }]],
+    ["it passed in a later run that is still going", null, ["failure", { Android: "failure" }], [null, { Android: "success", iPhone: null }]],
+    ["it failed again after passing", 2, ["failure", { Android: "failure" }], ["cancelled", { Android: "success" }], ["cancelled", { Android: "failure" }]],
+    ["another job's pass clears nothing", 0, ["failure", { Android: "failure" }], ["cancelled", { Web: "success", Android: "skipped" }]],
+    // anyhoo run 53149966053.
+    ["its retry passed", null, ["failure", { "iPad place shard (jumps) / Tests": "failure", "Retry (jumps) / Tests": "success", "Full suite passed on tree abc": "success" }]],
+    ["its retry passed, but another job failed later", 1, ["failure", { "Unit tests (Duo)": "failure", "Unit tests (Duo), once more": "success" }], ["failure", { Mac: "failure" }]],
+    ["its retry never ran", 0, ["failure", { "iPad place shard (jumps) / Tests": "failure", "Retry (jumps) / Tests": "cancelled" }]],
+    ["the run's gate passed, but not a job outside it", 0, ["failure", { "Full suite passed on tree abc": "success", Upload: "failure" }]],
+    ["it ran out of time", 0, ["cancelled", { lint: "success", test: ["cancelled", "", "The job has exceeded the maximum execution time of 30m0s"] }], ["cancelled", { test: "cancelled" }]],
+    ["another shard's retry passed", 0, ["failure", { "iPad place shard (jumps) / Tests": "failure", "Retry (turns) / Tests": "success" }]],
+    ["its retry failed too, and the next run's first try passed", null, ["failure", { "Shard (a) / Tests": "failure", "Retry (a) / Tests": "failure" }], ["cancelled", { "Shard (a) / Tests": "success" }]],
+    ["its first try was lost and its retry failed", 0, ["cancelled", { "Shard 1, requeued on a fresh runner (macos-26)": "failure", "Shard 1 (macos-26)": "cancelled" }]],
+  ];
+  for (const [what, red, ...runs] of cases) assert.deepEqual((await jobsRedNow(runs)).red, red === null ? [] : since(red), what);
+});
+
+test("a report-only job, a gate over cancelled jobs and a job the workflow no longer has keep no main red (#1142)", async () => {
+  const yml = "jobs:\n  test:\n    runs-on: x\n  probe:\n    continue-on-error: true\n  all:\n    needs: [test]\n    steps:\n      - name: run\n        run: echo '${{ toJSON(needs) }}'\n";
+  const of = async (...runs) => (await jobsRedNow(runs, { yml })).red.map(([sha]) => sha);
+  assert.deepEqual(await of(["cancelled", { test: "cancelled", probe: "failure", all: "failure" }]), []);
+  assert.deepEqual(await of(["failure", { test: "cancelled", all: "failure" }]), ["c0"], "what failed a failed run still counts");
+  assert.deepEqual(await of(["failure", { test: ["failure", "infra"], all: "failure" }]), [], "the gate only repeated an infrastructure failure");
+  assert.deepEqual(await of(["failure", { renamed: "failure" }], ["cancelled", { test: "success" }]), []);
+  assert.deepEqual(await of(["failure", { test: "failure", all: "failure" }], ["cancelled", { test: "success", all: "cancelled" }]), [], "the gate only repeated the test");
+  const named = { yml: "jobs:\n  test:\n    name: ${{ matrix.os }}\n    strategy:\n      matrix:\n        os: [macos-26]\n" };
+  assert.deepEqual((await jobsRedNow([["failure", { "macos-26": "failure" }]], named)).red.length, 1, "a name that could be any job's");
+});
+
+test("many runs' jobs are read in one query, and by REST when GraphQL refuses (#1142)", async () => {
+  const runs = [["cancelled", { test: "failure" }], ["cancelled", { test: "cancelled" }], ["cancelled", { lint: "success" }]];
+  const queries = [];
+  const query = (jobs) => async (text, { ids }) => {
+    queries.push(ids);
+    if (!text.includes("WorkflowRun")) return { nodes: ids.map((id) => ({ id, steps: { nodes: [{ name: "run", conclusion: "FAILURE" }] }, annotations: { nodes: [] } })) };
+    return { nodes: ids.map((id) => ({ id, checkSuite: { checkRuns: { pageInfo: { hasNextPage: false }, nodes: jobs[id.slice(1) - 1].map((j) => ({ id: `j${j.id}`, databaseId: j.id, name: j.name, status: "COMPLETED", conclusion: j.conclusion.toUpperCase(), completedAt: j.completed_at })) } } })) };
+  };
+  const { red, asked } = await jobsRedNow(runs, { query });
+  assert.deepEqual(red, [["c0", at(2)]]);
+  assert.deepEqual(queries, [["n1", "n2", "n3"], ["j100", "j200"]]);
+  assert.ok(!asked.some((p) => /\/jobs\?|annotations/.test(p)));
+  const error = console.error;
+  console.error = () => {};
+  try {
+    assert.deepEqual((await jobsRedNow(runs, { query: () => async () => { throw new Error("no"); } })).red, red);
+  } finally {
+    console.error = error;
+  }
 });

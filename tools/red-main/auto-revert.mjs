@@ -1517,7 +1517,7 @@ export const softJob = (name, soft = new Set()) =>
 
 // Each is how an annotation itself begins (readNotes): a failed test's may quote either further on.
 const STOPPED = /^Not run: this main run had already failed/;
-const OUT_OF_TIME = /^The job\b.* has exceeded the maximum execution time/;
+export const OUT_OF_TIME = /^The job\b.* has exceeded the maximum execution time/;
 const hitLimit = (j, notes) => j.conclusion === "cancelled" && Boolean(notes.outOfTime);
 const asFailed = (j) => ({ ...j, conclusion: "failure", timedOut: true, steps: j.steps?.map((s) => (s.conclusion === "cancelled" ? { ...s, conclusion: "failure" } : s)) });
 // GitHub ends a run `cancelled` when the only jobs that didn't pass ran out of time (ouro-md run 52528244087). A verify or

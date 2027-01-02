@@ -343,6 +343,19 @@ const infraText = (t) => [INFRA_LOG, RUNNER_LOST, ARTIFACT_SERVICE].map((re) => 
 // A job that never got a runner or ran no step.
 export const neverStarted = (j) => (Array.isArray(j.steps) && j.steps.length === 0) || j.runner_id === 0 || j.runner_id === null;
 
+// Why a failed job is infrastructure's, or null when it is the code's. A job read with its annotations isn't asked for them again.
+async function infraReason(repo, j, get) {
+  if (neverStarted(j)) return "job never started (no runner assigned)";
+  const notes = j.annotations ?? (await get(`/repos/${repo}/check-runs/${j.id}/annotations?per_page=100`));
+  const list = Array.isArray(notes) ? notes : [];
+  const tagged = list.find((n) => String(n.title ?? "").trim().toLowerCase() === "infra");
+  if (tagged) return tagged.message || "infra";
+  const lost = list.map((n) => infraText(n.message ?? "")).find(Boolean);
+  if (lost) return lost[0];
+  const hit = infraText(await get(`/repos/${repo}/actions/jobs/${j.id}/logs`).catch(() => ""));
+  return hit ? hit[0] : null;
+}
+
 // Marks each failed run `infra` (the reason) when every failed job is an annotated or GitHub 5xx/ETIMEDOUT failure.
 // A failure of a workflow that is already red cannot change the measure, so it is left unread: a long red costs the reads
 // of each workflow's first failure, not of every commit in it.
@@ -378,17 +391,7 @@ export async function markInfra(repo, runs, get = ghGet, memo = null) {
           if (!failed.length) return;
           // Each failed job is read at once; the run is infra only when every one is.
           const reasons = await Promise.all(
-            failed.map(async (j) => {
-              if (neverStarted(j)) return "job never started (no runner assigned)";
-              const notes = await get(`/repos/${repo}/check-runs/${j.id}/annotations?per_page=100`);
-              const list = Array.isArray(notes) ? notes : [];
-              const tagged = list.find((n) => String(n.title ?? "").trim().toLowerCase() === "infra");
-              if (tagged) return tagged.message || "infra";
-              const lost = list.map((n) => infraText(n.message ?? "")).find(Boolean);
-              if (lost) return lost[0];
-              const hit = infraText(await get(`/repos/${repo}/actions/jobs/${j.id}/logs`).catch(() => ""));
-              return hit ? hit[0] : null;
-            }),
+            failed.map((j) => infraReason(repo, j, get)),
           );
           if (reasons.some((x) => x === null)) return;
           r.infra = reasons[0];
@@ -416,74 +419,186 @@ async function cannotRun(repo, workflows, get) {
   return new Set(own.filter((_, i) => off[i]));
 }
 
-// The workflows a main is red for now, longest first: { workflow, name, sha, at, url } of each one's first failed push since it
-// last passed on main. Only a push opens a red, and a later pass clears it whatever started it, such as a schedule or a person
-// (#1328), when it ran the jobs that failed, on the failed commit or a later one. A pull request's or a merge queue's run clears
-// nothing. It reads the failures and the last pass of each workflow that failed instead of a whole window, because a busy
-// main's last 100 runs cover a few hours.
-export async function redNow(repo, branch, get = ghGet) {
-  const list = async (from, query) => (await get(`/repos/${repo}/actions/${from}?branch=${encodeURIComponent(branch)}&${query}`)).workflow_runs;
+// The failed job whose retry in the same run this job is, by its name, or null: "Retry (<shard>) / Tests" for "<any> (<shard>) /
+// Tests" (anyhoo), "<job>, once more" (anyhoo) and "<job>, requeued on a fresh runner (<machine>)" (ouro-ui-apple) for "<job>".
+export function firstTry(name, jobs) {
+  const [, shard] = /^Retry (\(.+)$/.exec(name ?? "") ?? [];
+  const plain = String(name ?? "").replace(/, (?:once more|requeued on a fresh runner)(?= \(|$)/, "");
+  if (!shard && plain === name) return null;
+  return jobs.find((j) => j.name !== name && (shard ? j.name?.endsWith(` ${shard}`) : j.name === plain)) ?? null;
+}
+
+// The workflows a main is red for now, longest first: { workflow, name, sha, at, url } of each one's first failed push whose
+// failed job hasn't passed on main since. Each job is judged by its own newest result, not by how its run ended: GitHub ends
+// a run `failure` though the job's retry passed, and `cancelled` though a job in it had failed or passed first (#1142).
+// Only a push opens a red, and a later pass clears it whatever started it, such as a schedule or a person (#1328), when it ran
+// the jobs that failed, on the failed commit or a later one. A pull request's or a merge queue's run clears nothing.
+// It reads the failures, the cancelled runs and the last pass of each workflow instead of a whole window, because a busy
+// main's last 100 runs cover a few hours. `query` (GraphQL: query, variables) reads 20 runs' jobs at a time; without it, or
+// where it doesn't answer, each run's are read by REST.
+export async function redNow(repo, branch, get = ghGet, query = null) {
+  // Imported here because auto-revert.mjs imports this file.
+  const { isGate, isJob, jobBlocks, queryJobs, softJob, softJobs, OUT_OF_TIME } = await import("./auto-revert.mjs");
+  const list = async (from, q) => (await get(`/repos/${repo}/actions/${from}?branch=${encodeURIComponent(branch)}&${q}`)).workflow_runs;
   const jobLists = new Map();
+  const reasons = new Map();
   const didRun = (j) => !["skipped", "cancelled"].includes(j.conclusion);
-  const pushes = (from, query) => list(from, `event=push&${query}`);
+  const pushes = (from, q) => list(from, `event=push&${q}`);
   // GitHub lists only a run's newest attempt, so a failed run that somebody runs again keeps its last result until it has a new one.
   const settled = async (r) => {
-    while (r.run_attempt > 1 && (r.status !== "completed" || r.conclusion === "cancelled")) r = await get(`/repos/${repo}/actions/runs/${r.id}/attempts/${r.run_attempt - 1}`);
+    while (r.run_attempt > 1 && (r.status !== "completed" || r.conclusion === "cancelled")) r = await get(`/repos/${repo}/actions/runs/${r.id}/attempts/${r.run_attempt - 1}`).then((was) => ({ ...was, rerun: true }));
     return r;
   };
-  const [failed, recent] = await Promise.all([pushes("runs", "status=failure&per_page=100"), pushes("runs", "per_page=100").then((l) => Promise.all(l.map(settled)))]);
-  const failures = [...new Map([...failed, ...recent.filter((r) => r.conclusion === "failure")].map((r) => [r.id, r])).values()];
+  const byId = (runs) => [...new Map(runs.map((r) => [r.id, r])).values()];
+  const [failed, newest] = await Promise.all(["status=failure&", ""].map((q) => pushes("runs", `${q}per_page=100`)));
+  // Fewer than a full page is every run there is, the cancelled ones included.
+  const stopped = newest.length < 100 ? [] : await pushes("runs", "status=cancelled&per_page=100");
+  const recent = await Promise.all(newest.map(settled));
+  const older = await Promise.all(stopped.filter((r) => !newest.some((n) => n.id === r.id)).map(settled));
+  const ended = byId([...failed, ...older, ...recent]).filter((r) => ["failure", "timed_out", "cancelled"].includes(r.conclusion));
   const clears = (p, r) => p.workflow_id === r.workflow_id && (ms(p.created_at) > ms(r.created_at)
     || (p.id === r.id && (p.run_attempt ?? 1) >= (r.run_attempt ?? 1)));
   const passes = recent.filter((r) => r.conclusion === "success");
-  const unpassed = failures.filter((r) => !passes.some((p) => clears(p, r)));
+  const unpassed = ended.filter((r) => !passes.some((p) => clears(p, r)));
   // An old general list can include a pass older than the failure but omit the pass that cleared it.
   passes.push(...(await Promise.all([...new Set(unpassed.map((r) => r.workflow_id))].map(async (id) =>
     (await pushes(`workflows/${id}/runs`, "status=success&per_page=1"))[0]))).filter(Boolean));
-  const failedSince = failures.filter((r) => !passes.some((p) => clears(p, r)));
-  const since = (await Promise.all([...new Set(failedSince.map((r) => r.workflow_id))].map((id) => afterOtherPass(id, failedSince.filter((r) => r.workflow_id === id))))).flat();
-  const unfixed = new Map();
-  for (const c of commitVerdicts(await markInfra(repo, since, get))) follow(unfixed, c);
-  const gone = await cannotRun(repo, [...unfixed.keys()], get);
-  return [...unfixed.values()].filter((f) => !gone.has(f.workflow));
+  const since = ended.filter((r) => !passes.some((p) => clears(p, r)));
+  // A run still going has no verdict, but the jobs it finished do.
+  const going = recent.filter((r) => !r.conclusion && since.some((f) => f.workflow_id === r.workflow_id && ms(f.created_at) < ms(r.created_at)));
+  const runs = [...since, ...going].sort((a, b) => ms(a.created_at) - ms(b.created_at));
+  await readJobs(runs);
+  const reds = (await Promise.all([...new Set(since.map((r) => r.workflow_id))].map((id) => judge(id, runs.filter((r) => r.workflow_id === id))))).filter(Boolean);
+  const gone = await cannotRun(repo, reds.map((f) => f.workflow), get);
+  return reds.filter((f) => !gone.has(f.workflow)).sort((a, b) => a.at - b.at);
 
-  // One workflow's failed pushes that no pass started another way has cleared, oldest first. A pass is compared with the newest
-  // failure before it, because whatever contains that commit contains the earlier ones. It clears only what it ran: a schedule's
-  // run can succeed with every job but one skipped. Runs started the same way mostly skip the same jobs, so of each only the
-  // newest few are read.
-  async function afterOtherPass(id, failed) {
-    let left = failed.sort((a, b) => ms(a.created_at) - ms(b.created_at));
+  // One workflow's first failed push that a job is still red from, or null. A run another way started is read only when the
+  // pushes alone leave it red.
+  async function judge(id, runs) {
+    const text = jobsIn(runs.at(-1));
+    let red = await walk(runs, text);
+    if (!red.size) return null;
+    const others = await otherPasses(id, runs[0]);
+    if (others.length) red = await walk([...runs, ...others].sort((a, b) => ms(a.created_at) - ms(b.created_at)), text);
+    return [...red.values()].map((x) => x.first).sort((a, b) => a.at - b.at)[0] ?? null;
+  }
+
+  // The jobs still red after these runs, oldest first: name -> { first: its first failure since it passed, run, job: its last }.
+  async function walk(runs, text) {
+    const red = new Map();
+    for (const r of runs) {
+      if (r.event !== "push") {
+        await clearByOther(red, r);
+        continue;
+      }
+      let jobs;
+      try {
+        jobs = await jobsOf(r);
+      } catch (err) {
+        // A failed run stays red when its jobs can't be read. What a cancelled or unfinished one says isn't known.
+        if (!r.conclusion || r.conclusion === "cancelled") throw err;
+        jobs = [];
+      }
+      for (const name of red.keys()) if (passedIn(jobs, name)) red.delete(name);
+      if (!r.conclusion) continue;
+      for (const j of await realFailures(r, jobs, red, text)) {
+        const at = ms(j.completed_at ?? r.updated_at);
+        const first = red.get(j.name)?.first ?? { workflow: workflowOf(r), name: r.name, sha: r.head_sha, at, url: r.html_url, runId: r.id, attempt: r.run_attempt ?? 1, conclusion: r.conclusion };
+        red.set(j.name, { first, run: r, job: j });
+      }
+    }
+    // A job the workflow has no more, renamed or removed since, can't pass again. One could be any job whose name is all expression.
+    const now = red.size ? (await text()).jobs : [];
+    if (now.length) for (const name of red.keys()) if (name && !now.some((b) => mayBe(name, b))) red.delete(name);
+    return red;
+  }
+
+  function mayBe(name, b) {
+    const plain = (b.name ?? b.id ?? "").replace(/\s+#.*$/, "").replace(/^(["'])(.*)\1$/, "$2");
+    return isJob(name, { ...b, name: plain }) || !/[A-Za-z0-9]/.test(plain.replace(/\$\{\{.*?\}\}/g, ""));
+  }
+
+  // Whether a job of this name passed in this run, itself or as its retry.
+  function passedIn(jobs, name) {
+    return Boolean(name) && jobs.some((j) => j.conclusion === "success" && (j.name === name || firstTry(j.name, [{ name }])));
+  }
+
+  // The jobs that really failed in a finished run and whose retry didn't pass there, each under its first try's name. Not one
+  // that is infrastructure's (a job that stopped because its run had already failed says so), report-only, or a gate that only
+  // repeats what its needs did. When nothing but those two failed in a failed run, they are what failed it.
+  async function realFailures(r, jobs, red, text) {
+    const endedRed = r.conclusion !== "cancelled";
+    const late = await Promise.all(jobs.map(outOfTime));
+    const all = jobs.filter((j, i) => late[i] || (FAILED.has(j.conclusion) && j.conclusion !== "action_required"));
+    if (!all.length) {
+      if (!endedRed) return [];
+      // GitHub cancels a job it finds no machine for, and the run still fails. A cancelled job that ran steps was stopped at work.
+      const cut = jobs.filter((j) => j.conclusion === "cancelled");
+      return cut.length ? cut.filter((j) => !neverStarted(j)) : [{ name: null }];
+    }
+    const open = all.map((j) => ({ ...j, name: firstTry(j.name, jobs)?.name ?? j.name })).filter((j) => !passedIn(jobs, j.name));
+    if (!open.length) return [];
+    const { yml } = await text();
+    const soft = softJobs(yml);
+    const beside = (j) => softJob(j.name ?? "", soft) || isGate(yml, j.name ?? "", j.steps?.find((s) => s.conclusion === "failure")?.name);
+    const own = open.filter((j) => !beside(j));
+    const judged = own.length || !endedRed ? own : open;
+    return (await Promise.all(judged.map(async (j) => (red.has(j.name) || (await reason(j)) === null ? j : null)))).filter(Boolean);
+  }
+
+  // GitHub lists a job that ran out of time as cancelled, and only its annotation says why. One that was cancelled at no step
+  // was still waiting, so REST isn't asked about it.
+  async function outOfTime(j) {
+    if (j.conclusion !== "cancelled") return false;
+    const notes = j.annotations ?? (j.steps?.some((s) => s.conclusion === "cancelled") ? await get(`/repos/${repo}/check-runs/${j.id}/annotations?per_page=100`).catch(() => []) : []);
+    return notes.some((n) => OUT_OF_TIME.test(n.message ?? ""));
+  }
+
+  function reason(j) {
+    if (!reasons.has(j.id)) reasons.set(j.id, infraReason(repo, j, get).catch(() => null)); // unreadable: it counts as red
+    return reasons.get(j.id);
+  }
+
+  // The workflow's file on the branch now, read once and only when it is asked for.
+  function jobsIn(r) {
+    let text;
+    return () => (text ??= (async () => {
+      const path = workflowOf(r);
+      const f = path.startsWith(".github/workflows/") ? await get(`/repos/${repo}/contents/${path}?ref=${encodeURIComponent(branch)}`).catch((err) => {
+        if (/\b404\b/.test(err.message)) return null;
+        throw err;
+      }) : null;
+      const yml = typeof f?.content === "string" ? Buffer.from(f.content, "base64").toString("utf8") : "";
+      return { yml, jobs: jobBlocks(yml) };
+    })());
+  }
+
+  // A workflow's newest passes that no push started, since its first failure. Runs started the same way mostly skip the same
+  // jobs, so of each only the newest few are read.
+  async function otherPasses(id, first) {
     const read = {};
     // A run titled with a commit (auto-revert's "Verify <sha>") or "Partial:" was started on main to test that commit, or only
     // some of a job's tests, and nothing but its title says so. A fork's pull request can come from a branch also called main.
-    const others = (await list(`workflows/${id}/runs`, "status=success&per_page=100"))
+    return (await list(`workflows/${id}/runs`, "status=success&per_page=100"))
       .filter((p) => p.event !== "push" && !p.event.startsWith("pull_request") && !/\b[0-9a-f]{40}\b|^Partial:/.test(p.display_title ?? ""))
+      .filter((p) => ms(p.created_at) > ms(first.created_at))
       .sort((a, b) => ms(b.created_at) - ms(a.created_at))
       .filter((p) => (read[p.event] = (read[p.event] ?? 0) + 1) <= 3);
-    for (const p of others) {
-      const before = left.filter((r) => ms(r.created_at) < ms(p.created_at));
-      if (!before.length) break;
-      const newest = before.at(-1).head_sha;
-      if (newest !== p.head_sha && !(await contains(`${newest}...${p.head_sha}`))) continue;
-      const jobs = await jobsOf(p);
-      let cleared = 0;
-      // It stops at the first failure that stands, because the workflow is red from there on whatever came later. One that was
-      // infrastructure was never red.
-      for (const r of before) {
-        if (!(await jobsOf(r)).every((j) => redone(j, jobs))) {
-          await markInfra(repo, [r], get);
-          if (!r.infra) break;
-        }
-        cleared++;
-      }
-      left = left.slice(cleared);
-    }
-    return left;
+  }
+
+  // Clears each red job this pass did again. It is compared with the newest failure before it, because whatever contains that
+  // commit contains the earlier ones. It clears only what it ran: a schedule's run can succeed with every job but one skipped.
+  async function clearByOther(red, p) {
+    if (!red.size) return;
+    const last = [...red.values()].map((x) => x.run).sort((a, b) => ms(b.created_at) - ms(a.created_at))[0].head_sha;
+    if (last !== p.head_sha && !(await contains(`${last}...${p.head_sha}`))) return;
+    const jobs = await jobsOf(p);
+    for (const [name, { job }] of red) if (redone(job, jobs)) red.delete(name);
   }
 
   // Whether a passing run's jobs did again what failed in this one. A dry run can pass a job and skip the step that failed.
   function redone(failed, jobs) {
-    if (PASSED.has(failed.conclusion)) return true;
+    if (!failed.conclusion) return true;
     const again = jobs.find((j) => j.name === failed.name);
     // A job it doesn't list was renamed, split or removed by the fix, but only if it skipped none: a skipped matrix is listed
     // once, without its jobs' names.
@@ -492,13 +607,30 @@ export async function redNow(repo, branch, get = ghGet) {
     return didRun(again) && !(again.steps ?? []).some((s) => s.conclusion === "skipped" && broke.includes(s.name));
   }
 
+  // Many runs' jobs in a few GraphQL queries, with the steps and annotations of those that failed.
+  async function readJobs(runs) {
+    const many = query ? runs.filter((r) => r.node_id && !r.rerun) : [];
+    if (!many.length) return;
+    try {
+      for (const [id, jobs] of await queryJobs({ query }, many)) jobLists.set(id, jobs);
+    } catch (err) {
+      console.error(`${repo}: jobs read by REST, GraphQL refused: ${err.message.slice(0, 200)}`);
+    }
+  }
+
+  // A run's jobs. Of one that is being run again, each job's newest attempt that ended.
   async function jobsOf(r) {
     if (jobLists.has(r.id)) return jobLists.get(r.id);
-    const all = [];
+    let all = [];
     for (let page = 1; ; page++) {
-      const { jobs } = await get(`/repos/${repo}/actions/runs/${r.id}/attempts/${r.run_attempt ?? 1}/jobs?per_page=100&page=${page}`);
+      const { jobs } = await get(`/repos/${repo}/actions/runs/${r.id}/${r.rerun ? "jobs?filter=all&" : `attempts/${r.run_attempt ?? 1}/jobs?`}per_page=100&page=${page}`);
       all.push(...jobs);
       if (jobs.length < 100) break;
+    }
+    if (r.rerun) {
+      const attempt = (j) => j.run_attempt ?? 1;
+      all = all.filter((j) => attempt(j) <= r.run_attempt || (j.conclusion && didRun(j)));
+      all = all.filter((j) => !all.some((o) => o.name === j.name && attempt(o) > attempt(j)));
     }
     jobLists.set(r.id, all);
     return all;
