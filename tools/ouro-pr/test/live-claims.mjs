@@ -213,6 +213,9 @@ const undecided=[
  {name:"q3: a time with seconds, after the start",base:NEW,now:180,note:fresh(offer,3000).replace(due,"$1T$2:00Z")},
  // Known, for after the start: work serve doesn't look up what a wait names, so it lets go at the written time. Right is held to 9:54, as e3.
  {...early("q4: #9 closes at 7:54, looked at at 9:53 (work serve)",593,474,"live"),serve:"live"},
+ // Two odd shapes that no real claim had on 2 January 2027, for after the start: an old wait in a code fence, and one whose time doesn't exist.
+ {name:"q5: an old wait inside a code fence, its claim renewed after the start with it (work serve)",base:OLD,now:590,note:"\n\n```"+old("the author.",480)+"\n```",renews:[[370,"\n\n```"+old("the author.",480)+"\n```"]],want:"live",serve:"live"},
+ {name:"q6: an old wait until 24:00 (work serve)",base:OLD,now:300,note:old("the author.",480).replace(/T\d\d:\d\dZ/,"T24:00Z"),want:"live",serve:"live"},
 ].map((k)=>({...k,trial:true,undecided:true}));
 cases.push(...more,...settled,...trial,...undecided);cases.push(...cases.filter((k)=>!k.only).map((k)=>({...k,name:k.name.replace(":"," in git:"),git:true,...k.inGit})),...broke);
 // ONLY=<pattern> runs the cases whose names match, to look at one thing fast. It never says PASS.
