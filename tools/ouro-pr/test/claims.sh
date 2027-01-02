@@ -257,7 +257,7 @@ cd "$work/stub"
 until_there() { local i; for ((i = 0; i < 600; i++)); do [ ! -f "\$1" ] || return 0; sleep 0.1; done; }
 if [ "\${OURO_SESSION:-}" = a ] && [ ! -f b-began ] && first=\$(git --git-dir=github.git rev-parse -q --verify refs/ouro-claims/7); then
   : >b-began; echo "\$first" >first
-  (OURO_SESSION=b OURO_PR_NOW=$((NOW + 60)) OURO_PR_CLAIMS_GIT="$work/nowhere" bash "$script" claim "$ISSUE" >b-out 2>&1 </dev/null; echo \$? >b-code; mv b-code b-exit) &
+  (OURO_SESSION=b OURO_PR_NOW=$((NOW + 60)) OURO_PR_CLAIMS_GIT="$work/nowhere" bash "$script" claim "$ISSUE" >b-out 2>&1 </dev/null; echo \$? >b-code; mv b-code b-exit) >/dev/null 2>&1 &
   until_there b-gave-way
 elif [ "\${OURO_SESSION:-}" = b ] && [ "\$(jq length comments)" = 1 ] && [ ! -f with-b ]; then cp comments with-b
 elif [ "\${OURO_SESSION:-}" = b ] && [ ! -f with-b ]; then : >old-ref
