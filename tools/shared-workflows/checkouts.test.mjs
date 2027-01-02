@@ -212,3 +212,9 @@ test("a newer commit stops the older run of a guard every repository calls, and 
     assert.match(text, /\n {4}concurrency:\n {6}group: [\w-]+-\$\{\{ github\.event\.pull_request\.number \|\| github\.run_id \}\}\n {6}cancel-in-progress: \$\{\{ github\.event_name == 'pull_request' \}\}\n/, file);
   }
 });
+
+test("a guard every repository calls doesn't stand in the line of the repository's own tests", () => {
+  for (const file of ["private-details-pr.yml", "sign-up-reusable.yml"]) {
+    assert.equal(line(source(file), "runs-on"), "${{ github.event_name == 'merge_group' && 'ubuntu-26.04' || 'ubuntu-24.04-arm' }}", file);
+  }
+});

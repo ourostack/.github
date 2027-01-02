@@ -31,8 +31,9 @@ jobs:
       group: private-details-guard-${{ github.event.pull_request.number || github.run_id }}
       cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     # In a merge queue, the same image by its own name: runners are handed out in a separate line for each name, so this doesn't
-    # wait behind pull requests (ourostack/ouroboros#3074).
-    runs-on: ${{ github.event_name == 'merge_group' && 'ubuntu-26.04' || 'ubuntu-latest' }}
+    # wait behind pull requests (ourostack/ouroboros#3074). On a pull request it takes an Arm machine for the same reason: it works
+    # for seconds, and under `ubuntu-latest` it waited 45 minutes behind other pull requests' tests (#922).
+    runs-on: ${{ github.event_name == 'merge_group' && 'ubuntu-26.04' || 'ubuntu-24.04-arm' }}
     timeout-minutes: 7
     steps:
       # GitHub sometimes leaves a checkout hanging (ourostack/ouroboros#3779), so each gets a minute, then one more try in a
