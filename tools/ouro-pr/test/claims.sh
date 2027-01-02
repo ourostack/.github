@@ -342,6 +342,10 @@ after_kill "a renewal" claim "$ISSUE" --renew
 after_kill "a takeover" claim "$ISSUE" --take-over "it stopped" --from b
 after_kill "a hand-on" release "$ISSUE" --to c "it's theirs"
 after_kill "a note" claim "$ISSUE" --says "Branch: x"
+# The run that was killed assigned its account. When another account was told yes, claiming again takes it off.
+new_issue; in_ref "$(claimed a)" 1; in_comment "$(claimed b)" 0 bob
+expect 1 "after a run that was killed, claiming again where another account was told yes" ouro a claim "$ISSUE"
+same "takes off the account the killed run assigned" 1 "$(unassigned)"
 new_issue; in_ref "$(claimed z)" 60; in_ref "$(taken a z)" 1; in_comment "$(taken b z)" 0
 expect 1 "after a takeover that was killed, the same takeover" ouro a claim "$ISSUE" --take-over "it stopped"
 same "leaves it with the other taker" "claimed b" "$(standing)"
@@ -1060,6 +1064,24 @@ for where in pull branch; do
     has "and says why" "b's claim on #7 is live again: it has been active since this run found it lapsed, so your claim was taken back, and b still has it."
     same "b keeps it" "claimed b" "$(standing)"
     same "with a's claim taken back" "$([ "$kept" = git ] && echo 3 || echo 1) $before" "$(commits) $(comments)"
+  done
+done
+# A claim taken back takes its account off the issue only when GitHub assigned it for this run. When GitHub refused, this run added nothing,
+# and an assignment somebody else made meanwhile, such as a maintainer's of the same account, stays (#1506).
+assign_refused='method POST repos/ourostack/example/issues/7/assignees'
+for where in pull branch; do
+  for kept in git comment; do
+    for why in push unread; do
+      run=ouro; [ "$kept" = git ] || run=nogit
+      if [ "$where" = pull ]; then own_push 170 7; else linked_branch; fi
+      echo "$assign_refused" >"$work/stub/refuse"
+      hook="$work/stub/$([ "$kept" = git ] && echo meanwhile || echo on-post)"
+      if [ "$why" = push ]; then shows_as_taken "$kept"; else echo "echo '/activity|$assign_refused' >'$work/stub/refuse'" >"$hook"; fi
+      echo "echo alice >'$work/stub/assignees'" >>"$hook"
+      expect 1 "a claim in a $kept over one whose $where $([ "$why" = push ] && echo "gets a push" || echo "can't be read") as it's kept, and which GitHub didn't assign, is taken back" "$run" a claim "$ISSUE"
+      has "and says so" "your claim was taken back, and b still has it."
+      same "and leaves the assignment somebody else made meanwhile" "1 0" "$(grep -c "$assign_refused" "$work/stub/log") $(unassigned)"
+    done
   done
 done
 own_push 10 7; echo /activity >"$work/stub/refuse"
