@@ -21,6 +21,10 @@ permissions:
 
 jobs:
   protected:
+    # It reads the whole repository each time, so a newer commit stops the older run (#922). Every other run has a group of its own.
+    concurrency:
+      group: sign-up-protected-${{ github.event.pull_request.number || github.run_id }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     # In a merge queue, the same image by its own name: runners are handed out in a separate line for each name, so this doesn't
     # wait behind pull requests (ourostack/ouroboros#3074).
     runs-on: ${{ github.event_name == 'merge_group' && 'ubuntu-26.04' || 'ubuntu-latest' }}

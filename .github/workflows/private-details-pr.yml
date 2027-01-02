@@ -25,6 +25,11 @@ permissions:
 jobs:
   guard:
     if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+    # It reads the whole pull request each time, so a newer commit or an edited description stops the older run, which was often still
+    # waiting for a machine (#922). Every other run has a group of its own.
+    concurrency:
+      group: private-details-guard-${{ github.event.pull_request.number || github.run_id }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     # In a merge queue, the same image by its own name: runners are handed out in a separate line for each name, so this doesn't
     # wait behind pull requests (ourostack/ouroboros#3074).
     runs-on: ${{ github.event_name == 'merge_group' && 'ubuntu-26.04' || 'ubuntu-latest' }}
