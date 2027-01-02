@@ -17,7 +17,14 @@ test("a live claim names the agent by its marker, never by the account", () => {
 test("a claim lapses two hours after its last push", () => {
   const old = issue([claim("drain-1", "2026-12-27T01:00:00Z")]);
   assert.equal(whoHas([old], NOW), `**Nobody has it**. \`drain-1\` stopped: ${LINK}`);
-  assert.equal(whoHas([old], NOW, () => "2026-12-27T03:30:00Z"), `\`drain-1\` has it: ${LINK}`);
+  assert.equal(whoHas([old], NOW, () => [{ at: Date.parse("2026-12-27T02:30:00Z") }, { at: Date.parse("2026-12-27T03:30:00Z") }]), `\`drain-1\` has it: ${LINK}`);
+  const at = (time) => ({ at: Date.parse(`2026-12-27T${time}:00Z`) }), line = (pushes) => whoHas([old], NOW, () => pushes);
+  assert.match(line([at("03:30")]), /stopped/, "a push after it ran out doesn't bring it back");
+  assert.match(line([at("03:00"), at("03:30")]), /has it/);
+  assert.match(line([at("03:01"), at("03:30")]), /stopped/);
+  assert.doesNotMatch(line([at("03:30"), { ...at("03:10"), more: true }]), /stopped/, "older pushes that weren't listed may fill the gap");
+  const dead = issue([claim("drain-1", "2026-12-25T01:00:00Z")]);
+  assert.match(whoHas([dead], NOW, () => [at("01:30"), { ...at("01:10"), more: true }]), /stopped/, "but not when the newest is too old anyway");
 });
 
 test("a claim is released by its own session, and taken over only by name or after it lapses", () => {
@@ -118,7 +125,7 @@ const answers = async (query) => ({ repository: query.includes("issue(number:26)
 test("it reads the issue and the pushes to its pull requests", async () => {
   const m = main();
   const asked = [];
-  const rest = inRef([], async (path) => { asked.push(path); return [{ timestamp: "2026-12-27T03:30:00Z" }]; });
+  const rest = inRef([], async (path) => { asked.push(path); return [{ timestamp: "2026-12-27T03:30:00Z" }, { timestamp: "2026-12-27T02:30:00Z" }]; });
   await findOwners([m], [{ repository: { nameWithOwner: "ourostack/x" }, headRepository: { nameWithOwner: "ourostack/x" }, headRefName: "fix/a", body: "Fixes #26" }, { repository: { nameWithOwner: "ourostack/x" }, headRepository: { nameWithOwner: "ourostack/x" }, headRefName: "b", body: "Fixes #267" }], NOW, answers, rest);
   assert.equal(m.who, `\`drain-1\` has it: ${LINK}`);
   assert.deepEqual(asked, ["/repos/ourostack/x/activity?ref=refs%2Fheads%2Ffix%2Fa&per_page=100"]);
@@ -179,7 +186,7 @@ test("a push by the merge keeper is no sign of life", async () => {
     return m.who;
   };
   assert.match(await who([keeper, worker("2026-12-27T01:10:00Z")]), /stopped/);
-  assert.match(await who([keeper, worker("2026-12-27T03:30:00Z")]), /has it/);
+  assert.match(await who([keeper, worker("2026-12-27T03:30:00Z"), worker("2026-12-27T02:30:00Z")]), /has it/);
   assert.match(await who([keeper]), /stopped/);
   assert.doesNotMatch(await who(Array(100).fill(keeper)), /stopped/);
   // A branch linked on the issue counts the same way.
@@ -190,7 +197,7 @@ test("a push by the merge keeper is no sign of life", async () => {
     return m.who;
   };
   assert.match(await by([keeper, worker("2026-12-27T01:10:00Z")]), /stopped/);
-  assert.match(await by([keeper, worker("2026-12-27T03:30:00Z")]), /has it/);
+  assert.match(await by([keeper, worker("2026-12-27T03:30:00Z"), worker("2026-12-27T02:30:00Z")]), /has it/);
 });
 
 const unclaimed = async (query) => (query.includes("issue(number:26)") ? { repository: { issue: issue() } } : answers(query));
@@ -219,7 +226,7 @@ test("only a 404 or a 409 on the first page means no claim is kept as a commit",
 });
 
 test("a push to a pull request that is part of the issue, or relates to it, in any form, keeps the claim", async () => {
-  const rest = inRef([], async () => [{ timestamp: "2026-12-27T03:30:00Z" }]);
+  const rest = inRef([], async () => [{ timestamp: "2026-12-27T03:30:00Z" }, { timestamp: "2026-12-27T02:30:00Z" }]);
   const who = async (body) => {
     const m = main();
     await findOwners([m], [{ repository: { nameWithOwner: "ourostack/x" }, headRepository: { nameWithOwner: "ourostack/x" }, headRefName: "b", body }], NOW, answers, rest);
@@ -232,7 +239,7 @@ test("a push to a pull request that is part of the issue, or relates to it, in a
 test("a passer-by's fork push does not keep a claim", async () => {
   const m = main(), asked = [];
   await findOwners([m], [{ repository: { nameWithOwner: "ourostack/x" }, headRepository: { nameWithOwner: "visitor/x" }, headRefName: "b", body: "Fixes #26" }],
-    NOW, answers, inRef([], async (path) => { asked.push(path); return [{ timestamp: "2026-12-27T03:30:00Z" }]; }));
+    NOW, answers, inRef([], async (path) => { asked.push(path); return [{ timestamp: "2026-12-27T03:30:00Z" }, { timestamp: "2026-12-27T02:30:00Z" }]; }));
   assert.match(m.who, /stopped/);
   assert.deepEqual(asked, []);
 });
@@ -245,7 +252,7 @@ test("a push to a branch linked since the claim keeps it, as gh ouro-pr reads it
   const who = async (comments, kept = []) => {
     const m = main(), asked = [];
     const read = async (query) => (query.includes("issue(number:26)") ? { repository: { issue: issue(comments) } } : answers(query));
-    await findOwners([m], [], NOW, read, inRef(kept, async (path) => { asked.push(path); return [{ activity_type: "push", timestamp: "2026-12-27T03:30:00Z" }]; }));
+    await findOwners([m], [], NOW, read, inRef(kept, async (path) => { asked.push(path); return [{ activity_type: "push", timestamp: "2026-12-27T03:30:00Z" }, { activity_type: "push", timestamp: "2026-12-27T02:30:00Z" }]; }));
     return { who: m.who, asked: asked.length };
   };
   const stopped = async (comments) => assert.match((await who(comments)).who, /stopped/);
@@ -268,7 +275,7 @@ test("a branch named in a hand-on's reason is the new holder's, whether it edits
   const tree = "https://github.com/ourostack/x/tree", at = "2026-12-27T01:00:00Z", again = "2026-12-27T01:05:00Z";
   const who = async (comments, pushed) => {
     const m = main(), read = async (query) => (query.includes("issue(number:26)") ? { repository: { issue: issue(comments) } } : answers(query));
-    await findOwners([m], [], NOW, read, inRef([], async (path) => (path.includes(encodeURIComponent(`refs/heads/${pushed}`)) ? [{ activity_type: "push", timestamp: "2026-12-27T03:30:00Z" }] : [])));
+    await findOwners([m], [], NOW, read, inRef([], async (path) => (path.includes(encodeURIComponent(`refs/heads/${pushed}`)) ? [{ activity_type: "push", timestamp: "2026-12-27T03:30:00Z" }, { activity_type: "push", timestamp: "2026-12-27T02:30:00Z" }] : [])));
     return /`(\S+)` (has it|stopped)/.exec(m.who).slice(1).join(" ");
   };
   const edited = (to, lines, last, first = "building this now.") => ({ ...said(`Claimed by ${to}: ${first}\n\n${lines.join("\n\n")}\n\n<!-- ouro-claim: ${to} -->`, "2026-12-27T00:30:00Z"), updatedAt: last });
@@ -288,7 +295,7 @@ test("a branch named in a hand-on's reason is the new holder's, whether it edits
 const { cases } = JSON.parse(readFileSync(new URL("../ouro-pr/test/linked-branches.json", import.meta.url), "utf8"));
 for (const { says, comments, pushed, fails = [], asks, is, main: name = "main" } of cases) test(`a linked branch, ${says}`, async () => {
   const old = "2026-12-27T01:00:00Z", recent = "2026-12-27T03:30:00Z";
-  const pushes = { recent: [{ activity_type: "push", timestamp: recent }], old: [{ activity_type: "push", timestamp: old }], deleted: [{ activity_type: "branch_deletion", timestamp: recent }, { activity_type: "push", timestamp: old }] };
+  const pushes = { recent: [{ activity_type: "push", timestamp: recent }, { activity_type: "push", timestamp: "2026-12-27T02:30:00Z" }], old: [{ activity_type: "push", timestamp: old }], deleted: [{ activity_type: "branch_deletion", timestamp: recent }, { activity_type: "push", timestamp: old }] };
   const m = { repository: { nameWithOwner: "ourostack/example" }, name }, asked = [];
   const thread = [claim("drain-1", old), ...comments.map((body) => said(body, "2026-12-27T01:30:00Z"))];
   const read = async (query) => (query.includes("issue(number:26)") ? { repository: { issue: issue(thread) } } : answers(query));

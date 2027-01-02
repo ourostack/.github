@@ -48,7 +48,7 @@
 #
 # Claim an issue before you build it, so two sessions never build the same fix:
 #   gh ouro-pr status <issue>                            # claim, lapse, or the last release
-#   gh ouro-pr status <issue-or-pr> --claim              # for programs: "ouro-claim-reader 3", then the claim line an issue gets
+#   gh ouro-pr status <issue-or-pr> --claim              # for programs: "ouro-claim-reader 4", then the claim line an issue gets
 #   gh ouro-pr claim <issue> [--as name]                  # assigns you to it and keeps your claim in git, without a comment
 #   gh ouro-pr claim <issue> --handing-out                # claims it to find a worker for it: the claim says nobody has started
 #   gh ouro-pr claim <issue> --handing-out -- <command>   # the same, then starts the worker with <command>, and lets go if that fails
@@ -615,12 +615,14 @@ utc_when() {
 claim_lapse_seconds=7200
 # The first line of status --claim, "ouro-claim-reader <n>". It goes up whenever what decides the claim line changes (who holds a claim,
 # what counts as a sign of life, the lapse, or the line's words), so a program that reads twice can tell both came from the same rules.
-claim_reader_version=3
-# The newest push in a branch's activity that is somebody's work, as "epoch|date". The merge keeper merges the default branch into open pull
-# requests by itself, so its pushes show nothing about the worker (#1456). "unread" when it made every one of a full page: an older one may be the worker's.
+claim_reader_version=4
+# The pushes in a page of a branch's activity that are somebody's work, newest first, each as "epoch|date". The merge keeper merges the default branch into
+# open pull requests by itself, so its pushes show nothing about the worker (#1456). A full page ends with "epoch|more", the time of its oldest entry, because
+# nobody can tell what came before. "unread" when the keeper made every one of a full page.
 # shellcheck disable=SC2016 # jq variables, not shell ones
-worked_jq='([.[] | select(.activity_type != "branch_deletion" and .actor.login != "ouro-merge-keeper[bot]")] | first) as $push
-  | if $push then $push.timestamp | [(fromdateiso8601), .] | join("|") elif length >= 100 then "unread" else empty end'
+worked_jq='[.[] | select(.activity_type != "branch_deletion" and .actor.login != "ouro-merge-keeper[bot]") | .timestamp] as $pushes
+  | if length >= 100 and $pushes == [] then "unread"
+    else ($pushes[] | "\(fromdateiso8601)|\(.)"), (if length >= 100 then "\(.[-1].timestamp | fromdateiso8601)|more" else empty end) end'
 # What a claim says from --handing-out or release --to until its holder claims it itself (#1179). comment_events finds it by these words.
 not_begun="eing handed to a worker, which has yet to say it has started."
 # How long such a claim keeps an issue from everybody else. After it, whoever can start takes it (arimendelow/desk#891). UNSTARTED_MS in tools/pr-clock/red-owner.mjs is the same.
@@ -850,8 +852,13 @@ open_pr_pushes() {
     # shellcheck disable=SC2016 # jq variables, not shell ones
     dated=$(MS_DESK_GH_CACHE_TTL=1 gh api --method GET "repos/$head_repo/activity" -f ref="refs/heads/$ref" -F per_page=100 --jq "$worked_jq") && [ "$dated" != unread ] || { printf 'unread|%s||0||%s\n' "$how" "$url"; continue; }
     [ -n "$dated" ] || { printf 'quiet|%s||0||%s\n' "$how" "$url"; continue; }
-    printf 'push|%s||%s|%s\n' "$how" "$dated" "$url"
+    push_lines "$how" "$url" <<<"$dated"
   done <<<"$refs"
+}
+
+# What worked_jq gives, as a "push|how||epoch|date|url" line for each push, and "more|how||epoch|more|url" when there may be pushes before that time.
+push_lines() {
+  awk -v how="$1" -v url="$2" 'NF { print (/[|]more$/ ? "more" : "push") "|" how "||" $0 "|" url }'
 }
 
 # The branch a link calls $1, with its escapes read. Fails when Git allows no such name.
@@ -932,7 +939,7 @@ issue_events() {
         printf 'unread|||0||\n'; seen+="old $ref"$'\n'; continue
       }
       [ -n "$dated" ] || { seen+="old $ref"$'\n'; continue; }
-      printf 'push|branch||%s|https://github.com/%s/tree/%s\n' "$dated" "$name" "$ref"
+      push_lines branch "https://github.com/$name/tree/$ref" <<<"$dated"
       if [ $((now - ${dated%%|*})) -le "$claim_lapse_seconds" ]; then seen+="live $ref"$'\n'; break; fi
       seen+="old $ref"$'\n'
     done
@@ -960,7 +967,7 @@ waits_until() {
 # it. A wait doesn't change who holds it, only until when that claim is live: do_claim posts no other claim meanwhile, and
 # a comment shows only what it says now, so nobody could tell later whether a wait ran then. A claim is handed on only by the session that holds it then. Any other claim counts for nothing, so when two sessions claim together only the first has the issue. A push never
 # decides who holds it, because a pull request's head commit keeps only the date of its last push. Its last sign of life is
-# the latest of: the claim, a push after it, and the time the claim says it waits until, which can be still to come. Other comments never count. Prints nothing when no claim stands,
+# the latest of: the claim, a push after it that came while it still stood, and the time the claim says it waits until, which can be still to come. Once it has lapsed, only a claim brings it back, never a push. Other comments never count. Prints nothing when no claim stands,
 # else "live|session|claimed_at|claim_url|last_activity", or the same with "lapsed" when the last sign is over the lapse,
 # or "unknown" when it looks lapsed but the pushes could not be read. Given a session too, it prints instead the links of that
 # session's claims that came second and that it hasn't released, one a line. With a fourth argument, a free issue gives
@@ -972,7 +979,7 @@ waits_until() {
 # the lapse after the one before it is for another worker, because --handing-out posts none while the claim before it stands.
 claim_status() {
   local now=$1 lapse=$2 second=${3:-} include_release=${4:-} kind sess from epoch iso url events waiting begun="" says="" held=""
-  local first="" hs="" hep="" hiso="" hurl="" hurls="" wait_ep wait_iso last_ep last_iso claim_state lost="" released=""
+  local first="" hs="" hep="" hiso="" hurl="" hurls="" wait_ep wait_iso last_ep last_iso ends maybe claim_state lost="" released=""
   events=$(cat)
   waiting=$'\n'$(awk -F'|' '$1 == "handing" { print $2 "|" $6 }' <<<"$events")$'\n'
   while IFS='|' read -r kind sess from epoch iso url; do
@@ -1005,14 +1012,29 @@ claim_status() {
     printf '%s|%s|%s\n' "$says" "$begun" "$first"
     return 0
   fi
-  last_ep=$hep; last_iso=$hiso
-  while IFS='|' read -r kind _ _ epoch iso _; do
-    if [ "$kind" = push ] && [ "$epoch" -gt "$last_ep" ]; then last_ep=$epoch; last_iso=$iso; fi
-  done <<<"$events"
   IFS='|' read -r wait_ep wait_iso <<<"$(waits_until "$hs" "$hurls" <<<"$events")"
+  # A push counts only while the claim stands. One that comes after it has run out is often somebody else's, such as a worker who took the pull
+  # request and then reads its own push as the old claim being alive. Every agent pushes with the same login, so nothing else tells them apart.
+  # Pushes that weren't listed may fill a gap. So when the claim would be live if they did, that's unknown.
+  ends=$hep; [ "${wait_ep:-0}" -le "$ends" ] || ends=$wait_ep
+  IFS='|' read -r last_ep last_iso maybe <<<"$(awk -F'|' '$1 == "push" || $1 == "more"' <<<"$events" | sort -t'|' -k4,4n |
+    awk -F'|' -v from="$hep" -v iso="$hiso" -v ends="$ends" -v lapse="$lapse" -v now="$now" '
+      $1 == "more" { if ($4 + 0 > more) more = $4 + 0; next }
+      $4 + 0 > from + 0 { at[++n] = $4 + 0; when[n] = $5 }
+      END {
+        last = from; ends += 0
+        for (i = 1; i <= n; i++) {
+          if (at[i] - ends > lapse && !jumped && more > ends) { jumped = 1; ends = more }
+          if (at[i] - ends > lapse) break
+          if (!jumped) { last = at[i]; iso = when[i] }
+          if (at[i] > ends) ends = at[i]
+        }
+        print last "|" iso "|" (jumped && now - ends <= lapse ? 1 : "")
+      }')"
   if [ "${wait_ep:-0}" -gt "$last_ep" ]; then last_ep=$wait_ep; last_iso=$wait_iso; fi
   if [ $((now - last_ep)) -le "$lapse" ]; then claim_state=live
   elif printf '%s\n' "$events" | grep '^unread|' >/dev/null; then claim_state=unknown
+  elif [ -n "$maybe" ]; then claim_state=unknown
   else claim_state=lapsed; fi
   printf '%s|%s|%s|%s|%s\n' "$claim_state" "$hs" "$hiso" "$hurl" "$last_iso"
 }
@@ -1804,7 +1826,7 @@ unassign_for() {
 still_theirs() {
   local name=$1 n=$2 session=$3 holder=${judged#*|}
   unassign_for "$name" "$n" "$session" "$5"
-  if [ "${judged%%|*}" = lapsed ]; then say "$holder's claim on #$n is live again: it has been active since this run found it lapsed, so $4."
+  if [ "${judged%%|*}" = lapsed ]; then say "$holder's claim on #$n is live again: GitHub now shows a push this run hadn't seen, so $4."
   else say "$holder's worker may have started on #$n since this run looked, so $4."; fi
   say "Coordinate with that session, or, once you know it has stopped, take the issue over: gh ouro-pr claim https://github.com/$name/issues/$n --as $session${handing_out:+ --handing-out} --take-over \"<reason>\" --from $holder"
   exit 1

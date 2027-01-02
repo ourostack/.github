@@ -655,10 +655,14 @@ expect 1 "a release neither takes" nogit a release "$ISSUE" "nothing was started
 has "isn't called done" "GitHub refused the comment on #7, so it was not released. Run the same command again."
 
 # status and claim agree on who has a pull request: pull request 8 names it, and a push there keeps a claim live.
+pushed_at() { # pushed_at <minutes ago>: the branch's last push, and for a recent one the push that kept b's claim standing until then
+  local ago
+  for ago in "$1" $([ "$1" -ge 90 ] || echo 95); do jq -nr --argjson at $((NOW - ago * 60)) '"\($at)|\($at | todateiso8601)"'; done >"$work/stub/pushed-at"
+}
 pull_claim() { # pull_claim <minutes since that push>
   new_issue; : >"$work/stub/is-pull"; in_comment "$(claimed b)" 180
   echo '[{"body": "Refs #7", "html_url": "https://github.com/ourostack/example/pull/8", "head": {"ref": "fix", "repo": {"full_name": "ourostack/example"}}}]' >"$work/stub/open-pulls"
-  jq -nr --argjson at $((NOW - $1 * 60)) '"\($at)|\($at | todateiso8601)"' >"$work/stub/pushed-at"
+  pushed_at "$1"
 }
 pull_status() { ouro "" status "$ISSUE" >"$work/out" 2>&1; }
 pull_claim 10; pull_status
@@ -1045,7 +1049,7 @@ NOW=1800000000
 own_push() { # own_push <minutes since the push> <number of the open pull request> [its body]: b claimed 7 three hours ago
   new_issue; in_ref "$(claimed b)" 180
   jq -n --arg n "$2" --arg body "${3:-Fixes #5}" '[{html_url: "https://github.com/ourostack/example/pull/\($n)", body: $body, head: {ref: "fix", repo: {full_name: "ourostack/example"}}}]' >"$work/stub/open-pulls"
-  jq -nr --argjson at $((NOW - $1 * 60)) '"\($at)|\($at | todateiso8601)"' >"$work/stub/pushed-at"
+  pushed_at "$1"
 }
 own_push 10 7
 same "a push to the claimed pull request itself keeps the claim" "claimed b since 2027-01-15T05:00:00Z last-activity 2027-01-15T07:50:00Z" "$(ouro "" status "$ISSUE" 2>/dev/null | cut -d' ' -f1-4,7-)"
@@ -1055,12 +1059,12 @@ same "an old push doesn't" "lapsed b" "$(standing)"
 expect 0 "so another session gets it" ouro a claim "$ISSUE"
 # A push that lands after that read and before the claim goes up keeps it b's. It shows only in the branch's activity, whatever the branch
 # points at then, and once a claim was in git nobody could tell it came first (#1428). The second list of comments is the look just before the push.
-own_push 170 7; jq -n --arg at "$(jq -nr "$NOW | todateiso8601")" '[{activity_type: "force_push", timestamp: $at}]' >"$work/stub/later-activity"
+own_push 170 7; jq -n --arg at "$(jq -nr "$NOW - 3600 | todateiso8601")" '[{activity_type: "force_push", timestamp: $at}]' >"$work/stub/later-activity"
 echo 'echo $(($(cat "$STUB_DIR/lists" 2>/dev/null || echo 0) + 1)) >"$STUB_DIR/lists"; [ "$(cat "$STUB_DIR/lists")" != 2 ] || mv "$STUB_DIR/later-activity" "$STUB_DIR/activity"' >"$work/stub/on-list"
 expect 1 "nor when b pushes while it claims" ouro a claim "$ISSUE"
 same "which keeps nothing in git" 1 "$(commits)"
-has "and says why" "b's claim on #7 is live again: it has been active since this run found it lapsed, so nothing was claimed."
-same "so b's push stays its last sign of life" "claimed b since 2027-01-15T05:00:00Z last-activity 2027-01-15T08:00:00Z" "$(ouro "" status "$ISSUE" 2>/dev/null | cut -d' ' -f1-4,7-)"
+has "and says why" "b's claim on #7 is live again: GitHub now shows a push this run hadn't seen, so nothing was claimed."
+same "so b's push stays its last sign of life" "claimed b since 2027-01-15T05:00:00Z last-activity 2027-01-15T07:00:00Z" "$(ouro "" status "$ISSUE" 2>/dev/null | cut -d' ' -f1-4,7-)"
 # The merge keeper updates open pull requests by itself, so its push is no sign of life. Whoever pushed before or after it still counts (#1456).
 pushes() { # pushes <who> <minutes ago> ...: the branch's pushes, newest first
   while [ $# -gt 0 ]; do jq -nc --arg who "$1" --argjson at $((NOW - $2 * 60)) '{activity_type: "push", timestamp: ($at | todateiso8601), actor: {login: $who}}'; shift 2; done | jq -s . >"$work/stub/activity"
@@ -1068,11 +1072,11 @@ pushes() { # pushes <who> <minutes ago> ...: the branch's pushes, newest first
 keeper="ouro-merge-keeper[bot]"
 own_push 10 7; pushes "$keeper" 10 alice 170
 same "a push by the merge keeper keeps nobody's claim" "lapsed b since 2027-01-15T05:00:00Z last-activity 2027-01-15T05:10:00Z" "$(ouro "" status "$ISSUE" 2>/dev/null | cut -d' ' -f1-4,7-)"
-pushes "$keeper" 10 alice 20
+pushes "$keeper" 10 alice 20 alice 95
 same "one by anybody else still does, before the keeper's" "claimed b since 2027-01-15T05:00:00Z last-activity 2027-01-15T07:40:00Z" "$(ouro "" status "$ISSUE" 2>/dev/null | cut -d' ' -f1-4,7-)"
 pushes "$keeper" 10
 same "nor does one that is all there is" "lapsed b" "$(standing)"
-pushes alice 10 "$keeper" 20
+pushes alice 10 "$keeper" 20 alice 95
 same "or after it" "claimed b since 2027-01-15T05:00:00Z last-activity 2027-01-15T07:50:00Z" "$(ouro "" status "$ISSUE" 2>/dev/null | cut -d' ' -f1-4,7-)"
 # shellcheck disable=SC2046 # a word each
 pushes $(for i in $(seq 100); do echo "$keeper $i"; done)
@@ -1080,14 +1084,36 @@ expect 1 "when the keeper made every push that was read, status doesn't say the 
 same "but that it's unknown" 1 "$(grep -c 'has lapsed is unknown' "$work/out")"
 pushes "$keeper" 10 alice 170
 expect 0 "and a claim with only the keeper's push since goes to another session" ouro a claim "$ISSUE"
+# Once a claim has run out it stays run out until somebody claims again. A box that took a pull request whose issue's claim had run out a day before pushed
+# to it, and its own push then made that claim look alive, so it stopped.
+own_push 170 7; pushes alice 1
+same "a push after a claim ran out doesn't bring it back" "lapsed b since 2027-01-15T05:00:00Z last-activity 2027-01-15T05:00:00Z" "$(ouro "" status "$ISSUE" 2>/dev/null | cut -d' ' -f1-4,7-)"
+expect 0 "so another session gets it" ouro a claim "$ISSUE"
+new_issue; in_ref "$(claimed b)" 1620; echo '[{"body": "Fixes #7", "html_url": "https://github.com/ourostack/example/pull/8", "head": {"ref": "fix", "repo": {"full_name": "ourostack/example"}}}]' >"$work/stub/open-pulls"
+pushes box 1 box 30 alice 1560 alice 1610
+same "nor do several, a day later" "lapsed b last-activity 2027-01-14T06:00:00Z" "$(ouro "" status "$ISSUE" 2>/dev/null | cut -d' ' -f1,2,7-)"
+in_ref "$(claimed b)" 40
+same "a claim does, and then pushes count again" "claimed b last-activity 2027-01-15T07:59:00Z" "$(ouro "" status "$ISSUE" 2>/dev/null | cut -d' ' -f1,2,7-)"
+own_push 170 7; pushes alice 1 alice 60
+same "a push to the second while it stands counts, and so does what follows" "claimed b" "$(standing)"
+pushes alice 1 alice 61 # 119 minutes after the claim, then an hour
+same "as does one a minute before" "claimed b" "$(standing)"
+pushes alice 1 alice 59
+same "but not one a minute late" "lapsed b" "$(standing)"
+# shellcheck disable=SC2046 # a word each
+pushes $(for i in $(seq 1 100); do echo "alice $(((i + 1) / 2))"; done)
+expect 1 "when older pushes that weren't listed may have kept it, status doesn't say it lapsed" ouro "" status "$ISSUE"
+# shellcheck disable=SC2046 # a word each
+new_issue; in_ref "$(claimed b)" 1620; echo '[{"body": "Fixes #7", "html_url": "https://github.com/ourostack/example/pull/8", "head": {"ref": "fix", "repo": {"full_name": "ourostack/example"}}}]' >"$work/stub/open-pulls"; pushes $(for i in $(seq 1 100); do echo "alice $((300 + i))"; done)
+same "but it has when the newest is too old anyway" "lapsed b" "$(standing)"
 # GitHub can show such a push only after that last look, as it takes the claim. One more look after finds it, and the claim is taken back,
 # in git as in a comment, whether the push was to the pull request or to a branch linked on the issue (#1458).
 linked_branch() { # b claimed 7 three hours ago and linked a branch, last pushed to 170 minutes ago
   new_issue; in_ref "$(claimed b)" 180; in_comment "Its branch: https://github.com/ourostack/example/tree/lane" 179; echo '[]' >"$work/stub/open-pulls"
   jq -nr --argjson at $((NOW - 170 * 60)) '"\($at)|\($at | todateiso8601)"' >"$work/stub/pushed-at"
 }
-shows_as_taken() { # shows_as_taken <git or comment>: a force-push to every branch, now, that GitHub shows just before it takes the next claim kept there
-  jq -n --arg at "$(jq -nr "$NOW | todateiso8601")" '[{activity_type: "force_push", timestamp: $at}]' >"$work/stub/later-activity"
+shows_as_taken() { # shows_as_taken <git or comment>: a force-push to every branch, an hour ago, that GitHub shows just before it takes the next claim kept there
+  jq -n --arg at "$(jq -nr "$NOW - 3600 | todateiso8601")" '[{activity_type: "force_push", timestamp: $at}]' >"$work/stub/later-activity"
   echo "mv '$work/stub/later-activity' '$work/stub/activity'" >"$work/stub/$([ "$1" = git ] && echo meanwhile || echo on-post)"
 }
 for where in pull branch; do
@@ -1100,7 +1126,7 @@ for where in pull branch; do
     if [ "$where" = pull ]; then own_push 170 7; else linked_branch; fi
     shows_as_taken "$kept"
     expect 1 "but not when its $where gets a push GitHub shows just before it keeps the claim in a $kept" "$run" a claim "$ISSUE"
-    has "and says why" "b's claim on #7 is live again: it has been active since this run found it lapsed, so your claim was taken back, and b still has it."
+    has "and says why" "b's claim on #7 is live again: GitHub now shows a push this run hadn't seen, so your claim was taken back, and b still has it."
     same "b keeps it" "claimed b" "$(standing)"
     same "with a's claim taken back" "$([ "$kept" = git ] && echo 3 || echo 1) $before" "$(commits) $(comments)"
   done
@@ -1152,13 +1178,13 @@ PULL=https://github.com/ourostack/example/pull/7
 claim_answer() { ouro "" status "$@" 2>/dev/null; }
 as_issue() { rm -f "$work/stub/is-pull"; ouro "" status "$ISSUE" 2>/dev/null; }
 own_push 170 7; open_pull
-same "a lapsed claim on a pull request, with its own push as the last sign of life" "ouro-claim-reader 3
+same "a lapsed claim on a pull request, with its own push as the last sign of life" "ouro-claim-reader 4
 lapsed b since 2027-01-15T05:00:00Z comment https://github.com/ourostack/example/commit/$(tip) last-activity 2027-01-15T05:10:00Z" "$(claim_answer "$ISSUE" --claim)"
 same "is the line the same claim gets on an issue" "$(as_issue)" "$(: >"$work/stub/is-pull"; claim_answer "$ISSUE" --claim | sed 1d)"
 same "from its pull request link too" "$(claim_answer "$ISSUE" --claim)" "$(claim_answer "$PULL" --claim)"
 same "and with --claim first" "$(claim_answer "$ISSUE" --claim)" "$(claim_answer --claim "$PULL")"
 own_push 10 7; open_pull
-same "a live one" "ouro-claim-reader 3
+same "a live one" "ouro-claim-reader 4
 claimed b since 2027-01-15T05:00:00Z comment https://github.com/ourostack/example/commit/$(tip) last-activity 2027-01-15T07:50:00Z" "$(claim_answer "$PULL" --claim)"
 expect 0 "without --claim, status on it still says how it merges" ouro "" status "$PULL"
 same "and no line for programs" "0 1" "$(grep -c 'ouro-claim-reader\|last-activity' "$work/out") $(grep -c 'is set to merge once green' "$work/out")"
@@ -1168,10 +1194,10 @@ same "and prints nothing for programs" "" "$(claim_answer "$PULL" --claim)"
 new_issue; open_pull; in_ref "$(claimed b)" 5; echo git/ref/ouro-claims >"$work/stub/refuse"
 expect 1 "when its claims can't be read, it fails" nogit "" status "$PULL" --claim
 echo closed >"$work/stub/state"
-same "a closed one is closed" "ouro-claim-reader 3
+same "a closed one is closed" "ouro-claim-reader 4
 closed ourostack/example#7" "$(claim_answer "$PULL" --claim)"
 new_issue; open_pull
-same "one nobody claimed is free" "ouro-claim-reader 3
+same "one nobody claimed is free" "ouro-claim-reader 4
 free no-release" "$(claim_answer "$PULL" --claim)"
 new_issue; expect 2 "--claim needs an issue or pull request" ouro "" status main --claim
 

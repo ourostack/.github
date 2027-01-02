@@ -198,11 +198,25 @@ export function waitOn(comments) {
   return { until: until[1], why: short(why), moves: times.size - 1 };
 }
 
-// One line for the board. `pushedAt(issue)` gives the newest push to an open pull request for the issue, or to a branch
-// linked on it, or null. `unread(issue)` says whether some of those couldn't be read: then a claim that looks lapsed may be live.
+// A claim's last sign of life. A push counts only while the claim stands, as in claim_status in tools/ouro-pr/ouro-pr.sh: one that comes after it has
+// run out is often somebody else's, and only a claim brings it back. `unknown` when it would be live if pushes that weren't listed fill a gap.
+export function lastActive(claim, pushes = [], now = Infinity) {
+  let at = claim.at, ends = Math.max(at, claim.wait ? claim.wait.until + claim.wait.grace - LAPSE : 0), jumped = false;
+  const more = Math.max(...pushes.filter((p) => p.more).map((p) => p.at));
+  for (const push of pushes.filter((p) => !p.more && p.at > claim.at).sort((a, b) => a.at - b.at)) {
+    if (push.at - ends > LAPSE && !jumped && more > ends) [jumped, ends] = [true, more];
+    if (push.at - ends > LAPSE) break;
+    if (!jumped) at = push.at;
+    ends = Math.max(ends, push.at);
+  }
+  return { at, unknown: jumped && now - ends <= LAPSE };
+}
+
+// One line for the board. `pushedAt(issue)` gives the pushes to open pull requests for the issue, and to branches
+// linked on it, as { at } in milliseconds, with { at, more: true } when there may be some before that. `unread(issue)` says whether some of those couldn't be read: then a claim that looks lapsed may be live.
 // A main can be red for several faults, each with its own issue, and whoever has one of them doesn't have the others (on
 // 31 December that hid one for over an hour). So an issue nobody has is named first, unless its last holder is on another.
-export function whoHas(issues, now, pushedAt = () => null, unread = () => false) {
+export function whoHas(issues, now, pushedAt = () => [], unread = () => false) {
   const free = [], has = [], maybe = [], waits = [];
   for (const issue of issues) {
     const link = `[#${issue.number}](${issue.url})`;
@@ -215,8 +229,9 @@ export function whoHas(issues, now, pushedAt = () => null, unread = () => false)
       held(`, ${claim.wait.until > Date.parse(now) ? "waiting until" : "and was to look again by"} ${when} UTC: ${link}. ${short(plain(claim.wait.why))}`);
       continue;
     }
-    if (claim && Date.parse(now) - Math.max(claim.at, Date.parse(pushedAt(issue) ?? 0)) <= LAPSE) { held(`: ${link}`); continue; }
-    if (claim && unread(issue)) { maybe.push(claim.session); continue; }
+    const active = claim && lastActive(claim, pushedAt(issue) ?? [], Date.parse(now));
+    if (claim && Date.parse(now) - active.at <= LAPSE) { held(`: ${link}`); continue; }
+    if (claim && (active.unknown || unread(issue))) { maybe.push(claim.session); continue; }
     // A claim's own time keeps only the claim, and that is judged above.
     const wait = waitOn(comments.filter((c) => !claimMarks(unfenced(c.body)).some(([, release]) => !release)));
     const why = !wait ? null : Date.parse(wait.until) <= Date.parse(now) ? ". Its wait ran out" : wait.moves > 1 && !comments.some((c) => NO_USE.test(c.body)) ? `. Its wait was moved ${wait.moves} times` : "";
@@ -253,10 +268,11 @@ export async function findOwners(mains, prs, now, run, rest, log = console.error
       const active = async (number, repo, ref) => {
         try {
           const all = await rest(`/repos/${repo}/activity?ref=${encodeURIComponent(`refs/heads/${ref}`)}&per_page=100`);
-          const at = all.find((a) => a.activity_type !== "branch_deletion" && a.actor?.login !== KEEPER)?.timestamp;
-          if (!at && all.length >= 100) throw new Error("the merge keeper made all of the newest 100");
-          if (at && !(pushes.get(number) > at)) pushes.set(number, at);
-          return at;
+          const at = all.filter((a) => a.activity_type !== "branch_deletion" && a.actor?.login !== KEEPER).map((a) => a.timestamp);
+          if (!at.length && all.length >= 100) throw new Error("the merge keeper made all of the newest 100");
+          const more = all.length >= 100 ? [{ at: Date.parse(all.at(-1).timestamp), more: true }] : [];
+          pushes.set(number, [...(pushes.get(number) ?? []), ...at.map((time) => ({ at: Date.parse(time) })), ...more]);
+          return at[0];
         } catch (err) {
           log(`could not read the pushes to ${ref} for ${full}#${number}: ${err.message}`);
           unread.add(number);
@@ -293,7 +309,7 @@ export async function findOwners(mains, prs, now, run, rest, log = console.error
         }
         // Linked branches are read only for a claim that would otherwise have lapsed.
         const claim = claimOn(said, ended, own);
-        if (!claim || Date.parse(now) - Math.max(claim.at, claim.wait ? claim.wait.until + claim.wait.grace - LAPSE : 0, Date.parse(pushes.get(number) ?? 0)) <= LAPSE) continue;
+        if (!claim || Date.parse(now) - Math.max(claim.at, claim.wait ? claim.wait.until + claim.wait.grace - LAPSE : 0, lastActive(claim, pushes.get(number)).at) <= LAPSE) continue;
         const seen = new Map(), permissions = new Map(), links = [];
         for (const comment of comments) {
           const found = linkedBranches([comment], claim.since, full);
