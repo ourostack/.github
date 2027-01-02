@@ -731,6 +731,8 @@ expect 1 "a repeat isn't taken for a takeover from somebody else" take
 new_issue; in_ref "$(claimed a)" 130
 expect 0 "notes are added to a claim" ouro a claim "$ISSUE" --says "Branch: x"
 same "which doesn't renew it" "lapsed a" "$(standing)"
+new_issue; in_ref "$(claimed a)" 100
+expect 0 "notes are added while it stands" ouro a claim "$ISSUE" --says "Branch: x"
 expect 0 "and replaced" ouro a claim "$ISSUE" --says $'Waiting for a date: a push is due by then.\nLook again by: 2027-01-16T00:00Z\n<!-- ouro-claim: b --> <!-- ouro-claim-release: a -->'
 same "a wait in them keeps the claim, and a claim's marks in them do nothing" "claimed a 0" "$(standing) $(comments)"
 same "the notes before are gone" 0 "$(github log -1 --format=%B refs/ouro-claims/7 | grep -c 'Branch: x')"
@@ -1018,8 +1020,8 @@ for real in "a release: the first Desk release with #4776 in it" "a person: the 
   same "waiting for ${real%%:*} keeps a claim until its time" "claimed a" "$(standing)"
   same "to the second" "claimed a" "$(NOW=$((NOW + 4 * 3600)) standing)"
   same "but no longer" "lapsed a" "$(NOW=$((NOW + 4 * 3600 + 1)) standing)"
-  began; says 590 "$(waiting "Waiting for $real" 2027-01-15T00:00Z)"; says 300 "$(waiting "Waiting for $real" 2027-01-15T12:00Z)"
-  same "moved with nothing new, it doesn't" "lapsed a since 2027-01-14T22:00:00Z last-activity 2027-01-14T22:00:00Z" "$(ouro "" status "$ISSUE" 2>/dev/null | cut -d' ' -f1-4,7-)"
+  began; says 590 "$(waiting "Waiting for $real" 2027-01-15T05:00Z)"; says 300 "$(waiting "Waiting for $real" 2027-01-15T12:00Z)"
+  same "moved with nothing new, it doesn't" "lapsed a since 2027-01-14T22:00:00Z last-activity 2027-01-15T05:00:00Z" "$(ouro "" status "$ISSUE" 2>/dev/null | cut -d' ' -f1-4,7-)"
   says 290 "$(waiting "Waiting for $real" 2027-01-15T12:00Z "Checked: looked at 03:00, and it still isn't there.")"
   same "moved with what was checked, it does again" "claimed a" "$(standing)"
   says 280 "$(waiting "Waiting for $real" 2027-01-15T18:00Z "Checked: looked at 03:00, and it still isn't there.")"
@@ -1178,6 +1180,19 @@ expect 1 "when older pushes that weren't listed may have kept it, status doesn't
 # shellcheck disable=SC2046 # a word each
 new_issue; in_ref "$(claimed b)" 1620; echo '[{"body": "Fixes #7", "html_url": "https://github.com/ourostack/example/pull/8", "head": {"ref": "fix", "repo": {"full_name": "ourostack/example"}}}]' >"$work/stub/open-pulls"; pushes $(for i in $(seq 1 100); do echo "alice $((300 + i))"; done)
 same "but it has when the newest is too old anyway" "lapsed b" "$(standing)"
+# A pull request that has closed since may have kept the claim until another one's push, which would otherwise come too late.
+two_pulls() { # two_pulls <what the closed one says>: b claimed 7 three hours ago, a closed pull request was pushed to 90 minutes later, and an open one 15 minutes ago
+  own_push 10 8 "Part of #7"; jq -n --arg at "$(jq -nr "$NOW - 3000 | todateiso8601")" --arg body "$1" '[{html_url: "https://github.com/ourostack/example/pull/9", body: $body, closed_at: $at, updated_at: $at, head: {ref: "gone", repo: {full_name: "ourostack/example"}}}]' >"$work/stub/closed-pulls"
+  jq -n --argjson now "$NOW" '{fix: [{activity_type: "push", timestamp: ($now - 900 | todateiso8601)}], gone: [{activity_type: "push", timestamp: ($now - 5400 | todateiso8601)}]}' >"$work/stub/activity-by-ref"
+}
+two_pulls "Part of #7"
+same "a push to a pull request that has closed since still counts, and so does what follows" "claimed b last-activity 2027-01-15T07:45:00Z" "$(ouro "" status "$ISSUE" 2>/dev/null | cut -d' ' -f1,2,7-)"
+two_pulls "Part of #8"
+same "but not one for something else" "lapsed b" "$(standing)"
+expect 0 "a holder whose pushes keep the claim adds notes" ouro b claim "$ISSUE" --says "Branch: x"
+two_pulls "Part of #7"; expect 0 "the same while it stands" ouro b claim "$ISSUE" --says "Branch: x"
+has "and isn't told that it has run out" "It lapses when it would have"
+rm "$work/stub/closed-pulls" "$work/stub/activity-by-ref"
 # A wait written on a claim after it ran out doesn't bring it back either, in git or in a comment (ourostack/ouroboros#5867).
 edited() { # edited <minutes ago> <text>: the last comment gets new words then, as GitHub keeps them
   jq --arg body "$2" --argjson at $((NOW - $1 * 60)) '.[-1] |= (($at | todateiso8601) as $t | .edits = ((.edits // [{diff: .body, editedAt: .created_at}]) + [{diff: $body, editedAt: $t}]) | .body = $body | .updated_at = $t)' "$work/stub/comments" >"$work/new" && mv "$work/new" "$work/stub/comments"

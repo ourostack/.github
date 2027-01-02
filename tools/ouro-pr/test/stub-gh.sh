@@ -126,6 +126,7 @@ if [ -f "$STUB_DIR/pr" ]; then
   esac
 fi
 case "$*" in
+  "api repos/ourostack/example/pulls?state=closed"*) if [ -f "$STUB_DIR/closed-pulls" ]; then gh_jq "${@: -1}" "$STUB_DIR/closed-pulls"; fi ;;
   "api repos/"*"/git/ref/ouro-claims/"*) echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;
   "repo view "*"nameWithOwner,defaultBranchRef"*)
     if [ -f "$STUB_DIR/fork" ]; then

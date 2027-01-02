@@ -1910,7 +1910,7 @@ test("a dropped PR isn't offered while somebody is on it, it's on hold, or a box
 });
 
 test("a claim on its issue keeps it for as long as what it waits for, and no longer", (t) => {
-  // From 2 January 2027, 12:00 UTC, a wait ends at its time, or when the one thing it names ends.
+  // From 2 January 2027, 18:00 UTC, a wait ends at its time, or when the one thing it names ends.
   const now = "2027-01-04T12:00:00Z";
   const waits = (first, on, until, at) => writer(`Claimed by a: ${first}.\n\n${on}\nLook again by: ${until}Z\n\n<!-- ouro-claim: a -->`, at);
   const working = "building this now", inLine = "being handed to a worker, which has yet to say it has started";

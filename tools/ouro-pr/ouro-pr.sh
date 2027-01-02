@@ -918,6 +918,34 @@ branch_called() {
 # When they aren't read, a "linked" line says so, because the claim's last sign of life may then be later than the one given.
 # Given claim_events lines as $3, it uses those and reads only the pushes.
 issue_events() {
+  local events held now lapse=$claim_lapse_seconds
+  events=$(open_events "$@") || return 1
+  printf '%s\n' "$events"
+  now=$(now_epoch)
+  # Something too late to count would otherwise have kept it: a pull request closed since may have kept it until then, so those are read too.
+  [[ $(claim_status "$now" "$lapse" <<<"$events") == lapsed\|* ]] || return 0
+  awk -F'|' -v now="$now" -v lapse="$lapse" '$1 == "push" && $4 + lapse >= now + 0 || $1 == "waits" && $7 + 0 >= now + 0 { found = 1 } END { exit !found }' <<<"$events" || return 0
+  held=$(claim_status "$now" "$lapse" "" held <<<"$events")
+  closed_pr_pushes "$1" "$2" "$held" || { say "could not read the pushes to closed PRs that reference #$2."; printf 'unread|||0||\n'; }
+}
+
+# The pushes, as open_pr_pushes gives them, to pull requests closed since $3 that reference issue $2. A pull request's pushes came before it closed, so what
+# a full page leaves out is no newer than its last entry.
+closed_pr_pushes() {
+  local name=$1 n=$2 refs url head_repo ref dated issue
+  issue="(:[ \\t]*|[ \\t]+)((${name//./[.]})?#|https://github[.]com/${name//./[.]}/issues/)$n([^0-9]|\$)"
+  refs=$(gh api "repos/$name/pulls?state=closed&sort=updated&direction=desc&per_page=100" --jq '(if length == 100 then "more\t\(.[-1].updated_at | fromdateiso8601)" else empty end),
+    (.[] | select(.closed_at != null and (.closed_at | fromdateiso8601) >= '"$3"' and (.head.repo.full_name // "" | ascii_downcase) == ("'"$name"'" | ascii_downcase)
+      and ((.html_url | endswith("/pull/'"$n"'")) or ((.body // "") | test("(?i)\\b(close[sd]?|fix(e[sd])?|resolve[sd]?|refs|relates[ \\t]+to|part[ \\t]+of)'"$issue"'")))) | [.html_url, .head.repo.full_name, .head.ref] | @tsv)' 2>/dev/null </dev/null) || return 1
+  while IFS=$'\t' read -r url head_repo ref; do
+    [ -n "$url" ] || continue
+    if [ "$url" = more ]; then printf 'more|||%s|more|\n' "$head_repo"; continue; fi
+    dated=$(gh api --method GET "repos/$head_repo/activity" -f ref="refs/heads/$ref" -F per_page=100 --jq "$worked_jq" 2>/dev/null </dev/null) || return 1
+    push_lines closed "$url" <<<"$dated"
+  done <<<"$refs"
+}
+
+open_events() {
   local name=$1 n=$2 pushes events status now links names raw ref dated held main known seen author permission permissions="" eligible=""
   if [ $# -ge 3 ]; then events=$3; else events=$(claim_events "$name" "$n") || return 1; fi
   printf '%s\n' "$events"
@@ -1402,7 +1430,7 @@ find_saved_work() {
   IFS='|' read -r pr_state pr into <<<"$found"
   [ -z "$into" ] || into=", but only into the branch $into"
   # An open pull request for the issue that doesn't contain the commit: one that says it fixes the issue, or else one that mentions it.
-  IFS='|' read -r _ how _ _ _ other <<<"$(awk -F'|' '$1 ~ /^(push|more|unread|quiet)$/ && $2 != "branch" && $2 != "own" && $6 != "" { if ($2 == "fixes") { best = $0; exit } if (best == "") best = $0 } END { print best }' <<<"$events")"
+  IFS='|' read -r _ how _ _ _ other <<<"$(awk -F'|' '$1 ~ /^(push|more|unread|quiet)$/ && $2 != "branch" && $2 != "own" && $2 != "closed" && $6 != "" { if ($2 == "fixes") { best = $0; exit } if (best == "") best = $0 } END { print best }' <<<"$events")"
   if [ "$how" = fixes ]; then how="says it fixes"; else how=mentions; fi
   if [ -n "$release_at" ] && [ "$release_at" -gt "$dated" ] && [ "$left_at" != "$at" ]; then
     saved_note="Read $left_at first: it's newer than the saved commit. Saved work: $at ($link)."
@@ -1657,7 +1685,7 @@ say_on_claim() {
   done
   if [ "$dry" = 1 ]; then say "dry run: nothing was changed on #$n."; return 0; fi
   if [ -n "$left" ]; then say "your claim on #$n now says it: $posted. But the time it waited until is still in a comment, and counts until you take it out there:$left"; exit 1; fi
-  if [[ $(claim_status "$(now_epoch)" "$claim_lapse_seconds" <<<"$events") == lapsed\|* ]]; then
+  if [[ $(claim_status "$(now_epoch)" "$claim_lapse_seconds" <<<"$events") == lapsed\|* ]] && [[ $(issue_events "$name" "$n" "$events" 2>/dev/null | claim_status "$(now_epoch)" "$claim_lapse_seconds") == lapsed\|* ]]; then
     say "your claim on #$n now says it: $posted. But that claim has run out, and no text brings it back. If you're still on it, claim it again: gh ouro-pr claim https://github.com/$name/issues/$n --as $session"; return 0
   fi
   say "your claim on #$n now says it: $posted. It lapses when it would have."

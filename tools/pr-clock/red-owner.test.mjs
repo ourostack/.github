@@ -178,6 +178,20 @@ test("a wait keeps a claim only while it names one thing that can happen, and mo
   }
 });
 
+test("a pull request that has closed since may have kept the claim until a later push", async () => {
+  const push = (time) => ({ timestamp: `2026-12-27T${time}:00Z`, activity_type: "push", actor: { login: "alice" } });
+  const who = async (body, closed = "2026-12-27T03:10:00Z") => {
+    const m = main();
+    const held = async (query) => (query.includes("issue(number:26)") ? { repository: { issue: issue([claim("drain-1", "2026-12-27T01:00:00Z")]) } } : answers(query));
+    await findOwners([m], [{ repository: { nameWithOwner: "ourostack/x" }, headRepository: { nameWithOwner: "ourostack/x" }, headRefName: "fix/b", body: "Part of #26" }], NOW, held, inRef([], async (path) =>
+      path.includes("state=closed") ? [{ body, closed_at: closed, updated_at: closed, head: { ref: "fix/a", repo: { full_name: "ourostack/x" } } }] : [push(path.includes("fix%2Fa") ? "02:30" : "03:30")]), () => {});
+    return m.who;
+  };
+  assert.match(await who("Part of #26"), /has it/);
+  assert.match(await who("Part of #27"), /stopped/);
+  assert.match(await who("Part of #26", "2026-12-27T00:30:00Z"), /stopped/, "one that closed before the claim is somebody else's");
+});
+
 test("a wait written after a claim ran out doesn't bring it back", () => {
   const at = (time) => `2026-12-${time}:00Z`, body = claim("drain-1").body;
   const waits = (until) => `${body}\nBlocked: no report yet.\nLook again by: 2026-12-${until}Z`;

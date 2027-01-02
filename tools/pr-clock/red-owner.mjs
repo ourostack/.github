@@ -239,7 +239,8 @@ export function lastActive(claim, pushes = [], now = Infinity) {
     if (sign.wait && !(wait && wait.until + wait.grace >= sign.to)) wait = sign.wait;
     sure = Math.max(sure, sign.to);
   }
-  return { at, wait, live: now <= sure, unknown: now > sure && now <= may };
+  // `late`: something too late to count would otherwise have kept it.
+  return { at, wait, live: now <= sure, unknown: now > sure && now <= may, late: now > may && signs.some((sign) => sign.at > may && sign.to >= now) };
 }
 
 // One line for the board. `pushedAt(issue)` gives the pushes to open pull requests for the issue, and to branches
@@ -279,6 +280,12 @@ export function whoHas(issues, now, pushedAt = () => [], unread = () => false) {
 
 const KEEPER = "ouro-merge-keeper[bot]";
 const TEXT = "body createdAt updatedAt authorAssociation author{login} userContentEdits(first:100){totalCount nodes{diff editedAt}}";
+
+// The words and forms by which a pull request names an issue, as gh ouro-pr counts them (open_pr_pushes in tools/ouro-pr/ouro-pr.sh).
+const namesIssue = (full, number) => {
+  const repo = full.replaceAll(".", "\\.");
+  return new RegExp(`\\b(close[sd]?|fix(e[sd])?|resolve[sd]?|refs|relates[ \\t]+to|part[ \\t]+of)(:[ \\t]*|[ \\t]+)((${repo})?#|https://github\\.com/${repo}/issues/)${number}(?!\\d)`, "i");
+};
 
 // Reads the issues about each public red main, and leaves the answer on it as `who`. `rest` reads a REST path. A main
 // whose issues can't be read says so: that isn't the same as nobody.
@@ -330,10 +337,7 @@ export async function findOwners(mains, prs, now, run, rest, log = console.error
           }
         }
         issues.push({ ...issue, ended, own, comments: { nodes: comments } });
-        const repo = full.replaceAll(".", "\\.");
-        // The words and forms gh ouro-pr counts (open_pr_pushes in tools/ouro-pr/ouro-pr.sh).
-        const names = new RegExp(`\\b(close[sd]?|fix(e[sd])?|resolve[sd]?|refs|relates[ \\t]+to|part[ \\t]+of)(:[ \\t]*|[ \\t]+)((${repo})?#|https://github\\.com/${repo}/issues/)${number}(?!\\d)`, "i");
-        for (const pr of prs.filter((p) => p.repository?.nameWithOwner === full && p.headRepository?.nameWithOwner?.toLowerCase() === full.toLowerCase() && names.test(p.body ?? ""))) {
+        for (const pr of prs.filter((p) => p.repository?.nameWithOwner === full && p.headRepository?.nameWithOwner?.toLowerCase() === full.toLowerCase() && namesIssue(full, number).test(p.body ?? ""))) {
           await active(number, pr.headRepository.nameWithOwner, pr.headRefName);
         }
         // Linked branches are read only for a claim that would otherwise have lapsed.
@@ -366,6 +370,21 @@ export async function findOwners(mains, prs, now, run, rest, log = console.error
             if (!seen.has(ref)) seen.set(ref, await active(number, full, ref));
             if (seen.get(ref) && recent(seen.get(ref))) break;
           }
+        }
+      }
+      // A pull request that has closed since may have kept such a claim until then. Its pushes came before it closed, so what a full page leaves out is no newer than its last entry.
+      for (const { number, comments, ended, own, ...issue } of issues) {
+        const claim = claimOn([issue, ...comments.nodes].filter(mayDecide).map((c) => ({ ...c, body: c.body ?? "" })), ended, own);
+        if (!claim || !lastActive(claim, pushes.get(number), Date.parse(now)).late) continue;
+        try {
+          const closed = await rest(`/repos/${full}/pulls?state=closed&sort=updated&direction=desc&per_page=100`);
+          if (closed.length >= 100) pushes.set(number, [...(pushes.get(number) ?? []), { at: Date.parse(closed.at(-1).updated_at), more: true }]);
+          for (const pull of closed.filter((p) => Date.parse(p.closed_at) >= claim.since && p.head?.repo?.full_name?.toLowerCase() === full.toLowerCase() && namesIssue(full, number).test(p.body ?? ""))) {
+            await active(number, full, pull.head.ref);
+          }
+        } catch (err) {
+          log(`could not read the closed pull requests for ${full}#${number}: ${err.message}`);
+          unread.add(number);
         }
       }
       main.who = whoHas(issues, now, (issue) => pushes.get(issue.number), (issue) => unread.has(issue.number));

@@ -116,7 +116,7 @@ same "a dot in the repository name is a dot, not any character" "3 " "$(printf '
 sha=0123456789abcdef0123456789abcdef01234567
 # gh runs this filter in an engine that refuses a look ahead or behind, and the real jq used here takes both.
 same "the comments' filter uses only what gh's own jq can read" 0 "$(grep -cE '\(\?(=|!|<=|<!)' <<<"$(lib eval 'printf "%s" "$comment_jq"')")"
-events_of() { jq -r "$(lib eval 'printf "%s" "$comment_jq"')"; }
+events_of() { jq -r "$(lib eval 'printf "%s" "$comment_jq"')" | awk -F'|' '$1 != "said"'; } # without what its texts said, which the waits below cover
 ready_comment() { # ready_comment <author association> <body> [login]
   printf '[{"body":"%s","created_at":"2027-01-15T05:00:00Z","updated_at":"2027-01-15T07:50:00Z","html_url":"u","author_association":"%s","user":{"login":"%s"}}]' "$2" "$1" "${3:-alice}"
 }
@@ -426,7 +426,7 @@ check "a passer-by's fork push does not renew the claim" outputs "lapsed session
 check "the fork's activity is not requested" lacks "repos/visitor/example/activity"
 rm -f "$work/stub/open-pulls"
 listed() { open_pull 4 "$2" | jq -s . >"$work/stub/open-pulls"; STUB_DIR="$work/stub" PATH="$work/bin:$PATH" lib open_pr_pushes ourostack/example "$1"; }
-stub ""; pushed_at "$RECENT|$RECENT_ISO" "$MID|$MID_ISO"
+stub ""; pushed_at "$RECENT|$RECENT_ISO"
 same "Part of #104 is no sign of life on #10" "" "$(listed 10 "Part of #104")"
 same "and Part of #10 is one, which fixes nothing" "push|||$RECENT|$RECENT_ISO|https://github.com/ourostack/example/pull/4" "$(listed 10 "Part of #10")"
 rm -f "$work/stub/open-pulls"

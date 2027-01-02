@@ -1628,7 +1628,7 @@ function isTalkedOver(pr, said, from, now, kept) {
   return !left || isTalkedOf(said.filter((comment) => !isTheirs(comment, left)), from, now);
 }
 
-const ISSUE_COMMENTS = `query($owner:String!,$name:String!,$n:Int!){repository(owner:$owner,name:$name){issue(number:$n){comments(last:100){nodes{body createdAt updatedAt authorAssociation author{login}}}}}}`;
+const ISSUE_COMMENTS = `query($owner:String!,$name:String!,$n:Int!){repository(owner:$owner,name:$name){issue(number:$n){comments(last:100){nodes{body createdAt updatedAt authorAssociation author{login} userContentEdits(first:100){totalCount nodes{diff editedAt}}}}}}}`;
 const ISSUE_STATE = `query($owner:String!,$name:String!,$n:Int!){repository(owner:$owner,name:$name){issueOrPullRequest(number:$n){... on Issue{state} ... on PullRequest{state}}}}`;
 const MENTIONS = `query($id:ID!){node(id:$id){... on PullRequest{timelineItems(last:100,itemTypes:[CROSS_REFERENCED_EVENT]){nodes{... on CrossReferencedEvent{source{... on PullRequest{number state title body repository{nameWithOwner}}}}}}}}}`;
 const ISSUE_PRS = `query($owner:String!,$name:String!,$n:Int!){repository(owner:$owner,name:$name){issue(number:$n){timelineItems(last:100,itemTypes:[CROSS_REFERENCED_EVENT]){nodes{... on CrossReferencedEvent{source{... on PullRequest{number state body updatedAt repository{nameWithOwner}}}}}}}}}`;
@@ -1684,9 +1684,9 @@ function issueClaim(repo, n, pr, now, said, look) {
   const named = (number) => ["", repo.toLowerCase()].map((r) => thingKey({ kind: "issue", repo: r, number }));
   const claim = claimOn(said, undefined, named(n));
   if (!claim) return null;
-  const ended = new Map(named(pr).map((key) => [key, 0]));
+  const ended = new Map(), dropped = named(pr);
   for (const { thing } of claim.waits) {
-    if (!thing || ended.has(thingKey(thing)) || (!claim.unstarted && now - claim.at < SIGN_MS)) continue;
+    if (!thing || dropped.includes(thingKey(thing)) || ended.has(thingKey(thing)) || (!claim.unstarted && now - claim.at < SIGN_MS)) continue;
     try {
       const found = look(`/repos/${thing.repo || repo}/${thing.kind === "run" ? "actions/runs" : "issues"}/${thing.number}`);
       const end = thing.kind === "run" ? found.status === "completed" && found.updated_at : found.state === "closed" && found.closed_at;
@@ -1699,8 +1699,12 @@ function issueClaim(repo, n, pr, now, said, look) {
   }
   // For a worker still to start, two hours more count only when the wait went on after the claim, as in unstarted_since there.
   // So each wait is looked at, not only the one that lasts longest with them.
-  const stands = claimOn(said, ended, named(n)), sure = lastActive({ ...stands, signs: stands.signs.map((sign) => (sign.wait && stands.unstarted && sign.wait.until <= stands.at ? { ...sign, to: sign.wait.until } : sign)) }, [], now);
-  return { ...stands, waiting: sure.unknown || Boolean(sure.wait && now <= sure.wait.until + (stands.unstarted && sure.wait.until <= stands.at ? 0 : sure.wait.grace)) };
+  const stands = claimOn(said, ended, named(n)), early = (wait) => stands.unstarted && wait.until <= stands.at;
+  // `signs` begins with one for each of `waits`. What an earlier text said of the dropped PR still shows that the claim stood then.
+  const signs = stands.signs.filter((_, i) => !(stands.waits[i]?.thing && !stands.waits[i].next && dropped.includes(thingKey(stands.waits[i].thing))))
+    .map((sign) => (sign.wait && early(sign.wait) ? { ...sign, to: sign.wait.until } : sign));
+  const { unknown, wait } = lastActive({ ...stands, signs }, [], now);
+  return { ...stands, waiting: unknown || Boolean(wait && now <= wait.until + (early(wait) ? 0 : wait.grace)) };
 }
 
 // Whether its issue has a live claim, or another PR replaces it: neither shows on the PR.
