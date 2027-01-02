@@ -1,0 +1,25 @@
+ok   a wait in other words: Blocked by #12
+ok   a wait in other words: Waiting for PR #12
+ok   a wait in other words: Waiting for issue #12
+ok   a wait in other words: - Waiting for #12
+ok   a wait in other words: Waiting for #12's merge
+ok   a wait in other words: Waiting for https://github.com/ourostack/example/pull/12/changes
+ok   a wait in other words: Waiting for #12 now
+ok   a wait in other words: Blocked: see below.
+Waiting for #12
+ok   what it waited for ended 119 minutes ago
+ok   what it waited for ended 121 minutes ago
+ok   a later wait for something else doesn't count by itself
+ok   but what was written once it had run out brings nothing back
+ok   with what was checked it does
+ok   a claim says what it waits for
+ok   a later wait for something else is written
+ok   and its writer hears at once that it doesn't count
+ok   and which line to add
+ok   with that line
+ok   its writer hears nothing
+ok   an old wait until 07:00, changed since
+ok   an old wait until 07:00, changed since
+ok   an old wait until 05:00, changed since
+ok   an old wait until 05:00, changed since
+ok   an old wait that moved, with its first text unread, is never called over

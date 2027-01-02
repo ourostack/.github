@@ -1,0 +1,634 @@
+TAP version 13
+# Subtest: a live claim names the agent by its marker, never by the account
+ok 1 - a live claim names the agent by its marker, never by the account
+  ---
+  duration_ms: 4.400459
+  type: 'test'
+  ...
+# Subtest: a claim lapses two hours after its last push
+ok 2 - a claim lapses two hours after its last push
+  ---
+  duration_ms: 1.469292
+  type: 'test'
+  ...
+# Subtest: a claim is released by its own session, and taken over only by name or after it lapses
+ok 3 - a claim is released by its own session, and taken over only by name or after it lapses
+  ---
+  duration_ms: 0.356166
+  type: 'test'
+  ...
+# Subtest: a current wait says until when, what for and who looks
+ok 4 - a current wait says until when, what for and who looks
+  ---
+  duration_ms: 0.337709
+  type: 'test'
+  ...
+# Subtest: a wait whose time has passed is nobody's
+ok 5 - a wait whose time has passed is nobody's
+  ---
+  duration_ms: 0.131417
+  type: 'test'
+  ...
+# Subtest: a wait can be moved once, by an edit or a new comment, unless taking the change out wouldn't help
+ok 6 - a wait can be moved once, by an edit or a new comment, unless taking the change out wouldn't help
+  ---
+  duration_ms: 0.42225
+  type: 'test'
+  ...
+# Subtest: no issue is nobody's, and an issue without a claim or a wait is linked
+ok 7 - no issue is nobody's, and an issue without a claim or a wait is linked
+  ---
+  duration_ms: 0.080583
+  type: 'test'
+  ...
+# Subtest: whoever has one fault doesn't have the others: the issue nobody has comes first, whatever the order
+ok 8 - whoever has one fault doesn't have the others: the issue nobody has comes first, whatever the order
+  ---
+  duration_ms: 0.343209
+  type: 'test'
+  ...
+# Subtest: only somebody who can write to the repository can claim or hold it
+ok 9 - only somebody who can write to the repository can claim or hold it
+  ---
+  duration_ms: 0.261791
+  type: 'test'
+  ...
+# Subtest: claims kept as commits count beside the comments, in the order they were made (\#963)
+ok 10 - claims kept as commits count beside the comments, in the order they were made (\#963)
+  ---
+  duration_ms: 0.697416
+  type: 'test'
+  ...
+# Subtest: new text for a claim keeps the claim's own time, and the text before it is an edit
+ok 11 - new text for a claim keeps the claim's own time, and the text before it is an edit
+  ---
+  duration_ms: 0.867
+  type: 'test'
+  ...
+# Subtest: the issue is found by its title or its label
+ok 12 - the issue is found by its title or its label
+  ---
+  duration_ms: 0.194916
+  type: 'test'
+  ...
+# Subtest: it reads the issue and the pushes to its pull requests
+ok 13 - it reads the issue and the pushes to its pull requests
+  ---
+  duration_ms: 1.914542
+  type: 'test'
+  ...
+# Subtest: a wait keeps a claim only while it names one thing that can happen, and moves only with something new
+ok 14 - a wait keeps a claim only while it names one thing that can happen, and moves only with something new
+  ---
+  duration_ms: 13.140916
+  type: 'test'
+  ...
+# Subtest: a pull request that has closed since may have kept the claim
+ok 15 - a pull request that has closed since may have kept the claim
+  ---
+  duration_ms: 1.352333
+  type: 'test'
+  ...
+# Subtest: a branch linked in a claim or a comment still counts once the link is replaced or edited away
+ok 16 - a branch linked in a claim or a comment still counts once the link is replaced or edited away
+  ---
+  duration_ms: 1.587916
+  type: 'test'
+  ...
+# Subtest: a claim older than the last hundred comments still counts
+ok 17 - a claim older than the last hundred comments still counts
+  ---
+  duration_ms: 1.89625
+  type: 'test'
+  ...
+# Subtest: a pull request the claim named counts though its description doesn't name the issue
+ok 18 - a pull request the claim named counts though its description doesn't name the issue
+  ---
+  duration_ms: 2.710375
+  type: 'test'
+  ...
+# Subtest: a pull request whose description stopped naming the issue counts until then
+ok 19 - a pull request whose description stopped naming the issue counts until then
+  ---
+  duration_ms: 1.68125
+  type: 'test'
+  ...
+# Subtest: both readers here start the rule at the same time
+ok 20 - both readers here start the rule at the same time
+  ---
+  duration_ms: 3.392916
+  type: 'test'
+  ...
+# Subtest: a wait from before the rule keeps its time when something else in the text changes
+ok 21 - a wait from before the rule keeps its time when something else in the text changes
+  ---
+  duration_ms: 1.092833
+  type: 'test'
+  ...
+# Subtest: a wait written after a claim ran out doesn't bring it back
+ok 22 - a wait written after a claim ran out doesn't bring it back
+  ---
+  duration_ms: 0.839875
+  type: 'test'
+  ...
+# Subtest: a push by the merge keeper is no sign of life
+ok 23 - a push by the merge keeper is no sign of life
+  ---
+  duration_ms: 0.763
+  type: 'test'
+  ...
+# Subtest: it reads the claim that is kept as a commit, however many commits came after it
+ok 24 - it reads the claim that is kept as a commit, however many commits came after it
+  ---
+  duration_ms: 6.601125
+  type: 'test'
+  ...
+# Subtest: only a 404 or a 409 on the first page means no claim is kept as a commit
+ok 25 - only a 404 or a 409 on the first page means no claim is kept as a commit
+  ---
+  duration_ms: 0.973833
+  type: 'test'
+  ...
+# Subtest: a push to a pull request that is part of the issue, or relates to it, in any form, keeps the claim
+ok 26 - a push to a pull request that is part of the issue, or relates to it, in any form, keeps the claim
+  ---
+  duration_ms: 1.805459
+  type: 'test'
+  ...
+# Subtest: a passer-by's fork push does not keep a claim
+ok 27 - a passer-by's fork push does not keep a claim
+  ---
+  duration_ms: 0.219875
+  type: 'test'
+  ...
+# Subtest: a push to a branch linked since the claim keeps it, as gh ouro-pr reads it
+ok 28 - a push to a branch linked since the claim keeps it, as gh ouro-pr reads it
+  ---
+  duration_ms: 1.344584
+  type: 'test'
+  ...
+# Subtest: a branch named in a hand-on's reason is the new holder's, whether it edits the claim or posts one
+ok 29 - a branch named in a hand-on's reason is the new holder's, whether it edits the claim or posts one
+  ---
+  duration_ms: 1.7825
+  type: 'test'
+  ...
+# Subtest: a linked branch, written https://github.com/ourostack/example/tree/lane/a
+ok 30 - a linked branch, written https://github.com/ourostack/example/tree/lane/a
+  ---
+  duration_ms: 0.455875
+  type: 'test'
+  ...
+# Subtest: a linked branch, written `https://github.com/ourostack/example/tree/lane/a`
+ok 31 - a linked branch, written `https://github.com/ourostack/example/tree/lane/a`
+  ---
+  duration_ms: 0.129833
+  type: 'test'
+  ...
+# Subtest: a linked branch, written https://github.com/ourostack/example/tree/lane/a, and tests next.
+ok 32 - a linked branch, written https://github.com/ourostack/example/tree/lane/a, and tests next.
+  ---
+  duration_ms: 0.112125
+  type: 'test'
+  ...
+# Subtest: a linked branch, written **https://github.com/ourostack/example/tree/lane/a**
+ok 33 - a linked branch, written **https://github.com/ourostack/example/tree/lane/a**
+  ---
+  duration_ms: 0.101084
+  type: 'test'
+  ...
+# Subtest: a linked branch, written __https://github.com/ourostack/example/tree/lane/a__
+ok 34 - a linked branch, written __https://github.com/ourostack/example/tree/lane/a__
+  ---
+  duration_ms: 0.15925
+  type: 'test'
+  ...
+# Subtest: a linked branch, written _https://github.com/ourostack/example/tree/lane/a_
+ok 35 - a linked branch, written _https://github.com/ourostack/example/tree/lane/a_
+  ---
+  duration_ms: 0.239084
+  type: 'test'
+  ...
+# Subtest: a linked branch, written It's 'https://github.com/ourostack/example/tree/lane/a'.
+ok 36 - a linked branch, written It's 'https://github.com/ourostack/example/tree/lane/a'.
+  ---
+  duration_ms: 0.119291
+  type: 'test'
+  ...
+# Subtest: a linked branch, written https://github.com/ourostack/example/tree/lane/a/
+ok 37 - a linked branch, written https://github.com/ourostack/example/tree/lane/a/
+  ---
+  duration_ms: 0.386125
+  type: 'test'
+  ...
+# Subtest: a linked branch, written <https://github.com/ourostack/example/tree/lane/a>
+ok 38 - a linked branch, written <https://github.com/ourostack/example/tree/lane/a>
+  ---
+  duration_ms: 0.268459
+  type: 'test'
+  ...
+# Subtest: a linked branch, written |https://github.com/ourostack/example/tree/lane/a|building|
+ok 39 - a linked branch, written |https://github.com/ourostack/example/tree/lane/a|building|
+  ---
+  duration_ms: 0.69475
+  type: 'test'
+  ...
+# Subtest: a linked branch, written https://github.com/ourostack/example/tree/lane/a's tests
+ok 40 - a linked branch, written https://github.com/ourostack/example/tree/lane/a's tests
+  ---
+  duration_ms: 0.306833
+  type: 'test'
+  ...
+# Subtest: a linked branch, written https://github.com/ourostack/example/tree/lane/a’s tests
+ok 41 - a linked branch, written https://github.com/ourostack/example/tree/lane/a’s tests
+  ---
+  duration_ms: 0.704083
+  type: 'test'
+  ...
+# Subtest: a linked branch, written https://github.com/ourostack/example/tree/lane/a—tests next
+ok 42 - a linked branch, written https://github.com/ourostack/example/tree/lane/a—tests next
+  ---
+  duration_ms: 0.146833
+  type: 'test'
+  ...
+# Subtest: a linked branch, written https://github.com/ourostack/example/tree/lane/a…
+ok 43 - a linked branch, written https://github.com/ourostack/example/tree/lane/a…
+  ---
+  duration_ms: 0.111542
+  type: 'test'
+  ...
+# Subtest: a linked branch, written https://github.com/ourostack/example/tree/lane/a...
+ok 44 - a linked branch, written https://github.com/ourostack/example/tree/lane/a...
+  ---
+  duration_ms: 0.430667
+  type: 'test'
+  ...
+# Subtest: a linked branch, written (see https://github.com/ourostack/example/tree/lane/a)
+ok 45 - a linked branch, written (see https://github.com/ourostack/example/tree/lane/a)
+  ---
+  duration_ms: 0.233209
+  type: 'test'
+  ...
+# Subtest: a linked branch, written [work](https://github.com/ourostack/example/tree/lane/a)
+ok 46 - a linked branch, written [work](https://github.com/ourostack/example/tree/lane/a)
+  ---
+  duration_ms: 0.156166
+  type: 'test'
+  ...
+# Subtest: a linked branch, written https://github.com/ourostack/example/tree/lane%2Fa
+ok 47 - a linked branch, written https://github.com/ourostack/example/tree/lane%2Fa
+  ---
+  duration_ms: 0.120833
+  type: 'test'
+  ...
+# Subtest: a linked branch, written https://github.com/ourostack/example/tree/lane/b,https://github.com/ourostack/example/tree/lane/a
+ok 48 - a linked branch, written https://github.com/ourostack/example/tree/lane/b,https://github.com/ourostack/example/tree/lane/a
+  ---
+  duration_ms: 0.139125
+  type: 'test'
+  ...
+# Subtest: a linked branch, a space that doesn't break the line after the link
+ok 49 - a linked branch, a space that doesn't break the line after the link
+  ---
+  duration_ms: 0.1085
+  type: 'test'
+  ...
+# Subtest: a linked branch, a space nobody sees after the link
+ok 50 - a linked branch, a space nobody sees after the link
+  ---
+  duration_ms: 0.112417
+  type: 'test'
+  ...
+# Subtest: a linked branch, a folder on the branch: /docs/notes
+ok 51 - a linked branch, a folder on the branch: /docs/notes
+  ---
+  duration_ms: 0.15275
+  type: 'test'
+  ...
+# Subtest: a linked branch, a folder on the branch: /.github/workflows
+ok 52 - a linked branch, a folder on the branch: /.github/workflows
+  ---
+  duration_ms: 0.103208
+  type: 'test'
+  ...
+# Subtest: a linked branch, a folder on the branch: /.agents/skills/x
+ok 53 - a linked branch, a folder on the branch: /.agents/skills/x
+  ---
+  duration_ms: 0.464917
+  type: 'test'
+  ...
+# Subtest: a linked branch, a folder on the branch: /x.lock/y
+ok 54 - a linked branch, a folder on the branch: /x.lock/y
+  ---
+  duration_ms: 0.126125
+  type: 'test'
+  ...
+# Subtest: a linked branch, a folder on the branch: //docs
+ok 55 - a linked branch, a folder on the branch: //docs
+  ---
+  duration_ms: 0.097375
+  type: 'test'
+  ...
+# Subtest: a linked branch, a folder on the branch: %2F.github%2Fworkflows
+ok 56 - a linked branch, a folder on the branch: %2F.github%2Fworkflows
+  ---
+  duration_ms: 0.090083
+  type: 'test'
+  ...
+# Subtest: a linked branch, a folder on the branch: /100%/x
+ok 57 - a linked branch, a folder on the branch: /100%/x
+  ---
+  duration_ms: 0.105459
+  type: 'test'
+  ...
+# Subtest: a linked branch, a folder on the branch: /docs's tests
+ok 58 - a linked branch, a folder on the branch: /docs's tests
+  ---
+  duration_ms: 0.101125
+  type: 'test'
+  ...
+# Subtest: a linked branch, a branch really called lane/a_
+ok 59 - a linked branch, a branch really called lane/a_
+  ---
+  duration_ms: 0.098792
+  type: 'test'
+  ...
+# Subtest: a linked branch, a branch really called fix/don't-lapse
+ok 60 - a linked branch, a branch really called fix/don't-lapse
+  ---
+  duration_ms: 0.166666
+  type: 'test'
+  ...
+# Subtest: a linked branch, a branch really called feat(x)
+ok 61 - a linked branch, a branch really called feat(x)
+  ---
+  duration_ms: 0.091625
+  type: 'test'
+  ...
+# Subtest: a linked branch, a branch really called fix/don’t
+ok 62 - a linked branch, a branch really called fix/don’t
+  ---
+  duration_ms: 0.147042
+  type: 'test'
+  ...
+# Subtest: a linked branch, a branch really called a—b
+ok 63 - a linked branch, a branch really called a—b
+  ---
+  duration_ms: 0.108417
+  type: 'test'
+  ...
+# Subtest: a linked branch, a branch really called release/v1.2
+ok 64 - a linked branch, a branch really called release/v1.2
+  ---
+  duration_ms: 0.087125
+  type: 'test'
+  ...
+# Subtest: a linked branch, a branch really called lane/a!
+ok 65 - a linked branch, a branch really called lane/a!
+  ---
+  duration_ms: 0.159666
+  type: 'test'
+  ...
+# Subtest: a linked branch, its name written with escapes
+ok 66 - a linked branch, its name written with escapes
+  ---
+  duration_ms: 0.09675
+  type: 'test'
+  ...
+# Subtest: a linked branch, the longer name is an old branch and the shorter one is being pushed to
+ok 67 - a linked branch, the longer name is an old branch and the shorter one is being pushed to
+  ---
+  duration_ms: 0.115417
+  type: 'test'
+  ...
+# Subtest: a linked branch, the shorter name is an old branch and the longer one is being pushed to
+ok 68 - a linked branch, the shorter name is an old branch and the longer one is being pushed to
+  ---
+  duration_ms: 0.1
+  type: 'test'
+  ...
+# Subtest: a linked branch, both names are old
+ok 69 - a linked branch, both names are old
+  ---
+  duration_ms: 0.364584
+  type: 'test'
+  ...
+# Subtest: a linked branch, a branch that is gone, whose folder's name is a branch being pushed to
+ok 70 - a linked branch, a branch that is gone, whose folder's name is a branch being pushed to
+  ---
+  duration_ms: 0.184625
+  type: 'test'
+  ...
+# Subtest: a linked branch, the same, when GitHub shows only its old push
+ok 71 - a linked branch, the same, when GitHub shows only its old push
+  ---
+  duration_ms: 0.144542
+  type: 'test'
+  ...
+# Subtest: a linked branch, a branch that is gone, whose folder's name is an old branch
+ok 72 - a linked branch, a branch that is gone, whose folder's name is an old branch
+  ---
+  duration_ms: 0.127375
+  type: 'test'
+  ...
+# Subtest: a linked branch, an old branch, whose folder's name was once a branch
+ok 73 - a linked branch, an old branch, whose folder's name was once a branch
+  ---
+  duration_ms: 0.128416
+  type: 'test'
+  ...
+# Subtest: a linked branch, an old branch, whose folder's name can't be read
+ok 74 - a linked branch, an old branch, whose folder's name can't be read
+  ---
+  duration_ms: 0.440208
+  type: 'test'
+  ...
+# Subtest: a linked branch, no branch of that name
+ok 75 - a linked branch, no branch of that name
+  ---
+  duration_ms: 0.206666
+  type: 'test'
+  ...
+# Subtest: a linked branch, a name Git refuses, with no branch in front
+ok 76 - a linked branch, a name Git refuses, with no branch in front
+  ---
+  duration_ms: 0.137
+  type: 'test'
+  ...
+# Subtest: a linked branch, a folder on the default branch
+ok 77 - a linked branch, a folder on the default branch
+  ---
+  duration_ms: 0.115875
+  type: 'test'
+  ...
+# Subtest: a linked branch, the default branch, with words after it
+ok 78 - a linked branch, the default branch, with words after it
+  ---
+  duration_ms: 0.234708
+  type: 'test'
+  ...
+# Subtest: a linked branch, a branch of another repository
+ok 79 - a linked branch, a branch of another repository
+  ---
+  duration_ms: 0.189584
+  type: 'test'
+  ...
+# Subtest: a linked branch, a branch deleted since
+ok 80 - a linked branch, a branch deleted since
+  ---
+  duration_ms: 0.147916
+  type: 'test'
+  ...
+# Subtest: a linked branch, in a code fence
+ok 81 - a linked branch, in a code fence
+  ---
+  duration_ms: 0.244333
+  type: 'test'
+  ...
+# Subtest: a linked branch, in a code fence indented with a tab
+ok 82 - a linked branch, in a code fence indented with a tab
+  ---
+  duration_ms: 0.114625
+  type: 'test'
+  ...
+# Subtest: a linked branch, in a code fence nobody closed
+ok 83 - a linked branch, in a code fence nobody closed
+  ---
+  duration_ms: 0.085084
+  type: 'test'
+  ...
+# Subtest: a linked branch, in a longer code fence
+ok 84 - a linked branch, in a longer code fence
+  ---
+  duration_ms: 0.631625
+  type: 'test'
+  ...
+# Subtest: a linked branch, after an empty code fence
+ok 85 - a linked branch, after an empty code fence
+  ---
+  duration_ms: 0.156875
+  type: 'test'
+  ...
+# Subtest: a linked branch, after a code fence, with Windows line ends
+ok 86 - a linked branch, after a code fence, with Windows line ends
+  ---
+  duration_ms: 0.117834
+  type: 'test'
+  ...
+# Subtest: a linked branch, one branch being pushed to, and another that can't be read
+ok 87 - a linked branch, one branch being pushed to, and another that can't be read
+  ---
+  duration_ms: 0.137833
+  type: 'test'
+  ...
+# Subtest: a linked branch, the same in the other order
+ok 88 - a linked branch, the same in the other order
+  ---
+  duration_ms: 0.132875
+  type: 'test'
+  ...
+# Subtest: a linked branch, the longer name can't be read, and the shorter one is being pushed to
+ok 89 - a linked branch, the longer name can't be read, and the shorter one is being pushed to
+  ---
+  duration_ms: 0.110125
+  type: 'test'
+  ...
+# Subtest: a linked branch, the only branch can't be read
+ok 90 - a linked branch, the only branch can't be read
+  ---
+  duration_ms: 0.159209
+  type: 'test'
+  ...
+# Subtest: a linked branch, one old branch, and another that can't be read
+ok 91 - a linked branch, one old branch, and another that can't be read
+  ---
+  duration_ms: 0.137292
+  type: 'test'
+  ...
+# Subtest: a linked branch, a folder deep in the default branch
+ok 92 - a linked branch, a folder deep in the default branch
+  ---
+  duration_ms: 0.100625
+  type: 'test'
+  ...
+# Subtest: a linked branch, a folder of a default branch with a slash in its name
+ok 93 - a linked branch, a folder of a default branch with a slash in its name
+  ---
+  duration_ms: 0.084667
+  type: 'test'
+  ...
+# Subtest: a linked branch, a default branch with a slash in its name
+ok 94 - a linked branch, a default branch with a slash in its name
+  ---
+  duration_ms: 0.085334
+  type: 'test'
+  ...
+# Subtest: a linked branch, a branch beside a default branch with a slash in its name
+ok 95 - a linked branch, a branch beside a default branch with a slash in its name
+  ---
+  duration_ms: 0.1015
+  type: 'test'
+  ...
+# Subtest: a linked branch, a branch whose name begins as the default branch's does
+ok 96 - a linked branch, a branch whose name begins as the default branch's does
+  ---
+  duration_ms: 0.092375
+  type: 'test'
+  ...
+# Subtest: a linked branch, a branch in a folder whose name begins as the default branch's does
+ok 97 - a linked branch, a branch in a folder whose name begins as the default branch's does
+  ---
+  duration_ms: 0.128542
+  type: 'test'
+  ...
+# Subtest: a linked branch, a folder of a branch whose name begins as the default branch's does
+ok 98 - a linked branch, a folder of a branch whose name begins as the default branch's does
+  ---
+  duration_ms: 0.100875
+  type: 'test'
+  ...
+# Subtest: a "Main red: ..." issue counts without the label, and its claim is read
+ok 99 - a "Main red: ..." issue counts without the label, and its claim is read
+  ---
+  duration_ms: 0.168792
+  type: 'test'
+  ...
+# Subtest: issues it can't read are said, never called nobody's
+ok 100 - issues it can't read are said, never called nobody's
+  ---
+  duration_ms: 0.076458
+  type: 'test'
+  ...
+# Subtest: a wait still counts when GitHub hides that its author is a member
+ok 101 - a wait still counts when GitHub hides that its author is a member
+  ---
+  duration_ms: 0.103167
+  type: 'test'
+  ...
+# Subtest: a claim that waits is its holder's until two hours after its time, however often that moved, and says why
+ok 102 - a claim that waits is its holder's until two hours after its time, however often that moved, and says why
+  ---
+  duration_ms: 0.244167
+  type: 'test'
+  ...
+# Subtest: a wait counts on any claim its holder made since it took the issue, and brings nothing back once another claim replaced a lapsed one
+ok 103 - a wait counts on any claim its holder made since it took the issue, and brings nothing back once another claim replaced a lapsed one
+  ---
+  duration_ms: 0.258208
+  type: 'test'
+  ...
+# Subtest: A fault whose claim can't be checked hides no other fault, and isn't hidden by one
+ok 104 - A fault whose claim can't be checked hides no other fault, and isn't hidden by one
+  ---
+  duration_ms: 0.246791
+  type: 'test'
+  ...
+1..104
+# tests 104
+# suites 0
+# pass 104
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 202.49225

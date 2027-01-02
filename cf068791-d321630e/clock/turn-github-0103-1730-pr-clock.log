@@ -1,0 +1,289 @@
+TAP version 13
+# read 1 repositories, 5 open PRs, 1 default branches
+# read 1 repositories, 5 open PRs, 1 default branches
+# read 1 repositories, 5 open PRs, 1 default branches
+# read 1 repositories, 5 open PRs, 1 default branches
+# read 1 repositories, 5 open PRs, 1 default branches
+# could not read queue rules for ourostack/x: rule read refused
+# read 1 repositories, 5 open PRs, 1 default branches
+# read 1 repositories, 5 open PRs, 1 default branches
+# read 1 repositories, 5 open PRs, 1 default branches
+# read 1 repositories, 5 open PRs, 1 default branches
+# read 1 repositories, 5 open PRs, 1 default branches
+# read 1 repositories, 5 open PRs, 1 default branches
+# read 1 repositories, 5 open PRs, 1 default branches
+# could not check queue removals: optional read refused
+# read 1 repositories, 5 open PRs, 1 default branches
+# read 1 repositories, 5 open PRs, 1 default branches
+# read 3 repositories, 9 open PRs, 0 default branches
+# could not read how fast o/q1 lands: Cannot read properties of undefined (reading 'pullRequests')
+# could not read how fast o/q2 lands: Cannot read properties of undefined (reading 'pullRequests')
+# could not read how fast o/idle lands: Cannot read properties of undefined (reading 'pullRequests')
+# read 3 repositories, 0 open PRs, 3 default branches
+# read 3 repositories, 9 open PRs, 0 default branches
+# read 1 repositories, 7 open PRs, 0 default branches
+# read 1 repositories, 0 open PRs, 1 default branches
+# could not read every check of ourostack/ouro-ui@dc23: 502
+# could not read every check of ourostack/ouro-ui@dc23: no next page
+# could not read every check of ourostack/ouro-ui@dc23: no next page
+# Subtest: ages read at a glance
+ok 1 - ages read at a glance
+  ---
+  duration_ms: 1.253333
+  type: 'test'
+  ...
+# Subtest: a red check names itself
+ok 2 - a red check names itself
+  ---
+  duration_ms: 1.748542
+  type: 'test'
+  ...
+# Subtest: pending checks say how long, and queued ones say they wait for a runner
+ok 3 - pending checks say how long, and queued ones say they wait for a runner
+  ---
+  duration_ms: 0.843083
+  type: 'test'
+  ...
+# Subtest: mergeable now means merge it, even with an advisory red
+ok 4 - mergeable now means merge it, even with an advisory red
+  ---
+  duration_ms: 0.202458
+  type: 'test'
+  ...
+# Subtest: an Ouro Current update with a red check nothing requires is red, and its auto-merge is off on purpose (ouro-ui\#7772)
+ok 5 - an Ouro Current update with a red check nothing requires is red, and its auto-merge is off on purpose (ouro-ui\#7772)
+  ---
+  duration_ms: 0.095125
+  type: 'test'
+  ...
+# Subtest: a green PR its owner is still waiting on isn't one to merge, even after a push (housesitter\#1588)
+ok 6 - a green PR its owner is still waiting on isn't one to merge, even after a push (housesitter\#1588)
+  ---
+  duration_ms: 2.442875
+  type: 'test'
+  ...
+# Subtest: every hold on a PR shows until it ends (housesitter\#1625)
+ok 7 - every hold on a PR shows until it ends (housesitter\#1625)
+  ---
+  duration_ms: 0.402125
+  type: 'test'
+  ...
+# Subtest: Waiting for holds with a time to look again on a line of its own, and only then
+ok 8 - Waiting for holds with a time to look again on a line of its own, and only then
+  ---
+  duration_ms: 0.583792
+  type: 'test'
+  ...
+# Subtest: a wait that ended in its own comment has ended, and ends no other (\#963)
+ok 9 - a wait that ended in its own comment has ended, and ends no other (\#963)
+  ---
+  duration_ms: 0.438916
+  type: 'test'
+  ...
+# Subtest: an end that gh ouro-pr wrote ends its wait, whatever code stands above the marker
+ok 10 - an end that gh ouro-pr wrote ends its wait, whatever code stands above the marker
+  ---
+  duration_ms: 0.353792
+  type: 'test'
+  ...
+# Subtest: UNSTABLE with a check still running waits for it instead of saying merge now
+ok 11 - UNSTABLE with a check still running waits for it instead of saying merge now
+  ---
+  duration_ms: 0.144125
+  type: 'test'
+  ...
+# Subtest: a private repository's late PR is counted but never named
+ok 12 - a private repository's late PR is counted but never named
+  ---
+  duration_ms: 0.190166
+  type: 'test'
+  ...
+# Subtest: a PR published without auto-merge is a finding, except where GitHub offers none
+ok 13 - a PR published without auto-merge is a finding, except where GitHub offers none
+  ---
+  duration_ms: 0.087625
+  type: 'test'
+  ...
+# Subtest: queue, conflicts, behind, drafts and Ari each get their own blocker
+ok 14 - queue, conflicts, behind, drafts and Ari each get their own blocker
+  ---
+  duration_ms: 0.094292
+  type: 'test'
+  ...
+# Subtest: owner comes from the Desk-Task line first, then assignees, then the branch
+ok 15 - owner comes from the Desk-Task line first, then assignees, then the branch
+  ---
+  duration_ms: 0.055291
+  type: 'test'
+  ...
+# Subtest: only PRs at 30 minutes or older are late; easiest wins sort first
+ok 16 - only PRs at 30 minutes or older are late; easiest wins sort first
+  ---
+  duration_ms: 0.13225
+  type: 'test'
+  ...
+# Subtest: all clear says so, and the title says so too
+ok 17 - all clear says so, and the title says so too
+  ---
+  duration_ms: 0.073208
+  type: 'test'
+  ...
+# Subtest: late PRs render one line each, with a count in the title
+ok 18 - late PRs render one line each, with a count in the title
+  ---
+  duration_ms: 0.121792
+  type: 'test'
+  ...
+# Subtest: a red main is reported with what fails, its age and who has it
+ok 19 - a red main is reported with what fails, its age and who has it
+  ---
+  duration_ms: 0.095
+  type: 'test'
+  ...
+# Subtest: a red main shows above the PRs and in the title, and is never all clear
+ok 20 - a red main shows above the PRs and in the title, and is never all clear
+  ---
+  duration_ms: 0.320583
+  type: 'test'
+  ...
+# Subtest: a private repository's red main is counted but never named
+ok 21 - a private repository's red main is counted but never named
+  ---
+  duration_ms: 0.059791
+  type: 'test'
+  ...
+# Subtest: a queue with entries and no merge past its limit is stalled; healthy and queue-less repositories are not
+ok 22 - a queue with entries and no merge past its limit is stalled; healthy and queue-less repositories are not
+  ---
+  duration_ms: 0.115666
+  type: 'test'
+  ...
+# Subtest: a queue is judged by when main's tip merged, not its squash commit's older date
+ok 23 - a queue is judged by when main's tip merged, not its squash commit's older date
+  ---
+  duration_ms: 0.053541
+  type: 'test'
+  ...
+# Subtest: a stalled queue shows above the PRs with its removals and in the title, and is never all clear
+ok 24 - a stalled queue shows above the PRs with its removals and in the title, and is never all clear
+  ---
+  duration_ms: 0.67975
+  type: 'test'
+  ...
+# Subtest: a private repository's stalled queue is counted but never named
+ok 25 - a private repository's stalled queue is counted but never named
+  ---
+  duration_ms: 0.07325
+  type: 'test'
+  ...
+# Subtest: a fresh merge_conflict on a MERGEABLE PR explains replay even after the queue empties
+ok 26 - a fresh merge_conflict on a MERGEABLE PR explains replay even after the queue empties
+  ---
+  duration_ms: 17.807166
+  type: 'test'
+  ...
+# Subtest: fetchRetry retries a 504 with backoff, then returns the good response
+ok 27 - fetchRetry retries a 504 with backoff, then returns the good response
+  ---
+  duration_ms: 0.223834
+  type: 'test'
+  ...
+# Subtest: a query that 504s is split and shrunk until it fits, and every PR is still read
+ok 28 - a query that 504s is split and shrunk until it fits, and every PR is still read
+  ---
+  duration_ms: 0.742375
+  type: 'test'
+  ...
+# Subtest: a merge queue's limit is read apart, so a token refused it still reads the repository
+ok 29 - a merge queue's limit is read apart, so a token refused it still reads the repository
+  ---
+  duration_ms: 0.553209
+  type: 'test'
+  ...
+# Subtest: an answer with no entry for a heavy group is split and shrunk like a 5xx, and every PR is still read
+ok 30 - an answer with no entry for a heavy group is split and shrunk like a 5xx, and every PR is still read
+  ---
+  duration_ms: 0.365333
+  type: 'test'
+  ...
+# Subtest: a persistent 5xx on one repository still fails loudly
+ok 31 - a persistent 5xx on one repository still fails loudly
+  ---
+  duration_ms: 0.275542
+  type: 'test'
+  ...
+# Subtest: pages are small and followed by cursor
+ok 32 - pages are small and followed by cursor
+  ---
+  duration_ms: 0.16075
+  type: 'test'
+  ...
+# Subtest: repository discovery includes quiet repositories, follows pages and still excludes archived ones
+ok 33 - repository discovery includes quiet repositories, follows pages and still excludes archived ones
+  ---
+  duration_ms: 0.753
+  type: 'test'
+  ...
+# Subtest: a discovered repository with nothing open still reaches the red main report
+ok 34 - a discovered repository with nothing open still reaches the red main report
+  ---
+  duration_ms: 1.136625
+  type: 'test'
+  ...
+# Subtest: gh passes after one transient GraphQL error
+ok 35 - gh passes after one transient GraphQL error
+  ---
+  duration_ms: 0.184084
+  type: 'test'
+  ...
+# Subtest: gh throws InfraError with the request id after two transient failures
+ok 36 - gh throws InfraError with the request id after two transient failures
+  ---
+  duration_ms: 0.320333
+  type: 'test'
+  ...
+# Subtest: gh fails normally on a real error and does not retry it
+ok 37 - gh fails normally on a real error and does not retry it
+  ---
+  duration_ms: 0.121584
+  type: 'test'
+  ...
+# Subtest: a list too old to trust turns the run red; a fresh one leaves GitHub's outage a warning
+ok 38 - a list too old to trust turns the run red; a fresh one leaves GitHub's outage a warning
+  ---
+  duration_ms: 0.44225
+  type: 'test'
+  ...
+# Subtest: a hold counts when GitHub hides that its author is a member, and a stranger's doesn't
+ok 39 - a hold counts when GitHub hides that its author is a member, and a stranger's doesn't
+  ---
+  duration_ms: 0.097833
+  type: 'test'
+  ...
+# Subtest: a failure past the first 100 checks is named, before the cancelled ones
+ok 40 - a failure past the first 100 checks is named, before the cancelled ones
+  ---
+  duration_ms: 0.280208
+  type: 'test'
+  ...
+# Subtest: a page that can't be read is said, never taken for the whole list
+ok 41 - a page that can't be read is said, never taken for the whole list
+  ---
+  duration_ms: 0.377542
+  type: 'test'
+  ...
+# Subtest: a trial repository's made-up PRs are nobody's work
+ok 42 - a trial repository's made-up PRs are nobody's work
+  ---
+  duration_ms: 22.754917
+  type: 'test'
+  ...
+1..42
+# tests 42
+# suites 0
+# pass 42
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 181.773167

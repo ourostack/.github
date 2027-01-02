@@ -1,0 +1,150 @@
+TAP version 13
+# Subtest: a conflict with one sensible answer gets it, and any other gets none
+ok 1 - a conflict with one sensible answer gets it, and any other gets none
+  ---
+  duration_ms: 307.240291
+  type: 'test'
+  ...
+# Subtest: an import list both sides changed keeps what either added, without what either took out
+ok 2 - an import list both sides changed keeps what either added, without what either took out
+  ---
+  duration_ms: 1.746417
+  type: 'test'
+  ...
+# Subtest: nothing is settled when one file's conflict has no answer, or the two sides added a file each
+ok 3 - nothing is settled when one file's conflict has no answer, or the two sides added a file each
+  ---
+  duration_ms: 3891.350625
+  type: 'test'
+  ...
+# Subtest: a dropped pull request nobody has is claimed, tried, pushed on its own branch and released
+ok 4 - a dropped pull request nobody has is claimed, tried, pushed on its own branch and released
+  ---
+  duration_ms: 4943.897708
+  type: 'test'
+  ...
+# Subtest: one the script settled that conflicts again is free at once, because nobody is behind that push
+ok 5 - one the script settled that conflicts again is free at once, because nobody is behind that push
+  ---
+  duration_ms: 1.740625
+  type: 'test'
+  ...
+# Subtest: one that GitHub isn't sure of is tried when git finds a conflict, and left when it doesn't
+ok 6 - one that GitHub isn't sure of is tried when git finds a conflict, and left when it doesn't
+  ---
+  duration_ms: 8141.867083
+  type: 'test'
+  ...
+# Subtest: one that main has moved against while it was tested isn't pushed, and is tried once more
+ok 7 - one that main has moved against while it was tested isn't pushed, and is tried once more
+  ---
+  duration_ms: 90646.151959
+  type: 'test'
+  ...
+# Subtest: one the queue can't replay, though it merges, becomes one commit, and is offered to a box if that fails
+ok 8 - one the queue can't replay, though it merges, becomes one commit, and is offered to a box if that fails
+  ---
+  duration_ms: 120195.334875
+  type: 'test'
+  ...
+# Subtest: one that fails its tests is left as it was, released, and not tried again until somebody pushes
+ok 9 - one that fails its tests is left as it was, released, and not tried again until somebody pushes
+  ---
+  duration_ms: 21313.714667
+  type: 'test'
+  ...
+# Subtest: a try that never finished is made once more, then no more
+ok 10 - a try that never finished is made once more, then no more
+  ---
+  duration_ms: 27558.457208
+  type: 'test'
+  ...
+# Subtest: a claim left by a pass that was cut off is released, and nobody else's is
+ok 11 - a claim left by a pass that was cut off is released, and nobody else's is
+  ---
+  duration_ms: 89818.266917
+  type: 'test'
+  ...
+# Subtest: nothing is pushed over somebody's push, or once somebody else has the claim
+ok 12 - nothing is pushed over somebody's push, or once somebody else has the claim
+  ---
+  duration_ms: 81863.51125
+  type: 'test'
+  ...
+# Subtest: one that somebody has, or that isn't tested here, is left alone
+not ok 13 - one that somebody has, or that isn't tested here, is left alone
+  ---
+  duration_ms: 32870.637542
+  type: 'test'
+  location: '<work>/dg6/tools/rearm-merges/settle.test.mjs:276:1'
+  failureType: 'testCodeFailure'
+  error: |-
+    The input did not match the regular expression /#3 has a live claim/. Input:
+    
+    '1 are out with a conflict and show nobody on them'
+    
+  code: 'ERR_ASSERTION'
+  name: 'AssertionError'
+  expected:
+  actual: '1 are out with a conflict and show nobody on them'
+  operator: 'match'
+  stack: |-
+    TestContext.<anonymous> (file://<work>/dg6/tools/rearm-merges/settle.test.mjs:281:10)
+    Test.runInAsyncScope (node:async_hooks:214:14)
+    Test.run (node:internal/test_runner/test:1047:25)
+    Test.processPendingSubtests (node:internal/test_runner/test:744:18)
+    Test.postRun (node:internal/test_runner/test:1173:19)
+    Test.run (node:internal/test_runner/test:1101:12)
+    async Test.processPendingSubtests (node:internal/test_runner/test:744:7)
+  ...
+# Subtest: who may be tried: out with a conflict and quiet, offered to a box or not
+ok 14 - who may be tried: out with a conflict and quiet, offered to a box or not
+  ---
+  duration_ms: 0.488917
+  type: 'test'
+  ...
+# Subtest: one just pushed is tried once its worker has released it, and not again after the script's own release (\#1494)
+ok 15 - one just pushed is tried once its worker has released it, and not again after the script's own release (\#1494)
+  ---
+  duration_ms: 19533.92275
+  type: 'test'
+  ...
+# Subtest: what the script wrote in its claim doesn't keep a box from being offered it
+ok 16 - what the script wrote in its claim doesn't keep a box from being offered it
+  ---
+  duration_ms: 0.697625
+  type: 'test'
+  ...
+# Subtest: the offer stays after the script settled it, in case its checks fail, until it's queued
+ok 17 - the offer stays after the script settled it, in case its checks fail, until it's queued
+  ---
+  duration_ms: 0.50675
+  type: 'test'
+  ...
+# Subtest: a merge that loses, doubles or brings back a test is refused, by its name
+ok 18 - a merge that loses, doubles or brings back a test is refused, by its name
+  ---
+  duration_ms: 0.42025
+  type: 'test'
+  ...
+# Subtest: one the script settled is offered when a check fails after that, and not before
+ok 19 - one the script settled is offered when a check fails after that, and not before
+  ---
+  duration_ms: 2.919917
+  type: 'test'
+  ...
+# Subtest: the workflow gives no token to the job that runs a pull request's code
+ok 20 - the workflow gives no token to the job that runs a pull request's code
+  ---
+  duration_ms: 3.824208
+  type: 'test'
+  ...
+1..20
+# tests 20
+# suites 0
+# pass 19
+# fail 1
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 501906.361542

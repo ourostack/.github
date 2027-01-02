@@ -1,0 +1,1004 @@
+TAP version 13
+# GitHub couldn't answer for that many pull requests at once; asking for 25 at a time
+# GitHub couldn't answer for that many pull requests at once; asking for 12 at a time
+# GitHub couldn't answer for that many pull requests at once; asking for 25 at a time
+# GitHub couldn't answer for that many pull requests at once; asking for 12 at a time
+# Subtest: cleanBody drops AI and bot credit lines and keeps the rest
+ok 1 - cleanBody drops AI and bot credit lines and keeps the rest
+  ---
+  duration_ms: 1.510708
+  type: 'test'
+  ...
+# Subtest: cleanBody tolerates an empty body and collapses the gap a removed line leaves
+ok 2 - cleanBody tolerates an empty body and collapses the gap a removed line leaves
+  ---
+  duration_ms: 0.089209
+  type: 'test'
+  ...
+# Subtest: messageFor names the PR number in the headline
+ok 3 - messageFor names the PR number in the headline
+  ---
+  duration_ms: 0.595375
+  type: 'test'
+  ...
+# Subtest: needsRearm is true only for auto-merge on the default message
+ok 4 - needsRearm is true only for auto-merge on the default message
+  ---
+  duration_ms: 0.134833
+  type: 'test'
+  ...
+# Subtest: readyWithoutAutoMerge needs green checks, no auto-merge, no review hold
+ok 5 - readyWithoutAutoMerge needs green checks, no auto-merge, no review hold
+  ---
+  duration_ms: 0.148875
+  type: 'test'
+  ...
+# Subtest: a PR whose workflow edit GitHub would refuse, or that can't be read, keeps the auto-merge it has (\#536, \#1118)
+ok 6 - a PR whose workflow edit GitHub would refuse, or that can't be read, keeps the auto-merge it has (\#536, \#1118)
+  ---
+  duration_ms: 1.822333
+  type: 'test'
+  ...
+# Subtest: the owner hears when the base changes the workflow between the check and the re-arm (\#1118)
+ok 7 - the owner hears when the base changes the workflow between the check and the re-arm (\#1118)
+  ---
+  duration_ms: 0.424708
+  type: 'test'
+  ...
+# Subtest: the owner hears once each time GitHub turns auto-merge off over a workflow file (\#1118)
+ok 8 - the owner hears once each time GitHub turns auto-merge off over a workflow file (\#1118)
+  ---
+  duration_ms: 1.011334
+  type: 'test'
+  ...
+# Subtest: restarting a PR's checks tells the owner when that loses auto-merge for good (\#1118)
+ok 9 - restarting a PR's checks tells the owner when that loses auto-merge for good (\#1118)
+  ---
+  duration_ms: 1.409583
+  type: 'test'
+  ...
+# Subtest: a restart that stops halfway turns the run red, whatever stopped it (\#1118)
+ok 10 - a restart that stops halfway turns the run red, whatever stopped it (\#1118)
+  ---
+  duration_ms: 0.625875
+  type: 'test'
+  ...
+# Subtest: a green PR somebody is still waiting on isn't merged until the wait ends (\#731)
+ok 11 - a green PR somebody is still waiting on isn't merged until the wait ends (\#731)
+  ---
+  duration_ms: 0.415666
+  type: 'test'
+  ...
+# Subtest: a labelled Dependabot PR taken out for its own code waits for a new commit (\#1237)
+ok 12 - a labelled Dependabot PR taken out for its own code waits for a new commit (\#1237)
+  ---
+  duration_ms: 0.056792
+  type: 'test'
+  ...
+# Subtest: a squash message carries the cloud's line exactly once when a commit has it (\#749)
+ok 13 - a squash message carries the cloud's line exactly once when a commit has it (\#749)
+  ---
+  duration_ms: 0.136125
+  type: 'test'
+  ...
+# Subtest: a PR with the cloud's line merges like any other, and is armed again when its message lacks the line (\#749)
+ok 14 - a PR with the cloud's line merges like any other, and is armed again when its message lacks the line (\#749)
+  ---
+  duration_ms: 0.062833
+  type: 'test'
+  ...
+# Subtest: re-arming a PR with the cloud's line sends GitHub the line, and a failure isn't settled without it (\#749)
+ok 15 - re-arming a PR with the cloud's line sends GitHub the line, and a failure isn't settled without it (\#749)
+  ---
+  duration_ms: 0.254333
+  type: 'test'
+  ...
+# Subtest: every commit GitHub lists is read, since any one may bring the cloud's line (\#749)
+ok 16 - every commit GitHub lists is read, since any one may bring the cloud's line (\#749)
+  ---
+  duration_ms: 0.154708
+  type: 'test'
+  ...
+# Subtest: Ari's own credit stays, whatever his address says
+ok 17 - Ari's own credit stays, whatever his address says
+  ---
+  duration_ms: 0.026042
+  type: 'test'
+  ...
+# Subtest: RULESET is the live rule's own pattern
+ok 18 - RULESET is the live rule's own pattern
+  ---
+  duration_ms: 0.565917
+  type: 'test'
+  ...
+# Subtest: isUnmergeable detects conflicting or unmergeable state
+ok 19 - isUnmergeable detects conflicting or unmergeable state
+  ---
+  duration_ms: 0.03675
+  type: 'test'
+  ...
+# Subtest: needsUpdate is true only for an armed PR that is behind its base
+ok 20 - needsUpdate is true only for an armed PR that is behind its base
+  ---
+  duration_ms: 0.028375
+  type: 'test'
+  ...
+# Subtest: withRetry retries a GitHub 5xx with backoff and then succeeds
+ok 21 - withRetry retries a GitHub 5xx with backoff and then succeeds
+  ---
+  duration_ms: 0.085083
+  type: 'test'
+  ...
+# Subtest: withRetry gives up after the last delay and never retries a non-5xx error
+ok 22 - withRetry gives up after the last delay and never retries a non-5xx error
+  ---
+  duration_ms: 0.175375
+  type: 'test'
+  ...
+# Subtest: merges a green Dependabot PR only when its repository labels it, and nobody else's
+ok 23 - merges a green Dependabot PR only when its repository labels it, and nobody else's
+  ---
+  duration_ms: 0.360792
+  type: 'test'
+  ...
+# Subtest: merges a passed Ouro Current update that never got auto-merge, and none that is red, running, held or turned off
+ok 24 - merges a passed Ouro Current update that never got auto-merge, and none that is red, running, held or turned off
+  ---
+  duration_ms: 1.165125
+  type: 'test'
+  ...
+# Subtest: queues a green Dependabot PR where the branch has a merge queue that doesn't squash, and gives up after two rejections
+ok 25 - queues a green Dependabot PR where the branch has a merge queue that doesn't squash, and gives up after two rejections
+  ---
+  duration_ms: 0.3575
+  type: 'test'
+  ...
+# Subtest: a page too heavy for GitHub is asked for in halves, and no pull request is lost or read twice
+ok 26 - a page too heavy for GitHub is asked for in halves, and no pull request is lost or read twice
+  ---
+  duration_ms: 0.911834
+  type: 'test'
+  ...
+# Subtest: reads what the merge-queue rules need
+ok 27 - reads what the merge-queue rules need
+  ---
+  duration_ms: 0.05075
+  type: 'test'
+  ...
+# Subtest: a write that lost a race with a merge counts as done
+ok 28 - a write that lost a race with a merge counts as done
+  ---
+  duration_ms: 0.129625
+  type: 'test'
+  ...
+# Subtest: a disable that fails because auto-merge was already taken off counts as done
+ok 29 - a disable that fails because auto-merge was already taken off counts as done
+  ---
+  duration_ms: 0.0555
+  type: 'test'
+  ...
+# Subtest: a write that fails and persists on re-read fails the job
+ok 30 - a write that fails and persists on re-read fails the job
+  ---
+  duration_ms: 0.052541
+  type: 'test'
+  ...
+# Subtest: withRetry treats a GraphQL 'Something went wrong' and a secondary rate limit as transient
+ok 31 - withRetry treats a GraphQL 'Something went wrong' and a secondary rate limit as transient
+  ---
+  duration_ms: 0.05975
+  type: 'test'
+  ...
+# Subtest: behind PRs: never merge the base or toggle auto-merge on a REBASE or unreadable queue
+ok 32 - behind PRs: never merge the base or toggle auto-merge on a REBASE or unreadable queue
+  ---
+  duration_ms: 0.524292
+  type: 'test'
+  ...
+# Subtest: where PRs must be up to date and there is no queue, only the PR that lands next is updated
+ok 33 - where PRs must be up to date and there is no queue, only the PR that lands next is updated
+  ---
+  duration_ms: 1.369417
+  type: 'test'
+  ...
+# Subtest: a workflow branch needing another manual update gets a new notice and a protected turn
+ok 34 - a workflow branch needing another manual update gets a new notice and a protected turn
+  ---
+  duration_ms: 1.226584
+  type: 'test'
+  ...
+# Subtest: a workflow PR lands after a few others however long its owner takes, up to three hours, and one whose owner does nothing holds nobody (\#1130)
+ok 35 - a workflow PR lands after a few others however long its owner takes, up to three hours, and one whose owner does nothing holds nobody (\#1130)
+  ---
+  duration_ms: 11.355916
+  type: 'test'
+  ...
+# Subtest: a workflow PR whose message only its owner can fix is told once, and takes no turn (\#1130)
+ok 36 - a workflow PR whose message only its owner can fix is told once, and takes no turn (\#1130)
+  ---
+  duration_ms: 1.555625
+  type: 'test'
+  ...
+# Subtest: updating the branch is all an owner has to do when the keeper can then write the message (\#1130)
+ok 37 - updating the branch is all an owner has to do when the keeper can then write the message (\#1130)
+  ---
+  duration_ms: 0.462541
+  type: 'test'
+  ...
+# Subtest: only what would land counts as a bad message, and checks that never started are still started (\#1130)
+ok 38 - only what would land counts as a bad message, and checks that never started are still started (\#1130)
+  ---
+  duration_ms: 0.352667
+  type: 'test'
+  ...
+# Subtest: a message problem that comes back is told again, and an unrelated edit isn't a new one (\#1130)
+ok 39 - a message problem that comes back is told again, and an unrelated edit isn't a new one (\#1130)
+  ---
+  duration_ms: 0.306958
+  type: 'test'
+  ...
+# Subtest: a message notice says where the credit is when the command wouldn't remove it (\#1130)
+ok 40 - a message notice says where the credit is when the command wouldn't remove it (\#1130)
+  ---
+  duration_ms: 0.218375
+  type: 'test'
+  ...
+# Subtest: not knowing where a branch is never counts as its owner updating it (\#1130)
+ok 41 - not knowing where a branch is never counts as its owner updating it (\#1130)
+  ---
+  duration_ms: 0.26575
+  type: 'test'
+  ...
+# Subtest: an urgent fix never waits for the owner of another PR, urgent or not (\#1130)
+ok 42 - an urgent fix never waits for the owner of another PR, urgent or not (\#1130)
+  ---
+  duration_ms: 0.266459
+  type: 'test'
+  ...
+# Subtest: when GitHub can't answer about owners, other PRs still get their turn and the notice follows later (\#1130)
+ok 43 - when GitHub can't answer about owners, other PRs still get their turn and the notice follows later (\#1130)
+  ---
+  duration_ms: 0.475917
+  type: 'test'
+  ...
+# Subtest: a message only its owner can fix costs nobody a turn, even where the keeper may update the branch (\#1130)
+ok 44 - a message only its owner can fix costs nobody a turn, even where the keeper may update the branch (\#1130)
+  ---
+  duration_ms: 0.266334
+  type: 'test'
+  ...
+# Subtest: no turn is kept or promised for an owner whose message can't merge (\#1130)
+ok 45 - no turn is kept or promised for an owner whose message can't merge (\#1130)
+  ---
+  duration_ms: 0.193917
+  type: 'test'
+  ...
+# Subtest: an owner isn't asked to fix a message the keeper fixes once the branch is up to date (\#1130)
+ok 46 - an owner isn't asked to fix a message the keeper fixes once the branch is up to date (\#1130)
+  ---
+  duration_ms: 0.173416
+  type: 'test'
+  ...
+# Subtest: more commits with the same credit aren't a new message problem (\#1130)
+ok 47 - more commits with the same credit aren't a new message problem (\#1130)
+  ---
+  duration_ms: 0.1695
+  type: 'test'
+  ...
+# Subtest: a merge commit lands its commits' messages too, and the notice says how to change them (\#1130)
+ok 48 - a merge commit lands its commits' messages too, and the notice says how to change them (\#1130)
+  ---
+  duration_ms: 0.167208
+  type: 'test'
+  ...
+# Subtest: a promised turn outlasts an unclear answer, but not its own time (\#1130)
+ok 49 - a promised turn outlasts an unclear answer, but not its own time (\#1130)
+  ---
+  duration_ms: 0.878667
+  type: 'test'
+  ...
+# Subtest: one too big for GitHub to list gets no turn while its message is bad, and is told once (\#1130)
+ok 50 - one too big for GitHub to list gets no turn while its message is bad, and is told once (\#1130)
+  ---
+  duration_ms: 0.320666
+  type: 'test'
+  ...
+# Subtest: a promised turn outlasts not knowing which checks are required, and a required failure ends it (\#1130)
+ok 51 - a promised turn outlasts not knowing which checks are required, and a required failure ends it (\#1130)
+  ---
+  duration_ms: 0.506583
+  type: 'test'
+  ...
+# Subtest: the keeper turning auto-merge on again is no reason to repeat a notice (\#1130)
+ok 52 - the keeper turning auto-merge on again is no reason to repeat a notice (\#1130)
+  ---
+  duration_ms: 0.247958
+  type: 'test'
+  ...
+# Subtest: the rule about credit is only for the default branch (\#1130)
+ok 53 - the rule about credit is only for the default branch (\#1130)
+  ---
+  duration_ms: 0.196792
+  type: 'test'
+  ...
+# Subtest: a description counts only where GitHub's own message carries it (\#1130)
+ok 54 - a description counts only where GitHub's own message carries it (\#1130)
+  ---
+  duration_ms: 0.821209
+  type: 'test'
+  ...
+# Subtest: an update counts even if the first notice was written while GitHub couldn't place the branch (\#1130)
+ok 55 - an update counts even if the first notice was written while GitHub couldn't place the branch (\#1130)
+  ---
+  duration_ms: 0.492917
+  type: 'test'
+  ...
+# Subtest: one PR GitHub can't answer about doesn't silence other owners (\#1130)
+ok 56 - one PR GitHub can't answer about doesn't silence other owners (\#1130)
+  ---
+  duration_ms: 0.336917
+  type: 'test'
+  ...
+# Subtest: however many branches or old notices GitHub can't place, the other owners hear and the run doesn't wait for them (\#1130)
+ok 57 - however many branches or old notices GitHub can't place, the other owners hear and the run doesn't wait for them (\#1130)
+  ---
+  duration_ms: 1.078417
+  type: 'test'
+  ...
+# Subtest: no turn is kept for an owner who can't be told about it, and it starts in full once they can (\#1130)
+ok 58 - no turn is kept for an owner who can't be told about it, and it starts in full once they can (\#1130)
+  ---
+  duration_ms: 0.4265
+  type: 'test'
+  ...
+# Subtest: an update that keeps failing holds nobody until its owner has been told (\#1130)
+ok 59 - an update that keeps failing holds nobody until its owner has been told (\#1130)
+  ---
+  duration_ms: 0.423875
+  type: 'test'
+  ...
+# Subtest: a promised turn lasts its time even when an older notice's commit can't be placed (\#1130)
+ok 60 - a promised turn lasts its time even when an older notice's commit can't be placed (\#1130)
+  ---
+  duration_ms: 0.391291
+  type: 'test'
+  ...
+# Subtest: an owner who updated keeps the turn even if GitHub hasn't settled the branch at each look after a merge (\#1130)
+ok 61 - an owner who updated keeps the turn even if GitHub hasn't settled the branch at each look after a merge (\#1130)
+  ---
+  duration_ms: 0.276333
+  type: 'test'
+  ...
+# Subtest: commits the branch already had don't make an update when they land (\#1130)
+ok 62 - commits the branch already had don't make an update when they land (\#1130)
+  ---
+  duration_ms: 0.224167
+  type: 'test'
+  ...
+# Subtest: owner notices look through older comment pages and ignore comments from others
+ok 63 - owner notices look through older comment pages and ignore comments from others
+  ---
+  duration_ms: 0.327916
+  type: 'test'
+  ...
+# Subtest: a failed owner-notice read does not stop another PR
+ok 64 - a failed owner-notice read does not stop another PR
+  ---
+  duration_ms: 0.429084
+  type: 'test'
+  ...
+# Subtest: a forbidden queue field is not evidence that the PR has no queue
+ok 65 - a forbidden queue field is not evidence that the PR has no queue
+  ---
+  duration_ms: 0.223542
+  type: 'test'
+  ...
+# Subtest: stale REBASE entries stay queued while other queue methods repair and re-arm
+ok 66 - stale REBASE entries stay queued while other queue methods repair and re-arm
+  ---
+  duration_ms: 0.961791
+  type: 'test'
+  ...
+# Subtest: only confirmed base conflicts leave a REBASE queue, without suggesting a merge
+ok 67 - only confirmed base conflicts leave a REBASE queue, without suggesting a merge
+  ---
+  duration_ms: 0.368208
+  type: 'test'
+  ...
+# Subtest: required check failures still dequeue and explain the failed checks
+ok 68 - required check failures still dequeue and explain the failed checks
+  ---
+  duration_ms: 0.100375
+  type: 'test'
+  ...
+# Subtest: a PR the keeper took out gets its auto-merge back once its conflict is settled, however often it has left (ouro-ui\#7606)
+ok 69 - a PR the keeper took out gets its auto-merge back once its conflict is settled, however often it has left (ouro-ui\#7606)
+  ---
+  duration_ms: 0.120708
+  type: 'test'
+  ...
+# Subtest: an Ouro Current update gets its auto-merge back only once every check has passed (ouro-ui\#7772)
+ok 70 - an Ouro Current update gets its auto-merge back only once every check has passed (ouro-ui\#7772)
+  ---
+  duration_ms: 0.243
+  type: 'test'
+  ...
+# Subtest: auto-merge stays off when the conflict stands, somebody else decided, or the keeper may not arm it (ouro-ui\#7606)
+ok 71 - auto-merge stays off when the conflict stands, somebody else decided, or the keeper may not arm it (ouro-ui\#7606)
+  ---
+  duration_ms: 0.391667
+  type: 'test'
+  ...
+# Subtest: the comment promises auto-merge only where the keeper can turn it back on (ouro-ui\#7606)
+ok 72 - the comment promises auto-merge only where the keeper can turn it back on (ouro-ui\#7606)
+  ---
+  duration_ms: 0.264833
+  type: 'test'
+  ...
+# Subtest: a PR the keeper can't put back is told how, once, even after an older promise (ouro-ui\#7606)
+ok 73 - a PR the keeper can't put back is told how, once, even after an older promise (ouro-ui\#7606)
+  ---
+  duration_ms: 0.36375
+  type: 'test'
+  ...
+# Subtest: a fix that queue-fixes-first is moving is left to it, and comes back if it was removed later (ouro-ui\#7606)
+ok 74 - a fix that queue-fixes-first is moving is left to it, and comes back if it was removed later (ouro-ui\#7606)
+  ---
+  duration_ms: 0.136667
+  type: 'test'
+  ...
+# Subtest: a comment that says a PR left goes once GitHub shows it never did (ouro-ui\#7606)
+ok 75 - a comment that says a PR left goes once GitHub shows it never did (ouro-ui\#7606)
+  ---
+  duration_ms: 0.113875
+  type: 'test'
+  ...
+# Subtest: reads what putting a PR back needs, on every page (ouro-ui\#7606)
+ok 76 - reads what putting a PR back needs, on every page (ouro-ui\#7606)
+  ---
+  duration_ms: 0.095208
+  type: 'test'
+  ...
+# Subtest: a PR dropped over a conflict that nobody takes up is offered to a Dev Box at once, and only once (\#1155)
+ok 77 - a PR dropped over a conflict that nobody takes up is offered to a Dev Box at once, and only once (\#1155)
+  ---
+  duration_ms: 3.344042
+  type: 'test'
+  ...
+# Subtest: one that GitHub's own queue dropped over a conflict is put back once it's clean, and offered while it isn't (\#1346)
+ok 78 - one that GitHub's own queue dropped over a conflict is put back once it's clean, and offered while it isn't (\#1346)
+  ---
+  duration_ms: 2.290541
+  type: 'test'
+  ...
+# Subtest: one that the queue dropped only because a job ran out of time is put back once (\#1438)
+ok 79 - one that the queue dropped only because a job ran out of time is put back once (\#1438)
+  ---
+  duration_ms: 1.551792
+  type: 'test'
+  ...
+# Subtest: a dropped PR isn't offered while somebody is on it, it's on hold, or a box couldn't take it (\#1155)
+ok 80 - a dropped PR isn't offered while somebody is on it, it's on hold, or a box couldn't take it (\#1155)
+  ---
+  duration_ms: 10.58
+  type: 'test'
+  ...
+# Subtest: a claim on its issue keeps it for as long as what it waits for, and no longer
+ok 81 - a claim on its issue keeps it for as long as what it waits for, and no longer
+  ---
+  duration_ms: 2.421
+  type: 'test'
+  ...
+# Subtest: an existing offer pauses for a live issue claim or an open dependency and returns when they clear
+ok 82 - an existing offer pauses for a live issue claim or an open dependency and returns when they clear
+  ---
+  duration_ms: 1.440834
+  type: 'test'
+  ...
+# Subtest: standing blockers are checked once in six ticks; new offers are checked every tick
+ok 83 - standing blockers are checked once in six ticks; new offers are checked every tick
+  ---
+  duration_ms: 1.582083
+  type: 'test'
+  ...
+# Subtest: pull-request dependency reads do not fail the keeper, and shared blockers are read once per tick
+ok 84 - pull-request dependency reads do not fail the keeper, and shared blockers are read once per tick
+  ---
+  duration_ms: 2.709667
+  type: 'test'
+  ...
+# Subtest: a release by whoever pushed ends the quiet hour, unless somebody else may be there (\#1494)
+ok 85 - a release by whoever pushed ends the quiet hour, unless somebody else may be there (\#1494)
+  ---
+  duration_ms: 1.195792
+  type: 'test'
+  ...
+# Subtest: one that failed its own tests and then conflicts is offered with both said, once, and the log says why another is passed over (\#1411)
+ok 86 - one that failed its own tests and then conflicts is offered with both said, once, and the log says why another is passed over (\#1411)
+  ---
+  duration_ms: 0.596166
+  type: 'test'
+  ...
+# Subtest: every one that nobody has is offered, urgent ones first, then the longest wait, ten in a run (\#1346)
+ok 87 - every one that nobody has is offered, urgent ones first, then the longest wait, ten in a run (\#1346)
+  ---
+  duration_ms: 0.745292
+  type: 'test'
+  ...
+# Subtest: one that GitHub can't answer for doesn't keep those behind it from an offer, but two end the pass (\#1346)
+ok 88 - one that GitHub can't answer for doesn't keep those behind it from an offer, but two end the pass (\#1346)
+  ---
+  duration_ms: 0.251125
+  type: 'test'
+  ...
+# Subtest: turning auto-merge on doesn't send a dropped PR to the back (\#1346)
+ok 89 - turning auto-merge on doesn't send a dropped PR to the back (\#1346)
+  ---
+  duration_ms: 0.197167
+  type: 'test'
+  ...
+# Subtest: a dropped PR that heard of its conflict while it was queued is offered at once, with the settled branch in mind (\#1156)
+ok 90 - a dropped PR that heard of its conflict while it was queued is offered at once, with the settled branch in mind (\#1156)
+  ---
+  duration_ms: 0.279625
+  type: 'test'
+  ...
+# Subtest: one that conflicts out of the queue with auto-merge on is offered once nobody has touched it for an hour
+ok 91 - one that conflicts out of the queue with auto-merge on is offered once nobody has touched it for an hour
+  ---
+  duration_ms: 0.929917
+  type: 'test'
+  ...
+# Subtest: a queued PR is told which one ahead it conflicts with, once for each (\#1156)
+ok 92 - a queued PR is told which one ahead it conflicts with, once for each (\#1156)
+  ---
+  duration_ms: 0.881291
+  type: 'test'
+  ...
+# Subtest: only a conflict that is worth settling now is offered (\#1156)
+ok 93 - only a conflict that is worth settling now is offered (\#1156)
+  ---
+  duration_ms: 0.2275
+  type: 'test'
+  ...
+# Subtest: a conflict that isn't due isn't offered, and an offer ends once nothing ahead conflicts (\#1156)
+ok 94 - a conflict that isn't due isn't offered, and an offer ends once nothing ahead conflicts (\#1156)
+  ---
+  duration_ms: 0.19475
+  type: 'test'
+  ...
+# Subtest: a conflict that only one of the two looks found still counts (\#1156)
+ok 95 - a conflict that only one of the two looks found still counts (\#1156)
+  ---
+  duration_ms: 0.084417
+  type: 'test'
+  ...
+# Subtest: every queued PR is tested against all of those ahead, before GitHub has looked at it (\#1156)
+ok 96 - every queued PR is tested against all of those ahead, before GitHub has looked at it (\#1156)
+  ---
+  duration_ms: 104402.563709
+  type: 'test'
+  ...
+# Subtest: a queued PR that conflicts with one ahead is offered at once, urgent ones first, while nobody is on it (\#1156)
+ok 97 - a queued PR that conflicts with one ahead is offered at once, urgent ones first, while nobody is on it (\#1156)
+  ---
+  duration_ms: 1.365834
+  type: 'test'
+  ...
+# Subtest: the offer of a queued PR ends when GitHub builds it after all, or it joins again (\#1156)
+ok 98 - the offer of a queued PR ends when GitHub builds it after all, or it joins again (\#1156)
+  ---
+  duration_ms: 0.25175
+  type: 'test'
+  ...
+# Subtest: the offer ends once the conflict is settled, but not while a box may have more to do (\#1155)
+ok 99 - the offer ends once the conflict is settled, but not while a box may have more to do (\#1155)
+  ---
+  duration_ms: 1.012833
+  type: 'test'
+  ...
+# Subtest: a failed write is tried again, and stops neither the others nor the run (\#1155)
+ok 100 - a failed write is tried again, and stops neither the others nor the run (\#1155)
+  ---
+  duration_ms: 0.73725
+  type: 'test'
+  ...
+# Subtest: failedChecks reports a failing rollup
+ok 101 - failedChecks reports a failing rollup
+  ---
+  duration_ms: 0.026583
+  type: 'test'
+  ...
+# Subtest: failedChecks counts only required checks (gatefold\#491: a failed Shots kept a green PR out of the queue)
+ok 102 - failedChecks counts only required checks (gatefold\#491: a failed Shots kept a green PR out of the queue)
+  ---
+  duration_ms: 0.082042
+  type: 'test'
+  ...
+# Subtest: failedChecks judges only the newest run of each required check (ourostack/.github\#512)
+ok 103 - failedChecks judges only the newest run of each required check (ourostack/.github\#512)
+  ---
+  duration_ms: 0.082083
+  type: 'test'
+  ...
+# Subtest: queueEntries reads every page of a red head's contexts
+ok 104 - queueEntries reads every page of a red head's contexts
+  ---
+  duration_ms: 0.197375
+  type: 'test'
+  ...
+# Subtest: queueEntries reads entries beyond the first page in order
+ok 105 - queueEntries reads entries beyond the first page in order
+  ---
+  duration_ms: 0.149042
+  type: 'test'
+  ...
+# Subtest: one the keeper takes out in this run is in nobody's way (\#1156)
+ok 106 - one the keeper takes out in this run is in nobody's way (\#1156)
+  ---
+  duration_ms: 0.063917
+  type: 'test'
+  ...
+# Subtest: stuckReason keeps an entry whose only failed check is optional
+ok 107 - stuckReason keeps an entry whose only failed check is optional
+  ---
+  duration_ms: 0.03075
+  type: 'test'
+  ...
+# Subtest: processQueue still repairs a stale base when conflict checking cannot confirm a conflict (UNKNOWN)
+ok 108 - processQueue still repairs a stale base when conflict checking cannot confirm a conflict (UNKNOWN)
+  ---
+  duration_ms: 0.17325
+  type: 'test'
+  ...
+# Subtest: processQueue still repairs a stale base when conflict checking cannot confirm a conflict (CONFLICTING)
+ok 109 - processQueue still repairs a stale base when conflict checking cannot confirm a conflict (CONFLICTING)
+  ---
+  duration_ms: 0.069792
+  type: 'test'
+  ...
+# Subtest: processQueue dry run changes nothing
+ok 110 - processQueue dry run changes nothing
+  ---
+  duration_ms: 0.0805
+  type: 'test'
+  ...
+# Subtest: base conflict checks agree, disagree, or fail closed using real local commits
+ok 111 - base conflict checks agree, disagree, or fail closed using real local commits
+  ---
+  duration_ms: 7088.842958
+  type: 'test'
+  ...
+# Subtest: the checker fetches a blobless local remote and detects a real conflict
+ok 112 - the checker fetches a blobless local remote and detects a real conflict
+  ---
+  duration_ms: 4861.041583
+  type: 'test'
+  ...
+# Subtest: a branch that merges cleanly but has a commit the REBASE queue can't replay is a conflict, and the commit is named (\#1433)
+ok 113 - a branch that merges cleanly but has a commit the REBASE queue can't replay is a conflict, and the commit is named (\#1433)
+  ---
+  duration_ms: 30614.680875
+  type: 'test'
+  ...
+# Subtest: one dropped because the queue can't replay a commit is told which, once, and isn't queued again (\#1433)
+ok 114 - one dropped because the queue can't replay a commit is told which, once, and isn't queued again (\#1433)
+  ---
+  duration_ms: 0.89775
+  type: 'test'
+  ...
+# Subtest: one the queue can replay, or that needs no such test, goes back as before (\#1433)
+ok 115 - one the queue can replay, or that needs no such test, goes back as before (\#1433)
+  ---
+  duration_ms: 0.265375
+  type: 'test'
+  ...
+# Subtest: a queued one that GitHub can't build because of one commit leaves the queue and is told which (\#1433)
+ok 116 - a queued one that GitHub can't build because of one commit leaves the queue and is told which (\#1433)
+  ---
+  duration_ms: 0.103459
+  type: 'test'
+  ...
+# Subtest: an entry GitHub can't build is tested against those ahead, and stays in the queue (\#1156)
+ok 117 - an entry GitHub can't build is tested against those ahead, and stays in the queue (\#1156)
+  ---
+  duration_ms: 72788.674292
+  type: 'test'
+  ...
+# Subtest: unknown queue entries require agreement and unchanged base, head and membership
+ok 118 - unknown queue entries require agreement and unchanged base, head and membership
+  ---
+  duration_ms: 0.362542
+  type: 'test'
+  ...
+# Subtest: a slow repository cannot consume another repository's conflict-check budget
+ok 119 - a slow repository cannot consume another repository's conflict-check budget
+  ---
+  duration_ms: 0.518125
+  type: 'test'
+  ...
+# Subtest: every confirmed conflict leaves in the run that finds it, front first
+ok 120 - every confirmed conflict leaves in the run that finds it, front first
+  ---
+  duration_ms: 0.341042
+  type: 'test'
+  ...
+# Subtest: an entry GitHub is already building is never taken out for a conflict
+ok 121 - an entry GitHub is already building is never taken out for a conflict
+  ---
+  duration_ms: 0.133917
+  type: 'test'
+  ...
+# Subtest: a changed base or queue membership prevents removal
+ok 122 - a changed base or queue membership prevents removal
+  ---
+  duration_ms: 0.095625
+  type: 'test'
+  ...
+# Subtest: the first repository rotates between runs while each queue remains front first
+ok 123 - the first repository rotates between runs while each queue remains front first
+  ---
+  duration_ms: 0.158417
+  type: 'test'
+  ...
+# Subtest: the PR pass leaves queued REBASE entries alone and repairs queued MERGE branches
+ok 124 - the PR pass leaves queued REBASE entries alone and repairs queued MERGE branches
+  ---
+  duration_ms: 0.124083
+  type: 'test'
+  ...
+# Subtest: ghArgs sends a number as a typed -F value and a string as -f (an Int! PR number failed as a string and crashed every pass)
+ok 125 - ghArgs sends a number as a typed -F value and a string as -f (an Int! PR number failed as a string and crashed every pass)
+  ---
+  duration_ms: 0.070959
+  type: 'test'
+  ...
+# Subtest: an exhausted quota is told apart from a transient failure
+ok 126 - an exhausted quota is told apart from a transient failure
+  ---
+  duration_ms: 0.024208
+  type: 'test'
+  ...
+# Subtest: a branch already up to date with its base is not a failure: the PR is still re-armed
+ok 127 - a branch already up to date with its base is not a failure: the PR is still re-armed
+  ---
+  duration_ms: 0.148083
+  type: 'test'
+  ...
+# Subtest: a GitHub transient failure on one PR warns and is not counted as a failure: the next tick retries it
+ok 128 - a GitHub transient failure on one PR warns and is not counted as a failure: the next tick retries it
+  ---
+  duration_ms: 0.151416
+  type: 'test'
+  ...
+# Subtest: a workflow-scope refusal comments once, is skipped not failed, and a genuine error still fails
+ok 129 - a workflow-scope refusal comments once, is skipped not failed, and a genuine error still fails
+  ---
+  duration_ms: 0.47125
+  type: 'test'
+  ...
+# Subtest: needsChecksRestart detects BLOCKED non-draft PRs with 0 check runs past the grace window (ouro-ui\#5599)
+ok 130 - needsChecksRestart detects BLOCKED non-draft PRs with 0 check runs past the grace window (ouro-ui\#5599)
+  ---
+  duration_ms: 0.075041
+  type: 'test'
+  ...
+# Subtest: processPrs closes, reopens, comments once, and restores auto-merge on a BLOCKED PR with 0 check runs
+ok 131 - processPrs closes, reopens, comments once, and restores auto-merge on a BLOCKED PR with 0 check runs
+  ---
+  duration_ms: 0.189292
+  type: 'test'
+  ...
+# Subtest: processQueue leaves an unmergeable REBASE entry alone
+ok 132 - processQueue leaves an unmergeable REBASE entry alone
+  ---
+  duration_ms: 0.063
+  type: 'test'
+  ...
+# Subtest: readableData keeps what a token can read when the rest is FORBIDDEN, and nothing else
+ok 133 - readableData keeps what a token can read when the rest is FORBIDDEN, and nothing else
+  ---
+  duration_ms: 0.114834
+  type: 'test'
+  ...
+# Subtest: a refusal isn't retried because the commit body quotes a failure
+ok 134 - a refusal isn't retried because the commit body quotes a failure
+  ---
+  duration_ms: 0.082917
+  type: 'test'
+  ...
+# Subtest: a dropped answer that never reached gh's own error text is still retried
+ok 135 - a dropped answer that never reached gh's own error text is still retried
+  ---
+  duration_ms: 0.106666
+  type: 'test'
+  ...
+# Subtest: the run fails on a real error whose command quotes a failure, and only warns about GitHub's own
+ok 136 - the run fails on a real error whose command quotes a failure, and only warns about GitHub's own
+  ---
+  duration_ms: 0.114792
+  type: 'test'
+  ...
+# Subtest: a queued PR fails its own tests when the job passed just before it and fails in two builds on top (\#954)
+ok 137 - a queued PR fails its own tests when the job passed just before it and fails in two builds on top (\#954)
+  ---
+  duration_ms: 1.779541
+  type: 'test'
+  ...
+# Subtest: a failure that may not be the PR's own keeps it in the queue (\#954)
+ok 138 - a failure that may not be the PR's own keeps it in the queue (\#954)
+  ---
+  duration_ms: 0.262
+  type: 'test'
+  ...
+# Subtest: a test the PR adds is its own, even when the build ahead stopped before saying (ouroboros\#5854)
+ok 139 - a test the PR adds is its own, even when the build ahead stopped before saying (ouroboros\#5854)
+  ---
+  duration_ms: 0.236458
+  type: 'test'
+  ...
+# Subtest: a diff says whether it adds a test, moves it or may only rename one (ouroboros\#5854)
+ok 140 - a diff says whether it adds a test, moves it or may only rename one (ouroboros\#5854)
+  ---
+  duration_ms: 0.345959
+  type: 'test'
+  ...
+# Subtest: builds on top that fail the same job on something else don't blame the PR (\#954)
+ok 141 - builds on top that fail the same job on something else don't blame the PR (\#954)
+  ---
+  duration_ms: 0.115708
+  type: 'test'
+  ...
+# Subtest: two that don't compile, one behind the other, go one after the other, whatever job shows it (\#1395)
+ok 142 - two that don't compile, one behind the other, go one after the other, whatever job shows it (\#1395)
+  ---
+  duration_ms: 0.427292
+  type: 'test'
+  ...
+# Subtest: a test counts by its name, whatever job ran it (\#1395)
+ok 143 - a test counts by its name, whatever job ran it (\#1395)
+  ---
+  duration_ms: 0.198166
+  type: 'test'
+  ...
+# Subtest: a job whose log names nothing known still counts as itself (ouroboros\#6197)
+ok 144 - a job whose log names nothing known still counts as itself (ouroboros\#6197)
+  ---
+  duration_ms: 0.76025
+  type: 'test'
+  ...
+# Subtest: a log says which tests failed and which files didn't compile (\#954)
+ok 145 - a log says which tests failed and which files didn't compile (\#954)
+  ---
+  duration_ms: 0.210875
+  type: 'test'
+  ...
+# Subtest: text from a log can't write Markdown into the comment (\#954)
+ok 146 - text from a log can't write Markdown into the comment (\#954)
+  ---
+  duration_ms: 0.03725
+  type: 'test'
+  ...
+# Subtest: a job that starts failing for everybody takes out one PR, not one after another (\#954)
+ok 147 - a job that starts failing for everybody takes out one PR, not one after another (\#954)
+  ---
+  duration_ms: 0.204417
+  type: 'test'
+  ...
+# Subtest: main's push run doesn't hide what the queue build of the same commit said (\#954)
+ok 148 - main's push run doesn't hide what the queue build of the same commit said (\#954)
+  ---
+  duration_ms: 0.069167
+  type: 'test'
+  ...
+# Subtest: a rerun counts over the run it replaces, even before it starts (\#954)
+ok 149 - a rerun counts over the run it replaces, even before it starts (\#954)
+  ---
+  duration_ms: 0.028791
+  type: 'test'
+  ...
+# Subtest: a test an open issue shows failing by chance blames nobody, and the next failure is still judged (\#954)
+ok 150 - a test an open issue shows failing by chance blames nobody, and the next failure is still judged (\#954)
+  ---
+  duration_ms: 2.502084
+  type: 'test'
+  ...
+# Subtest: an issue about a lived-in scenario excuses that one, however it's written (\#954)
+ok 151 - an issue about a lived-in scenario excuses that one, however it's written (\#954)
+  ---
+  duration_ms: 0.098208
+  type: 'test'
+  ...
+# Subtest: no pull request merges with a failing test of a scheduled job, and a failing test never stops one (\#1251, \#1263)
+ok 152 - no pull request merges with a failing test of a scheduled job, and a failing test never stops one (\#1251, \#1263)
+  ---
+  duration_ms: 38.638125
+  type: 'test'
+  ...
+# Subtest: it takes out one PR a queue and says why; a dry run only says so (\#954)
+ok 153 - it takes out one PR a queue and says why; a dry run only says so (\#954)
+  ---
+  duration_ms: 0.824958
+  type: 'test'
+  ...
+# Subtest: own tests: a build a Mac has blamed is taken out, and one it only failed isn't
+ok 154 - own tests: a build a Mac has blamed is taken out, and one it only failed isn't
+  ---
+  duration_ms: 0.209834
+  type: 'test'
+  ...
+# Subtest: a job's log is read from either form of its page, and anything else says what it got
+ok 155 - a job's log is read from either form of its page, and anything else says what it got
+  ---
+  duration_ms: 0.121625
+  type: 'test'
+  ...
+# Subtest: a note the keeper posts today is left as it is, whatever kind it is (ouroboros\#4394)
+ok 156 - a note the keeper posts today is left as it is, whatever kind it is (ouroboros\#4394)
+  ---
+  duration_ms: 0.526167
+  type: 'test'
+  ...
+# Subtest: every note says what to do when somebody else pushed meanwhile, and none asks for a new number over it (ouroboros\#4394)
+ok 157 - every note says what to do when somebody else pushed meanwhile, and none asks for a new number over it (ouroboros\#4394)
+  ---
+  duration_ms: 0.469
+  type: 'test'
+  ...
+# Subtest: when the wording changes, notes posted before get it by themselves, and keep what was true only for them (ouroboros\#4394)
+ok 158 - when the wording changes, notes posted before get it by themselves, and keep what was true only for them (ouroboros\#4394)
+  ---
+  duration_ms: 0.99075
+  type: 'test'
+  ...
+# Subtest: only the keeper's own notes about a conflict are reworded, and only where the queue rebases (ouroboros\#4394)
+ok 159 - only the keeper's own notes about a conflict are reworded, and only where the queue rebases (ouroboros\#4394)
+  ---
+  duration_ms: 0.126667
+  type: 'test'
+  ...
+# Subtest: a note stays as it is while somebody is on the pull request, and a limit leaves the rest for later runs (ouroboros\#4394)
+ok 160 - a note stays as it is while somebody is on the pull request, and a limit leaves the rest for later runs (ouroboros\#4394)
+  ---
+  duration_ms: 0.418833
+  type: 'test'
+  ...
+# Subtest: a reworded note is no new offer, and how long a pull request has waited stays the same (ouroboros\#4394)
+ok 161 - a reworded note is no new offer, and how long a pull request has waited stays the same (ouroboros\#4394)
+  ---
+  duration_ms: 1.014917
+  type: 'test'
+  ...
+# Subtest: what was true only for one comes from its note, not from how the pull request is now (ouroboros\#4394)
+ok 162 - what was true only for one comes from its note, not from how the pull request is now (ouroboros\#4394)
+  ---
+  duration_ms: 0.303791
+  type: 'test'
+  ...
+# Subtest: a pull request that can't be read doesn't keep the notes behind it from being reworded (ouroboros\#4394)
+ok 163 - a pull request that can't be read doesn't keep the notes behind it from being reworded (ouroboros\#4394)
+  ---
+  duration_ms: 0.400958
+  type: 'test'
+  ...
+# Subtest: every run rewords old notes, after it has told and offered (ouroboros\#4394)
+ok 164 - every run rewords old notes, after it has told and offered (ouroboros\#4394)
+  ---
+  duration_ms: 0.304417
+  type: 'test'
+  ...
+# Subtest: the list of open pull requests carries the branch name that a reworded note needs (ouroboros\#4394)
+ok 165 - the list of open pull requests carries the branch name that a reworded note needs (ouroboros\#4394)
+  ---
+  duration_ms: 0.088916
+  type: 'test'
+  ...
+1..165
+# tests 165
+# suites 0
+# pass 165
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 220443.871084

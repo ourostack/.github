@@ -1,0 +1,8 @@
+ok   a claim says what it waits for
+ok   a later wait for something else is written
+ok   and its writer hears at once that it doesn't count
+ok   and which line to add
+ok   with that line
+FAIL its writer hears nothing
+     ouro-pr: your claim on #7 now says it: https://github.com/ourostack/example/commit/32376297e5212629ef14cca026a5ce816e59797f. It lapses when it would have.
+     ouro-pr: what that wait names can't be read, so nobody can tell whether it keeps your claim. Check its number or link.

@@ -1,0 +1,640 @@
+TAP version 13
+# Subtest: the real issue reader resumes either wait order early or at its deadline, without borrowing an older comment's run
+ok 1 - the real issue reader resumes either wait order early or at its deadline, without borrowing an older comment's run
+  ---
+  duration_ms: 17.347625
+  type: 'test'
+  ...
+# Subtest: the real issue reader follows a newer wait past an older one that is over
+ok 2 - the real issue reader follows a newer wait past an older one that is over
+  ---
+  duration_ms: 1.888084
+  type: 'test'
+  ...
+# Subtest: work ready lists cards, issues no card has and our stopped pull requests, in the order somebody waits for them
+ok 3 - work ready lists cards, issues no card has and our stopped pull requests, in the order somebody waits for them
+  ---
+  duration_ms: 1711.578542
+  type: 'test'
+  ...
+# Subtest: a card waits exactly as long as what it names
+ok 4 - a card waits exactly as long as what it names
+  ---
+  duration_ms: 2478.472
+  type: 'test'
+  ...
+# Subtest: a pull request only its maintainers can merge waits for them, until it's our turn
+ok 5 - a pull request only its maintainers can merge waits for them, until it's our turn
+  ---
+  duration_ms: 3682.696459
+  type: 'test'
+  ...
+# Subtest: a long review neither hides work nor loses our reply between polls
+ok 6 - a long review neither hides work nor loses our reply between polls
+  ---
+  duration_ms: 2944.728833
+  type: 'test'
+  ...
+# Subtest: a maintainer's decision doesn't hide work on another pull request for the step or issue
+ok 7 - a maintainer's decision doesn't hide work on another pull request for the step or issue
+  ---
+  duration_ms: 6969.591042
+  type: 'test'
+  ...
+# Subtest: only a required failure stops auto-merge, on a card, its own wait, an issue's fix or a pull request found by search
+ok 8 - only a required failure stops auto-merge, on a card, its own wait, an issue's fix or a pull request found by search
+  ---
+  duration_ms: 6449.167875
+  type: 'test'
+  ...
+# Subtest: a moving pull request doesn't hide a required failure on the same review step or issue
+ok 9 - a moving pull request doesn't hide a required failure on the same review step or issue
+  ---
+  duration_ms: 4054.88325
+  type: 'test'
+  ...
+# Subtest: unread checks wait for a fresh poll without hiding a due look or an open review comment
+ok 10 - unread checks wait for a fresh poll without hiding a due look or an open review comment
+  ---
+  duration_ms: 3312.243333
+  type: 'test'
+  ...
+# Subtest: a next step holds the issues it names only on a card without a steps table
+ok 11 - a next step holds the issues it names only on a card without a steps table
+  ---
+  duration_ms: 1675.181917
+  type: 'test'
+  ...
+# Subtest: a wait for a pull request that was closed without merging is work, and its reason says so
+ok 12 - a wait for a pull request that was closed without merging is work, and its reason says so
+  ---
+  duration_ms: 1342.132667
+  type: 'test'
+  ...
+# Subtest: only issues that changed are read in full again, also by the next process
+ok 13 - only issues that changed are read in full again, also by the next process
+  ---
+  duration_ms: 4355.417875
+  type: 'test'
+  ...
+# Subtest: an issue that is gone but still listed is left out, and any other failed read is said
+ok 14 - an issue that is gone but still listed is left out, and any other failed read is said
+  ---
+  duration_ms: 4453.696584
+  type: 'test'
+  ...
+# Subtest: issues are still offered when they can't be kept
+ok 15 - issues are still offered when they can't be kept
+  ---
+  duration_ms: 2506.761958
+  type: 'test'
+  ...
+# Subtest: no pull request is offered while the issues can't be read, because one of them may have it
+ok 16 - no pull request is offered while the issues can't be read, because one of them may have it
+  ---
+  duration_ms: 1637.735
+  type: 'test'
+  ...
+# Subtest: an issue waits while the pull request that fixes it can't be read, and everything else still goes
+ok 17 - an issue waits while the pull request that fixes it can't be read, and everything else still goes
+  ---
+  duration_ms: 1599.541709
+  type: 'test'
+  ...
+# Subtest: what somebody else on our GitHub account pushed or said in the last two hours is theirs, whatever a bot says
+ok 18 - what somebody else on our GitHub account pushed or said in the last two hours is theirs, whatever a bot says
+  ---
+  duration_ms: 1702.248584
+  type: 'test'
+  ...
+# Subtest: what can't be told is said, and nothing falls out of the list
+ok 19 - what can't be told is said, and nothing falls out of the list
+  ---
+  duration_ms: 1533.298375
+  type: 'test'
+  ...
+# Subtest: issues past the most that one GitHub search gives are read too
+ok 20 - issues past the most that one GitHub search gives are read too
+  ---
+  duration_ms: 1746.939166
+  type: 'test'
+  ...
+# Subtest: work ready says so when GitHub gives fewer than it counts
+ok 21 - work ready says so when GitHub gives fewer than it counts
+  ---
+  duration_ms: 3283.891375
+  type: 'test'
+  ...
+# Subtest: a published _meta/work-stopped.md stops everything, and taking it away starts it again
+ok 22 - a published _meta/work-stopped.md stops everything, and taking it away starts it again
+  ---
+  duration_ms: 3509.204708
+  type: 'test'
+  ...
+# Subtest: an issue that a step filed elsewhere and waits for stays ready
+ok 23 - an issue that a step filed elsewhere and waits for stays ready
+  ---
+  duration_ms: 1722.399667
+  type: 'test'
+  ...
+# Subtest: a wait before the next action leaves the issue ready and holds the card until both runs finish
+ok 24 - a wait before the next action leaves the issue ready and holds the card until both runs finish
+  ---
+  duration_ms: 3551.236875
+  type: 'test'
+  ...
+# Subtest: a card goes on when its date has come, its card is done or what it names is over or doesn't exist, and waits for what can't be read
+ok 25 - a card goes on when its date has come, its card is done or what it names is over or doesn't exist, and waits for what can't be read
+  ---
+  duration_ms: 3649.174917
+  type: 'test'
+  ...
+# Subtest: without a desk, a claim of this machine's own worker holds an issue until that worker was seen to end
+ok 26 - without a desk, a claim of this machine's own worker holds an issue until that worker was seen to end
+  ---
+  duration_ms: 35266.344708
+  type: 'test'
+  ...
+# Subtest: an issue whose pull request stopped is ready and says why
+ok 27 - an issue whose pull request stopped is ready and says why
+  ---
+  duration_ms: 13146.669834
+  type: 'test'
+  ...
+# Subtest: what couldn't be read is said once, where the count is, and a config that can't be read says what to pass
+ok 28 - what couldn't be read is said once, where the count is, and a config that can't be read says what to pass
+  ---
+  duration_ms: 13608.199625
+  type: 'test'
+  ...
+# Subtest: a wait for something with a date after it ends with whichever comes first, on a card and on an issue
+ok 29 - a wait for something with a date after it ends with whichever comes first, on a card and on an issue
+  ---
+  duration_ms: 9242.674208
+  type: 'test'
+  ...
+# Subtest: an issue labelled waiting needs no time: it waits for what it names, and is ready once that came or its own pull request stopped
+ok 30 - an issue labelled waiting needs no time: it waits for what it names, and is ready once that came or its own pull request stopped
+  ---
+  duration_ms: 10098.968375
+  type: 'test'
+  ...
+# Subtest: a pull request without an issue, labelled waiting, waits for what it names before its conflict is anyone's work
+ok 31 - a pull request without an issue, labelled waiting, waits for what it names before its conflict is anyone's work
+  ---
+  duration_ms: 18764.294958
+  type: 'test'
+  ...
+# Subtest: an issue whose own pull request failed a required check is ready while that commit's run goes on, and still waits for anything else
+ok 32 - an issue whose own pull request failed a required check is ready while that commit's run goes on, and still waits for anything else
+  ---
+  duration_ms: 22945.503292
+  type: 'test'
+  ...
+# Subtest: a wait that is only a time ends when the issue's own pull request, set to merge, has a conflict or failed a required check since
+ok 33 - a wait that is only a time ends when the issue's own pull request, set to merge, has a conflict or failed a required check since
+  ---
+  duration_ms: 6199.162416
+  type: 'test'
+  ...
+# Subtest: a wait ends when the merge queue dropped the issue's own pull request since its last commit, over a conflict or a failed required check
+ok 34 - a wait ends when the merge queue dropped the issue's own pull request since its last commit, over a conflict or a failed required check
+  ---
+  duration_ms: 7485.869917
+  type: 'test'
+  ...
+# Subtest: a conflict in an issue's own pull request, set to merge, ends a wait for it or for a run of its newest commit
+ok 35 - a conflict in an issue's own pull request, set to merge, ends a wait for it or for a run of its newest commit
+  ---
+  duration_ms: 26428.239708
+  type: 'test'
+  ...
+# Subtest: work that waits for its own pull request on another branch is ready when that one stops, and other work still waits for it
+ok 36 - work that waits for its own pull request on another branch is ready when that one stops, and other work still waits for it
+  ---
+  duration_ms: 7599.30525
+  type: 'test'
+  ...
+# Subtest: the newest ask goes first, and an issue it waits for takes its place
+ok 37 - the newest ask goes first, and an issue it waits for takes its place
+  ---
+  duration_ms: 9029.504208
+  type: 'test'
+  ...
+# Subtest: among the asks, work whose pull request stopped takes turns with the rest, the one left longest first
+ok 38 - among the asks, work whose pull request stopped takes turns with the rest, the one left longest first
+  ---
+  duration_ms: 26348.491334
+  type: 'test'
+  ...
+# Subtest: an issue another machine's agent has had since GitHub was read waits until it has been read again
+ok 39 - an issue another machine's agent has had since GitHub was read waits until it has been read again
+  ---
+  duration_ms: 8222.529
+  type: 'test'
+  ...
+# Subtest: one issue that a stopped pull request fixes takes the place of the newest asked-for card that waits for it
+ok 40 - one issue that a stopped pull request fixes takes the place of the newest asked-for card that waits for it
+  ---
+  duration_ms: 4503.519584
+  type: 'test'
+  ...
+# Subtest: an issue keeps the better of its own place and the one from its pull request, and one that waits for another pull request doesn't take it
+ok 41 - an issue keeps the better of its own place and the one from its pull request, and one that waits for another pull request doesn't take it
+  ---
+  duration_ms: 6629.890458
+  type: 'test'
+  ...
+# Subtest: what keeps a main red goes first among the asks, and so does a card it points to, until it's closed or its step waits
+ok 42 - what keeps a main red goes first among the asks, and so does a card it points to, until it's closed or its step waits
+  ---
+  duration_ms: 7287.565625
+  type: 'test'
+  ...
+# Subtest: an issue about a red main that no card has goes before what was asked for, and waits like any other
+ok 43 - an issue about a red main that no card has goes before what was asked for, and waits like any other
+  ---
+  duration_ms: 4249.191542
+  type: 'test'
+  ...
+# Subtest: an issue that says who it hurt goes between a red main and the asks: what can't be undone first, then the newest day
+ok 44 - an issue that says who it hurt goes between a red main and the asks: what can't be undone first, then the newest day
+  ---
+  duration_ms: 11416.3555
+  type: 'test'
+  ...
+# Subtest: a card takes the place of a hurting issue its step is about, and so does what that step waits for
+ok 45 - a card takes the place of a hurting issue its step is about, and so does what that step waits for
+  ---
+  duration_ms: 38908.609042
+  type: 'test'
+  ...
+# Subtest: a card that has an issue labelled priority takes that issue's place
+ok 46 - a card that has an issue labelled priority takes that issue's place
+  ---
+  duration_ms: 19007.296958
+  type: 'test'
+  ...
+# Subtest: every card a step points to takes the asked-for card's place
+ok 47 - every card a step points to takes the asked-for card's place
+  ---
+  duration_ms: 7483.250667
+  type: 'test'
+  ...
+# Subtest: a step handed to another card waits for it, and the card's other steps and their issues don't
+ok 48 - a step handed to another card waits for it, and the card's other steps and their issues don't
+  ---
+  duration_ms: 13052.055542
+  type: 'test'
+  ...
+# Subtest: a step about a red main puts the card that holds it up first, not its own card, and what a later step waits for keeps the ask's place
+ok 49 - a step about a red main puts the card that holds it up first, not its own card, and what a later step waits for keeps the ask's place
+  ---
+  duration_ms: 2454.92875
+  type: 'test'
+  ...
+# Subtest: a card that can fix a red main by itself doesn't put what its other steps wait for first
+ok 50 - a card that can fix a red main by itself doesn't put what its other steps wait for first
+  ---
+  duration_ms: 1982.707875
+  type: 'test'
+  ...
+# Subtest: an issue a step names is free while that step waits for the pull request that fixes it
+ok 51 - an issue a step names is free while that step waits for the pull request that fixes it
+  ---
+  duration_ms: 2022.076708
+  type: 'test'
+  ...
+# Subtest: an issue or pull request an asked-for card waits for stays free though another card mentions it
+ok 52 - an issue or pull request an asked-for card waits for stays free though another card mentions it
+  ---
+  duration_ms: 1817.321209
+  type: 'test'
+  ...
+# Subtest: even paused, a card keeps its branch and reviews, not a mention, a prerequisite or a finished step
+not ok 53 - even paused, a card keeps its branch and reviews, not a mention, a prerequisite or a finished step
+  ---
+  duration_ms: 2988.529
+  type: 'test'
+  location: '<work>/desk6/tests/desk/mcp/__tests__/runtime/work_ready.test.js:1142:1'
+  failureType: 'testCodeFailure'
+  error: |-
+    Expected values to be strictly deep-equal:
+    + actual - expected
+    
+      [
+    +   'o/r#11',
+        'o/r#12',
+        'o/r#14',
+        'o/r#15',
+        'o/r#16'
+      ]
+    
+  code: 'ERR_ASSERTION'
+  name: 'AssertionError'
+  expected:
+    0: 'o/r#12'
+    1: 'o/r#14'
+    2: 'o/r#15'
+    3: 'o/r#16'
+  actual:
+    0: 'o/r#11'
+    1: 'o/r#12'
+    2: 'o/r#14'
+    3: 'o/r#15'
+    4: 'o/r#16'
+  operator: 'deepStrictEqual'
+  stack: |-
+    TestContext.<anonymous> (file://<work>/desk6/tests/desk/mcp/__tests__/runtime/work_ready.test.js:1162:10)
+    Test.runInAsyncScope (node:async_hooks:214:14)
+    Test.run (node:internal/test_runner/test:1047:25)
+    Test.processPendingSubtests (node:internal/test_runner/test:744:18)
+    Test.postRun (node:internal/test_runner/test:1173:19)
+    Test.run (node:internal/test_runner/test:1101:12)
+    async Test.processPendingSubtests (node:internal/test_runner/test:744:7)
+  ...
+# Subtest: an issue stands for a stopped prerequisite but never gives a card's own pull request a second agent
+ok 54 - an issue stands for a stopped prerequisite but never gives a card's own pull request a second agent
+  ---
+  duration_ms: 52233.747458
+  type: 'test'
+  ...
+# Subtest: a claim the mentioning card found behind a page of comments still protects the pull request
+ok 55 - a claim the mentioning card found behind a page of comments still protects the pull request
+  ---
+  duration_ms: 24093.407542
+  type: 'test'
+  ...
+# Subtest: an issue can be the only link to a stopped prerequisite, including when the pull search misses it
+ok 56 - an issue can be the only link to a stopped prerequisite, including when the pull search misses it
+  ---
+  duration_ms: 22365.184958
+  type: 'test'
+  ...
+# Subtest: asks of the same date take turns on all machines, and a newer one still goes first
+not ok 57 - asks of the same date take turns on all machines, and a newer one still goes first
+  ---
+  duration_ms: 12514.928875
+  type: 'test'
+  location: '<work>/desk6/tests/desk/mcp/__tests__/runtime/work_ready.test.js:1265:1'
+  failureType: 'testCodeFailure'
+  error: |-
+    Expected values to be strictly deep-equal:
+    + actual - expected
+    
+      [
+        'newer',
+    +   'c',
+        'b',
+        'a',
+    -   'c'
+      ]
+    
+  code: 'ERR_ASSERTION'
+  name: 'AssertionError'
+  expected:
+    0: 'newer'
+    1: 'b'
+    2: 'a'
+    3: 'c'
+  actual:
+    0: 'newer'
+    1: 'c'
+    2: 'b'
+    3: 'a'
+  operator: 'deepStrictEqual'
+  stack: |-
+    TestContext.<anonymous> (file://<work>/desk6/tests/desk/mcp/__tests__/runtime/work_ready.test.js:1276:10)
+    Test.runInAsyncScope (node:async_hooks:214:14)
+    Test.run (node:internal/test_runner/test:1047:25)
+    Test.processPendingSubtests (node:internal/test_runner/test:744:18)
+    Test.postRun (node:internal/test_runner/test:1173:19)
+    Test.run (node:internal/test_runner/test:1101:12)
+    process.processTicksAndRejections (node:internal/process/task_queues:103:5)
+    async Test.processPendingSubtests (node:internal/test_runner/test:744:7)
+  ...
+# Subtest: an issue labelled asked-for stands among the asks by when it was made or reopened, and takes turns with them
+ok 58 - an issue labelled asked-for stands among the asks by when it was made or reopened, and takes turns with them
+  ---
+  duration_ms: 4528.402334
+  type: 'test'
+  ...
+# Subtest: a card that has an asked-for issue takes its place, and an asked-for issue whose pull request stopped gets its turn first
+ok 59 - a card that has an asked-for issue takes its place, and an asked-for issue whose pull request stopped gets its turn first
+  ---
+  duration_ms: 2594.338291
+  type: 'test'
+  ...
+# Subtest: the place an issue gives its card goes on to what that card waits for, unless the card is paused
+ok 60 - the place an issue gives its card goes on to what that card waits for, unless the card is paused
+  ---
+  duration_ms: 2477.489375
+  type: 'test'
+  ...
+# Subtest: a finished pull request that only has a conflict goes ahead of bugs, by itself or for its issue
+ok 61 - a finished pull request that only has a conflict goes ahead of bugs, by itself or for its issue
+  ---
+  duration_ms: 2350.4715
+  type: 'test'
+  ...
+# Subtest: a claim on a pull request holds its issue, and one on an issue its pull request
+ok 62 - a claim on a pull request holds its issue, and one on an issue its pull request
+  ---
+  duration_ms: 2449.220709
+  type: 'test'
+  ...
+# Subtest: a claim in a comment of ours holds like one in the repository, and one that waits is kept until its time
+ok 63 - a claim in a comment of ours holds like one in the repository, and one that waits is kept until its time
+  ---
+  duration_ms: 2523.724917
+  type: 'test'
+  ...
+# Subtest: a wait that may be from before the rule keeps its two hours more, until a release or another holder
+ok 64 - a wait that may be from before the rule keeps its two hours more, until a release or another holder
+  ---
+  duration_ms: 2441.798042
+  type: 'test'
+  ...
+# Subtest: work that had nothing to do and then read differently doesn't wait again once it reads as before
+ok 65 - work that had nothing to do and then read differently doesn't wait again once it reads as before
+  ---
+  duration_ms: 1.122167
+  type: 'test'
+  ...
+# Subtest: what a bot says on an issue doesn't count as progress on it, and what anybody else says does
+ok 66 - what a bot says on an issue doesn't count as progress on it, and what anybody else says does
+  ---
+  duration_ms: 1.448084
+  type: 'test'
+  ...
+# Subtest: an issue or pull request claimed elsewhere holds only the step that has it, until the claim lapses
+ok 67 - an issue or pull request claimed elsewhere holds only the step that has it, until the claim lapses
+  ---
+  duration_ms: 3039.33525
+  type: 'test'
+  ...
+# Subtest: a claim still holds a stopped review repeated in a wait or identified by the card's branch
+ok 68 - a claim still holds a stopped review repeated in a wait or identified by the card's branch
+  ---
+  duration_ms: 8812.710875
+  type: 'test'
+  ...
+# Subtest: a stacked review leaves its prerequisite pull request available for a separate worker
+ok 69 - a stacked review leaves its prerequisite pull request available for a separate worker
+  ---
+  duration_ms: 2413.777459
+  type: 'test'
+  ...
+# Subtest: a new card keeps its issue's comment claim between polls and past a page of replies
+ok 70 - a new card keeps its issue's comment claim between polls and past a page of replies
+  ---
+  duration_ms: 14333.740833
+  type: 'test'
+  ...
+# Subtest: one inaccessible repository leaves other steps' claims readable, including claims in comments
+ok 71 - one inaccessible repository leaves other steps' claims readable, including claims in comments
+  ---
+  duration_ms: 76231.48
+  type: 'test'
+  ...
+# Subtest: a readable claim does not stand in for the status of a review GitHub omitted
+ok 72 - a readable claim does not stand in for the status of a review GitHub omitted
+  ---
+  duration_ms: 13109.24625
+  type: 'test'
+  ...
+# Subtest: work run reads card claims again before dispatch, even without an issue search
+ok 73 - work run reads card claims again before dispatch, even without an issue search
+  ---
+  duration_ms: 83403.365375
+  type: 'test'
+  ...
+# Subtest: a claim younger than two hours holds an issue or pull request, unless it was given back or is this work's own
+ok 74 - a claim younger than two hours holds an issue or pull request, unless it was given back or is this work's own
+  ---
+  duration_ms: 32807.280042
+  type: 'test'
+  ...
+# Subtest: a reopened issue counts from when it was last reopened
+ok 75 - a reopened issue counts from when it was last reopened
+  ---
+  duration_ms: 4470.203792
+  type: 'test'
+  ...
+# Subtest: a wait for a workflow run ends with the run, and a date that came only asks for a look
+ok 76 - a wait for a workflow run ends with the run, and a date that came only asks for a look
+  ---
+  duration_ms: 16762.041333
+  type: 'test'
+  ...
+# Subtest: a cancelled run follows its replacements only until the first result, on cards and issues
+ok 77 - a cancelled run follows its replacements only until the first result, on cards and issues
+  ---
+  duration_ms: 70479.631208
+  type: 'test'
+  ...
+# Subtest: at the deadline the worker knows which replacement to check, whether or not it finished
+ok 78 - at the deadline the worker knows which replacement to check, whether or not it finished
+  ---
+  duration_ms: 85133.427625
+  type: 'test'
+  ...
+# Subtest: a step that is in review only because its pull request is a draft waits for the steps before it
+ok 79 - a step that is in review only because its pull request is a draft waits for the steps before it
+  ---
+  duration_ms: 34060.876792
+  type: 'test'
+  ...
+# Subtest: a merged step waits as long as the step after it says
+ok 80 - a merged step waits as long as the step after it says
+  ---
+  duration_ms: 2314.114875
+  type: 'test'
+  ...
+# Subtest: when every step is settled the next step is what's left, so its wait and the issues it names count
+ok 81 - when every step is settled the next step is what's left, so its wait and the issues it names count
+  ---
+  duration_ms: 2520.495542
+  type: 'test'
+  ...
+# Subtest: a citation on another open PR does not start work while the step's own PR merges
+ok 82 - a citation on another open PR does not start work while the step's own PR merges
+  ---
+  duration_ms: 5581.647083
+  type: 'test'
+  ...
+# Subtest: a card with only tell-the-person left is no worker's
+ok 83 - a card with only tell-the-person left is no worker's
+  ---
+  duration_ms: 1762.652708
+  type: 'test'
+  ...
+# Subtest: judging one card again says when it is gone, or when what it waits for can't be read
+ok 84 - judging one card again says when it is gone, or when what it waits for can't be read
+  ---
+  duration_ms: 3677.883584
+  type: 'test'
+  ...
+# Subtest: an older issue with saved work leads its group and the worker sees only branches still ahead without a pull request
+ok 85 - an older issue with saved work leads its group and the worker sees only branches still ahead without a pull request
+  ---
+  duration_ms: 8498.489375
+  type: 'test'
+  ...
+# Subtest: a saved branch still counts past the comment window, and another push counts as progress
+ok 86 - a saved branch still counts past the comment window, and another push counts as progress
+  ---
+  duration_ms: 5239.853209
+  type: 'test'
+  ...
+# Subtest: another issue's branch link or missing comments don't change this issue's progress
+ok 87 - another issue's branch link or missing comments don't change this issue's progress
+  ---
+  duration_ms: 15363.556875
+  type: 'test'
+  ...
+# Subtest: one unreadable branch reports a problem without hiding another issue's saved work
+ok 88 - one unreadable branch reports a problem without hiding another issue's saved work
+  ---
+  duration_ms: 7091.431292
+  type: 'test'
+  ...
+# Subtest: only work whose last worker got no further goes behind the others
+ok 89 - only work whose last worker got no further goes behind the others
+  ---
+  duration_ms: 14483.049167
+  type: 'test'
+  ...
+# Subtest: ready shows the oldest issue with the turn's label where its turn comes
+ok 90 - ready shows the oldest issue with the turn's label where its turn comes
+  ---
+  duration_ms: 63007.106292
+  type: 'test'
+  ...
+# Subtest: a desk another process has just cloned is used as it is
+ok 91 - a desk another process has just cloned is used as it is
+  ---
+  duration_ms: 7526.576709
+  type: 'test'
+  ...
+# Subtest: a cloud agent's draft and the issue it was started on are one piece of work, though GitHub links neither
+ok 92 - a cloud agent's draft and the issue it was started on are one piece of work, though GitHub links neither
+  ---
+  duration_ms: 7221.722792
+  type: 'test'
+  ...
+# Subtest: an issue waits while its cloud agent may still be at work, and no longer once a seat's worker has it
+ok 93 - an issue waits while its cloud agent may still be at work, and no longer once a seat's worker has it
+  ---
+  duration_ms: 30290.234291
+  type: 'test'
+  ...
+1..93
+# tests 93
+# suites 0
+# pass 91
+# fail 2
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 1159902.578291

@@ -1,0 +1,30 @@
+ok   a wait with no one thing in it is written
+ok   and says how to write one that counts
+ok   an example of a wait in a code fence is written
+ok   and hears nothing of a wait
+ok   a wait with a time nobody can read is written
+ok   and says that the time can't be read
+ok   one that names a pull request is written
+ok   and hears nothing of that
+ok   its time is moved
+ok   and hears what a later time needs
+ok   with what was checked
+ok   it hears nothing
+ok   a date in the past is written
+ok   and says so
+ok   a time with no wait is written
+ok   and says what's missing
+ok   a wait for the issue itself is written
+ok   and says it's the issue itself
+ok   a wait for something that has ended
+ok   is told so
+ok   one for something that can't be read
+ok   is told that too
+ok   a time that has passed is moved
+ok   and hears that it takes a new line, not that #12 has ended
+ok   a claim says what it waits for
+ok   a later wait for something else is written
+ok   and its writer hears at once that it doesn't count
+ok   and which line to add
+ok   with that line
+ok   its writer hears nothing

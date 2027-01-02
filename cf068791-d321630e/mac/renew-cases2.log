@@ -1,0 +1,13 @@
+### plain claim again after it ran out
+exit 0
+ouro-pr: your claim on #7 lapsed (no activity since 2027-01-15T05:50:00Z), so claiming it again renews it.
+ouro-pr: assigned #7 to alice.
+ouro-pr: claimed #7 as a.
+ouro-pr: To add notes to it: gh ouro-pr claim https://github.com/ourostack/example/issues/7 --as a --says "<all your notes>". They replace the ones before.
+ouro-pr: When you push your branch, link it in a comment on the issue: https://github.com/ourostack/example/tree/<branch>. Until a pull request for the issue is open, its pushes keep your claim live only if it's linked.
+ouro-pr: Once you know the cause, write it in one sentence with no tool, language or file in it ("a saved copy goes stale", not "the price page is old"). Then look for every other place that sentence is true, and keep looking after you find one. Put the sentence and what you found in the pull request, and file each place as its own issue, so this fix stays small. If you later take on more under this claim, hand part 
+now: claimed a
+### --renew, run out, b has claimed since
+exit 1
+ouro-pr: only the session holding #7 can renew its claim; nothing was claimed.
+now: claimed b

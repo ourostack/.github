@@ -1,0 +1,14 @@
+ok   a build, because it needs one
+ok   _#6_ to merge, because it needs this one
+ok   the colour #6b6b6b on https://example.com/board/#6 at step_#6, because it reads better
+ok   OuroStack/Example#6 (https://github.com/ourostack/example/pull/6), because it needs this one
+ok   GitHub never answers 'pulls/6 --jq .state', and nobody is told to stop
+tools/ouro-pr/test/wait.sh: line 49: 49399 Terminated: 15          STALL=$1 OURO_PR_MUTUAL_WAIT=5 OURO_PR_MAIN=1 OURO_PR_NOW=1800000000 WAIT_LOG="$work/writes" PATH="$work/bin:$PATH" /bin/bash "$here/../ouro-pr.sh" wait 5 "#6, because it needs this one" > "$work/pipe" 2>&1
+ok   GitHub never answers 'pulls/6 --jq .state', and main is told to stop
+tools/ouro-pr/test/wait.sh: line 49: 52889 Terminated: 15          STALL=$1 OURO_PR_MUTUAL_WAIT=5 OURO_PR_MAIN=1 OURO_PR_NOW=1800000000 WAIT_LOG="$work/writes" PATH="$work/bin:$PATH" /bin/bash "$here/../ouro-pr.sh" wait 5 "#6, because it needs this one" > "$work/pipe" 2>&1
+ok   GitHub never answers 'pulls/6 --jq .state', and group is told to stop
+ok   GitHub never answers 'pull/6 --json comments', and nobody is told to stop
+tools/ouro-pr/test/wait.sh: line 49: 60322 Terminated: 15          STALL=$1 OURO_PR_MUTUAL_WAIT=5 OURO_PR_MAIN=1 OURO_PR_NOW=1800000000 WAIT_LOG="$work/writes" PATH="$work/bin:$PATH" /bin/bash "$here/../ouro-pr.sh" wait 5 "#6, because it needs this one" > "$work/pipe" 2>&1
+ok   GitHub never answers 'pull/6 --json comments', and main is told to stop
+tools/ouro-pr/test/wait.sh: line 49: 64544 Terminated: 15          STALL=$1 OURO_PR_MUTUAL_WAIT=5 OURO_PR_MAIN=1 OURO_PR_NOW=1800000000 WAIT_LOG="$work/writes" PATH="$work/bin:$PATH" /bin/bash "$here/../ouro-pr.sh" wait 5 "#6, because it needs this one" > "$work/pipe" 2>&1
+ok   GitHub never answers 'pull/6 --json comments', and group is told to stop

@@ -1,0 +1,34 @@
+### --says, claimed 100 minutes ago, nobody else
+exit 0
+ouro-pr: your claim on #7 now says it: https://github.com/ourostack/example/commit/fc21e2995fbecb42837a8d548384b25de55fd53a. It lapses when it would have.
+now: claimed a
+### --says, claimed 130 minutes ago, nobody else
+exit 0
+ouro-pr: your claim on #7 now says it: https://github.com/ourostack/example/commit/011032dcc2c77d21c24675c26b25e46b012b8f0d. But that claim has run out, and no text brings it back. If you're still on it, claim it again: gh ouro-pr claim https://github.com/ourostack/example/issues/7 --as a
+now: lapsed a
+### --says, run out, b has claimed since
+exit 1
+ouro-pr: #7 is not claimed by a, so nothing was changed. b has it.
+now: claimed b
+### --renew, claimed 30 minutes ago, nobody else
+exit 0
+ouro-pr: #7 is yours until at least 09:30 UTC, so nothing was posted. If your worker is still going, renew it from 08:30 UTC.
+ouro-pr: assigned #7 to alice.
+now: claimed a
+### --renew, claimed 75 minutes ago, nobody else
+exit 0
+ouro-pr: renewing your claim on #7 before it lapses.
+ouro-pr: assigned #7 to alice.
+ouro-pr: claimed #7 as a.
+ouro-pr: To add notes to it: gh ouro-pr claim https://github.com/ourostack/example/issues/7 --as a --says "<all your notes>". They replace the ones before.
+ouro-pr: When you push your branch, link it in a comment on the issue: https://github.com/ourostack/example/tree/<branch>. Until a pull request for the issue is open, its pushes keep your claim live only if it's linked.
+ouro-pr: Once you know the cause, write it in one sentence with no tool, language or file in it ("a saved copy goes stale", not "the price page is old"). Then look for every other place that sentence is true, and keep looking after you find one. Put the sentence and what you found in the pull request, and file each place as its own issue, so this fix stays small. If you later take on more under this claim, hand part 
+now: claimed a
+### --renew, claimed 130 minutes ago, nobody else
+exit 0
+ouro-pr: your claim on #7 lapsed (no activity since 2027-01-15T05:50:00Z), so claiming it again renews it.
+ouro-pr: assigned #7 to alice.
+ouro-pr: claimed #7 as a.
+ouro-pr: To add notes to it: gh ouro-pr claim https://github.com/ourostack/example/issues/7 --as a --says "<all your notes>". They replace the ones before.
+ouro-pr: When you push your branch, link it in a comment on the issue: https://github.com/ourostack/example/tree/<branch>. Until a pull request for the issue is open, its pushes keep your claim live only if it's linked.
+ouro-pr: Once you know the cause, write it in one sentence with no tool, language or file in it ("a saved copy goes stale", not "the price page is old"). Then look for every other place that sentence is true, and keep looking after you find one. Put the sentence and what you found in the pull request, and file each place as its own issue, so this fix stays small. If you later take on more under this claim, hand part 
