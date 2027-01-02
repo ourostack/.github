@@ -2,7 +2,8 @@
 // Live claims that a reader could call free: runs the whole claim tool, the PR clock and Desk's issue poll on a pretend GitHub, and compares each with
 // what was agreed for ouro-gone-workers-1. Reads and writes nothing on GitHub.
 //   node live-claims.mjs <checkout of ourostack/.github> <checkout of ourostack/desk>
-// Exits 0 only when the 25 agreed cases are right in all three, each with its claim in a comment and in git. WHY=1 says what Desk couldn't tell.
+// PASS, and exit 0, only when all thirty are right in all three: the 25 agreed cases and x1 to x5, each with its claim in a comment and in git. New
+// shapes (y) are printed apart and don't count until we agree they do. WHY=1 says what Desk couldn't tell.
 // Times are minutes since the claim. It puts one file beside Desk's tests, whose pretend GitHub it uses, and takes it away again.
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { execFileSync, spawnSync } from "node:child_process";
@@ -68,17 +69,26 @@ export const cases=[
  {name:"c4: the same words, never edited",now:300,comments:[{at:100,body:I}],pulls:[P(13,"b",{opened:190})],pushes:{b:[200]},want:"lapsed",desk:"live"},
  {name:"c5: those words first written in an edit at 150, too late",now:200,comments:[{at:100,body:"Hm.",edits:[{at:150,body:I}]}],want:"lapsed"},
 ];
-// The same faults in other shapes, so that a fix for only the 25 shows. Counted apart.
-const extra=[
+// The same faults in other shapes, so that a fix for only the 25 shows.
+const more=[
  {name:"x1: replaced twice, each branch pushed while the claim stood",now:440,note:link("a"),noteEdits:[[115,link("b")],[225,link("c")]],pushes:{a:[110],b:[220],c:[330]},want:"live"},
  {name:"x2: the link is taken out only after the claim's first two hours, which its push had lengthened",now:200,note:link("a"),noteEdits:[[150,""]],pushes:{a:[110]},want:"live"},
  {name:"x3: the link stands in the first claim, which was renewed at 100",now:300,note:link("a"),comments:[{at:100,body:claim}],pushes:{a:[200]},want:"live"},
  {name:"x4: a closed pull request's branch is pushed again after it closed, for something else",now:250,pulls:[P(12,"a",{closed:100})],pushes:{a:[90,190]},want:"lapsed"},
  {name:"x5: the link moved out of the claim into a comment",now:300,note:link("a"),noteEdits:[[60,""]],comments:[{at:61,body:"On"+link("a")}],pushes:{a:[110,200]},want:"live"},
-].map((k)=>({...k,extra:true}));
-cases.push(...extra);cases.push(...cases.map((k)=>({...k,name:k.name.replace(":"," in git:"),git:true})));
-const count={gate:[0,0,0],extra:[0,0,0]};for(const k of cases){const w=build(k),g={tool:tool(k,w),clock:await clock(k,w),desk:await desk(k,w)},e={tool:k.want,clock:k.want,desk:k.desk??k.want};
- const bad=Object.keys(g).filter((r)=>g[r]!==e[r]),c=count[k.extra?"extra":"gate"];c[0]++;c[1]+=bad.length>0;c[2]+=bad.some((r)=>e[r]==="live"&&["lapsed","free"].includes(g[r]));
+];
+// Shapes still being tried: what a claim said earlier kept it, and the page no longer says it. iso and day count from the claim too.
+const day=(m)=>iso(m).slice(0,16)+"Z",wait=(what,to)=>`\n\nWaiting for ${what}\nLook again by: ${day(to)}`;
+const trial=[
+ {name:"y1: a pull request stopped naming the issue at 115, and was pushed at 110",now:200,pulls:[P(12,"a",{body:"Part of something else"})],pushes:{a:[110]},note:"\n\nPull request: https://github.com/"+repo+"/pull/12",want:"live"},
+ {name:"y2: a comment that linked a is rewritten twice before the push that it kept the claim for",now:200,comments:[{at:20,body:"On"+link("a"),edits:[{at:50,body:"Still on"+link("a")},{at:115,body:"Done with it."}]}],pushes:{a:[110]},want:"live"},
+ {name:"y3: the link is put in by an edit, and taken out by the next one",now:200,noteEdits:[[40,link("a")],[115,""]],pushes:{a:[110]},want:"live"},
+ {name:"y4: the link is put in only after the claim ran out, to a branch pushed while it stood",now:200,noteEdits:[[130,link("a")]],pushes:{a:[90]},want:"live"},
+ {name:"y5: a link that stood before the claim was made, edited out since",now:200,comments:[{at:-30,body:"On"+link("a"),edits:[{at:115,body:"Gone."}]}],pushes:{a:[110]},want:"lapsed"},
+].map((k)=>({...k,trial:true}));
+cases.push(...more,...trial);cases.push(...cases.map((k)=>({...k,name:k.name.replace(":"," in git:"),git:true})));
+const count={gate:[0,0,0],trial:[0,0,0]};for(const k of cases){const w=build(k),g={tool:tool(k,w),clock:await clock(k,w),desk:await desk(k,w)},e={tool:k.want,clock:k.want,desk:k.desk??k.want};
+ const bad=Object.keys(g).filter((r)=>g[r]!==e[r]),c=count[k.trial?"trial":"gate"];c[0]++;c[1]+=bad.length>0;c[2]+=bad.some((r)=>e[r]==="live"&&["lapsed","free"].includes(g[r]));
  console.log((bad.length?"WRONG ":"ok    ")+k.name+" -> "+k.want+(bad.length?"   "+bad.map((r)=>`${r}: ${g[r]}`).join(", "):""))}
-for(const [n,[all,wrong,free]] of Object.entries(count))console.log(`${n==="gate"?"THE 25, twice each":"the extra ones"}: ${all-wrong} of ${all} right, ${free} live claims called free`);
+for(const [n,[all,wrong,free]] of Object.entries(count))console.log(`${n==="gate"?"THE THIRTY, twice each":"new shapes, apart"}: ${all-wrong} of ${all} right, ${free} live claims called free`);
 console.log(count.gate[1]?"FAIL":"PASS");process.exit(count.gate[1]?1:0);
