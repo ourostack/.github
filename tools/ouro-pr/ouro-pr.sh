@@ -1151,10 +1151,10 @@ give_way() {
 
 # Says that $held has issue $2 and not session $3, and stops this run. $4 is who was assigned before the claim, and $5 when the other claimed it.
 lose() {
-  local name=$1 n=$2 session=$3 holder came="so nothing was claimed"
-  # The claim assigned this run's user before it knew. It stays when it was there before, or is the holder's too.
+  local name=$1 n=$2 session=$3 holder came="so nothing was claimed" kept=""
+  # The claim assigned this run's user before it knew. It stays, and is said when it isn't the holder's too and wasn't there before.
   holder=$(claimant_user "$held" "$looked")
-  if [ -n "$mine" ] && [ -n "$assigned_here" ] && [ -n "$user_login" ] && [ -n "$holder" ] && [ "$holder" != "$user_login" ] && [[ ",$4," != *",$user_login,"* ]]; then unassign_user "$name" "$n" "$session"; fi
+  if [ -n "$mine" ] && [ -n "$assigned_here" ] && [ -n "$user_login" ] && [ -n "$holder" ] && [ "$holder" != "$user_login" ] && [[ ",$4," != *",$user_login,"* ]]; then kept=1; fi
   [ -z "$mine" ] || came="so your claim was taken back"
   claim_tried="" # nothing of this run's is left
   if [ -z "$held" ]; then say "#$n was released just before $renewal, so nothing was renewed. Nobody holds it now."; exit "$let_go"
@@ -1162,7 +1162,15 @@ lose() {
   elif [ "$held" = "$replaces" ]; then say "$held still has #$n: they claimed it again ($held_since, $held_at). Leave it to them and take another issue; there is nothing to release."
   elif [ "$5" = over ]; then say "$held took #$n over just after you claimed it ($held_since, $held_at). Leave it to them and take another issue; there is nothing to release."
   else say "$held claimed #$n $5 ($held_since, $held_at), $came. Leave it to them and take another issue; there is nothing to release."; fi
+  [ -z "$kept" ] || say_kept_assigned "$name" "$n" "your claim was taken back"
   exit 1
+}
+
+# Says why issue $2 stays assigned to this run's user though $3. GitHub answers an assignment with the assignees it has then, so when
+# somebody else, such as a maintainer, assigned the same account just before, the answer is the same as when this run did, and taking
+# the account off would delete their assignment (#1547).
+say_kept_assigned() {
+  say "#$2 stays assigned to $user_login, though $3: this run asked GitHub to assign it, and GitHub's answer can't show whether somebody else, such as a maintainer, assigned $user_login at the same moment. If nobody else did, take it off: gh issue edit https://github.com/$1/issues/$2 --remove-assignee $user_login"
 }
 
 # Whether the claim at link $3 is $1's takeover from session $2, by the events in $4.
@@ -1175,10 +1183,10 @@ say_stuck() {
   say "$4 claimed #$2 at the same moment ($5, $6), and your claim could not be taken back (${stays# })$why. Leave the issue to them: gh ouro-pr release https://github.com/$1/issues/$2 --as $3 --to $4 \"they have it\"."
 }
 
-# The worker may have released it between the read and the renewal, which would then claim it again for nobody.
+# The worker may have released it between the read and the renewal, which would then claim it again for nobody. A renewal assigns only once
+# it stands (post_claim), so this one assigned nobody, and takes nobody off.
 undo_renewal() {
   if give_way "$1" "$2" "$3" "" ""; then
-    [ -z "$user_login" ] || unassign_user "$1" "$2" "$3"
     say "#$2 was released just before $renewal was posted, so ${renewal/your/the} was deleted. Nobody holds it now."
   else say "#$2 was released just before $renewal was posted, and ${renewal/your/the} (${stays# }) could not be deleted. Run gh ouro-pr release https://github.com/$1/issues/$2 --as $3, or it looks taken."; fi
   exit "$let_go"
@@ -1242,13 +1250,14 @@ gave_way_when=first
 
 # Says who has issue $2 now that session $3 and another one both gave way, and stops this run. $4 is who was assigned before.
 say_who_is_left() {
-  local rest="nobody has it"
+  local rest="nobody has it" kept=""
   if ! look "$1" "$2"; then say "another session claimed #$2 too, and your claim was taken back, but #$2 couldn't be read then. See who has it: gh ouro-pr status https://github.com/$1/issues/$2."; exit 1; fi
   if other_has "$1" "$2" "$3"; then lose "$1" "$2" "$3" "$4" "$gave_way_when"; fi
-  if [ -z "$held" ]; then [ -z "$user_login" ] || [ -z "$assigned_here" ] || [[ ",$4," == *",$user_login,"* ]] || unassign_user "$1" "$2" "$3"
+  if [ -z "$held" ]; then [ -z "$user_login" ] || [ -z "$assigned_here" ] || [[ ",$4," == *",$user_login,"* ]] || kept=1
   elif [ "$held" = "$3" ]; then rest="your claim wasn't renewed and lapses when it would have"
   else rest="it's still $held's"; fi
   say "another session claimed #$2 at the same moment as this one, and both gave way, so $rest. Try again in a minute."
+  [ -z "$kept" ] || say_kept_assigned "$1" "$2" "nobody has it"
   exit 1
 }
 
@@ -1272,7 +1281,7 @@ settle() {
   fi
   [ -n "$user_login" ] || read_user "$name"
   # A renewal of its own isn't what this looks for. The run that was cut off assigned in the very next call after its claim, and
-  # whether GitHub took that can't be read now, so a claim taken back here takes the user off as before.
+  # whether GitHub took that can't be read now, so a claim taken back here says that the user stays assigned.
   local renew_claim=0 assigned_here=1
   confirm_claim "$name" "$n" "$session" "" || got=$?
   [ "$got" = 0 ] || say_who_is_left "$name" "$n" "$session" ""
@@ -1596,9 +1605,9 @@ open_pr() {
 
 # Assigns this session's gh user, user_login, to issue $2. GitHub answers with success when it ignores an assignee, so the
 # answer is kept for say_assigned. A token that belongs to no user, such as GitHub Actions', has nobody to assign.
-# assigned_here is set once GitHub has assigned it for this run. Taking a claim back takes the user off only then: when GitHub
-# refused, this run added nothing, and the user may since have been assigned by somebody else, such as a maintainer. An
-# assignment whose answer was lost counts as refused too, and is left on: that can't be told apart from somebody else's.
+# assigned_here is set once GitHub's answer lists the user. Taking a claim back never takes the user off, because that answer is the same
+# when somebody else, such as a maintainer, assigned the same account just before (#1547). It says the user stays assigned instead,
+# when assigned_here is set. A claim that can wait to assign until it stands, a takeover or a renewal, does (post_claim).
 user_login="" assign_got="" assigned_here=""
 # Where gh itself is a wrapper that picks the account by the folder's repository, a claim made from any other folder would name, sign and assign
 # another account than the one that makes it. So it's asked in a repository of $1's owner, and never where this was run. That's the same folder each
@@ -1648,10 +1657,10 @@ say_assigned() {
 #
 # The assignment is the very next call after the claim. Reading the claim back can take a minute on a busy machine, and a
 # run cut off in it left an issue claimed that looked free to everyone who searches for one (ourostack/desk#3843).
-# A claim over another session's (judged) assigns only once it has stood its last look at that session's pushes (recheck_holder). One taken
-# back then has assigned nothing, so it takes nobody off. Once GitHub lists the account, this run can't tell its own assignment from one
-# somebody else made just before, such as a maintainer's, and taking the account off would delete that one (#1538). A run cut off before it
-# assigns leaves the takeover unassigned, and claiming again assigns it.
+# A claim over another session's (judged) assigns only once it has stood its last look at that session's pushes (recheck_holder), and a renewal
+# once it stands. One taken back then has assigned nothing. Once GitHub lists the account, this run can't tell its own assignment from one
+# somebody else made just before, such as a maintainer's, so it never takes the account off (#1538, #1547). A run cut off before it
+# assigns leaves the takeover unassigned, and claiming again assigns it. A renewal's issue was assigned when it was first claimed.
 already=""
 post_claim() {
   local name=$1 n=$2 session=$3 round got holder
@@ -1693,11 +1702,11 @@ post_claim() {
     esac
     mine="$mine $posted $unsure"
     [ "$round" = 1 ] || say "another session claimed #$n too, and both gave way, so this claims it again."
-    [ -n "$judged" ] || assign_user "$name" "$n"
+    [ -n "$judged" ] || [ "${renew_claim:-0}" = 1 ] || assign_user "$name" "$n"
     got=0; confirm_claim "$name" "$n" "$session" "$6" || got=$?
     if [ "$got" = 0 ]; then
       recheck_holder "$name" "$n" "$session"
-      [ -z "$judged" ] || assign_user "$name" "$n"
+      [ -z "$judged" ] && [ "${renew_claim:-0}" != 1 ] || assign_user "$name" "$n"
       return 0
     fi
   done
@@ -2738,11 +2747,11 @@ do_claim() {
       [ "$dry" = 1 ] || { say_assigned "$n" "gh ouro-pr claim https://github.com/$name/issues/$n --as $session"; what_next "$name" "$n" "$session"; }
       return 0
     else
-      # An earlier run may have been cut off before it took its user off. The holder's has to be there too, or the issue would look free.
+      # An earlier run may have been cut off before it said that its user stays assigned. The holder's has to be there too, or the issue would look free.
       if awk -F'|' -v session="$session" '$2 == session { if ($1 == "release") open = 0; else if ($1 == "claim" || $1 == "by") open = 1 } END { exit !open }' <<<"$events"; then
         read_user "$name"
         holder=$(claimant_user "$who" "$events")
-        if [ -n "$user_login" ] && [ "$holder" != "$user_login" ] && [[ ",$assigned," = *",$user_login,"* && ",$assigned," = *",${holder:-,},"* ]]; then unassign_user "$name" "$n" "$session"; fi
+        if [ -n "$user_login" ] && [ "$holder" != "$user_login" ] && [[ ",$assigned," = *",$user_login,"* && ",$assigned," = *",${holder:-,},"* ]]; then say_kept_assigned "$name" "$n" "your claim came second"; fi
       fi
       # Its comment goes last, because it's how a rerun knows there is a user to take off.
       drop_second_claims "$name" "$n" "$session" "$events"

@@ -489,31 +489,35 @@ check "the account both share stays assigned" lacks "--method DELETE repos/ouros
 stub ""; { ev claim session-a bob "$RECENT" "$RECENT_ISO" https://example.test/c1; second7 session-b; } >"$work/stub/events"
 echo bob,alice >"$work/stub/assignees"
 expect 1 "a dry run after a run cut off before it knew it came second" ouro "$work/c1/clone" session-b claim 7 --dry-run
-check "it shows the unassignment" outputs "[dry-run] gh api --method DELETE repos/ourostack/example/issues/7/assignees"
+check "it shows no unassignment" bash -c "! grep -qF 'DELETE repos/ourostack/example/issues/7/assignees' '$work/out'"
+# Its account may be a maintainer's assignment made at the same moment, which nothing here can tell apart, so it stays (#1547).
 expect 1 "claiming again after a run cut off before it knew it came second" ouro "$work/c1/clone" session-b claim 7
-check "takes its own account off the issue" logged "--method DELETE repos/ourostack/example/issues/7/assignees -f assignees[]=alice"
-check "and says so" outputs "unassigned alice from #7."
-same "before it deletes its claim, so a run cut off between them can finish" "assignees comments" "$(sed -n 's|.*--method DELETE repos/ourostack/example/issues/7/assignees.*|assignees|p;s|.*--method DELETE repos/ourostack/example/issues/comments/2.*|comments|p' "$work/stub/log" | tr '\n' ' ' | sed 's/ $//')"
+check "leaves its account on the issue" lacks "--method DELETE repos/ourostack/example/issues/7/assignees"
+check "and says why, and how to take it off" outputs "#7 stays assigned to alice, though your claim came second: this run asked GitHub to assign it, and GitHub's answer can't show whether somebody else, such as a maintainer, assigned alice at the same moment. If nobody else did, take it off: gh issue edit https://github.com/ourostack/example/issues/7 --remove-assignee alice"
+check "and deletes its claim" logged "--method DELETE repos/ourostack/example/issues/comments/2"
 stub ""; { ev claim session-a bob "$RECENT" "$RECENT_ISO" https://example.test/c1; second7 session-b; } >"$work/stub/events"; echo alice >"$work/stub/assignees"
 expect 1 "claiming again when the holder isn't assigned" ouro "$work/c1/clone" session-b claim 7
 check "leaves the only account on, so the issue doesn't look free" lacks "--method DELETE repos/ourostack/example/issues/7/assignees"
 taken_over() { second7 session-b; ev by session-c carol "$NOW" now u3; ev takeover session-c session-b "$NOW" now u3; }
 stub ""; taken_over >"$work/stub/after-comment"
 expect 1 "a claim taken over before it's read back stops" ouro "$work/c1/clone" session-b claim 7
-check "its account comes off" logged "--method DELETE repos/ourostack/example/issues/7/assignees -f assignees[]=alice"
+check "its account stays" lacks "--method DELETE repos/ourostack/example/issues/7/assignees"
+check "and it says why" outputs "#7 stays assigned to alice, though your claim was taken back"
 stub ""; taken_over >"$work/stub/events"; echo alice,carol >"$work/stub/assignees"
 expect 1 "claiming again after a run cut off before it knew it was taken over" ouro "$work/c1/clone" session-b claim 7
-check "takes its account off too" logged "--method DELETE repos/ourostack/example/issues/7/assignees -f assignees[]=alice"
+check "leaves its account on too" lacks "--method DELETE repos/ourostack/example/issues/7/assignees"
+check "and says why" outputs "#7 stays assigned to alice, though your claim came second"
 stub ""; { ev claim session-a bob "$RECENT" "$RECENT_ISO" https://example.test/c1; second7 session-b; } >"$work/stub/after-comment"
 { ev claim session-a bob "$RECENT" "$RECENT_ISO" https://example.test/c1; ev by session-d alice "$NOW" now u4; ev takeover session-d session-a "$NOW" now u4; } >"$work/stub/after-unassign"
 expect 1 "a second claim stops while another session on its account takes the issue over" ouro "$work/c1/clone" session-b claim 7
-check "that session's account goes back on" outputs "session-d has claimed #7, so it stays assigned to alice."
+check "and leaves that account on" lacks "--method DELETE repos/ourostack/example/issues/7/assignees"
 for before in "" alice; do
   stub ""; echo "$before" >"$work/stub/assignees"
   { ev claim session-a bob "$RECENT" "$RECENT_ISO" https://example.test/c1; second7 session-b; } >"$work/stub/after-comment"
   expect 1 "a claim that came second to another account's stops (assigned before: ${before:-nobody})" ouro "$work/c1/clone" session-b claim 7
-  if [ -z "$before" ]; then check "its own account comes off the issue" logged "--method DELETE repos/ourostack/example/issues/7/assignees -f assignees[]=alice"
-  else check "an account assigned before it stays" lacks "--method DELETE repos/ourostack/example/issues/7/assignees"; fi
+  check "its account stays on the issue" lacks "--method DELETE repos/ourostack/example/issues/7/assignees"
+  if [ -z "$before" ]; then check "and it says why" outputs "#7 stays assigned to alice, though your claim was taken back"
+  else check "and says nothing of it, as it was assigned before" lacks_out "stays assigned to alice, though"; fi
 done
 stub ""
 { claim7 session-a; second7 session-b 1; second7 session-b; } >"$work/stub/events"

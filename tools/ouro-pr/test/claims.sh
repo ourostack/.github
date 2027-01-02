@@ -292,7 +292,7 @@ same "because the other came second, and the renewal stands" "claimed a last-act
 for where in in_ref in_comment; do
   new_issue; elsewhere $where "$(claimed b)" $([ $where = in_ref ] && echo 0 || echo -1) bob
   expect 1 "a session gives way to another account's ($where)" ouro a claim "$ISSUE"
-  same "and its own account isn't left on the issue" "$([ $where = in_ref ] && echo 0 0 || echo 1 1)" "$(unassigned) $(grep -c 'method POST repos/ourostack/example/issues/7/assignees' "$work/stub/log")"
+  same "and leaves its own account on the issue, which it can't tell from somebody else's (#1547)" "$([ $where = in_ref ] && echo 0 0 || echo 0 1)" "$(unassigned) $(grep -c 'method POST repos/ourostack/example/issues/7/assignees' "$work/stub/log")"
   new_issue; echo bob,alice >"$work/stub/assignees"; elsewhere $where "$(claimed b)" $([ $where = in_ref ] && echo 0 || echo -1) bob
   expect 1 "a session whose account was on the issue before gives way ($where)" ouro a claim "$ISSUE"
   same "and leaves it there" 0 "$(unassigned)"
@@ -342,10 +342,12 @@ after_kill "a renewal" claim "$ISSUE" --renew
 after_kill "a takeover" claim "$ISSUE" --take-over "it stopped" --from b
 after_kill "a hand-on" release "$ISSUE" --to c "it's theirs"
 after_kill "a note" claim "$ISSUE" --says "Branch: x"
-# The run that was killed assigned its account. When another account was told yes, claiming again takes it off.
+# The run that was killed may have assigned its account, or somebody else may have, at the same moment. When another account was told yes,
+# claiming again can't tell which, so the account stays, and it says so (#1547).
 new_issue; in_ref "$(claimed a)" 1; in_comment "$(claimed b)" 0 bob
 expect 1 "after a run that was killed, claiming again where another account was told yes" ouro a claim "$ISSUE"
-same "takes off the account the killed run assigned" 1 "$(unassigned)"
+same "leaves the account on the issue" 0 "$(unassigned)"
+has "and says why" "#7 stays assigned to alice, though your claim was taken back"
 new_issue; in_ref "$(claimed z)" 60; in_ref "$(taken a z)" 1; in_comment "$(taken b z)" 0
 expect 1 "after a takeover that was killed, the same takeover" ouro a claim "$ISSUE" --take-over "it stopped"
 same "leaves it with the other taker" "claimed b" "$(standing)"
@@ -1137,6 +1139,52 @@ for kept in git comment; do
   expect 1 "a takeover in a $kept that stands, where GitHub refuses the assignment," "$run" a claim "$ISSUE"
   same "stays claimed" "claimed a" "$(rm "$work/stub/refuse"; standing)"
   has "and says it isn't assigned" "#7 is claimed, but GitHub didn't assign it to alice. Run the same command again to finish."
+done
+# A fresh claim assigns at once, so an issue whose claim is cut off never looks free (ourostack/desk#3843). When it gives way after that, the
+# maintainer may have assigned the same account just before GitHub applied this run's assignment, and GitHub's answer is the same either way.
+# So it takes nobody off, and says why (#1547).
+as_comment_then() { # as_comment_then: what elsewhere set up happens just before GitHub takes a claim kept in a comment
+  sed "s|^git update-ref|git --git-dir='$work/stub/github.git' update-ref|" "$work/stub/meanwhile" >"$work/stub/on-post"; rm "$work/stub/meanwhile"
+}
+for mine in git comment; do
+  for theirs in git comment; do
+    # A claim in git that another one in git beat is refused before it assigns anybody.
+    [ "$mine|$theirs" != "git|git" ] || continue
+    run=ouro; [ "$mine" = git ] || run=nogit
+    new_issue
+    if [ "$theirs" = git ]; then elsewhere in_ref "$(claimed b)" 0 bob; else elsewhere in_comment "$(claimed b)" -1 bob; fi
+    [ "$mine" = git ] || as_comment_then
+    maintainer_assigns
+    expect 1 "a claim in a $mine that gives way to another account's in a $theirs" "$run" a claim "$ISSUE"
+    same "which has the issue" "claimed b" "$(standing)"
+    same "asked for its assignment, and takes nobody off, so a maintainer's assignment stays" "1 0" "$(assigned_to) $(unassigned)"
+    has "and says why, and how to take it off" "#7 stays assigned to alice, though your claim was taken back: this run asked GitHub to assign it, and GitHub's answer can't show whether somebody else, such as a maintainer, assigned alice at the same moment. If nobody else did, take it off: gh issue edit $ISSUE --remove-assignee alice"
+  done
+done
+# Three rounds in which both give way, with nobody left holding it.
+new_issue; hook <<END
+if git --git-dir=github.git log -1 --format=%B refs/ouro-claims/7 2>/dev/null | grep '^Claimed by a' >/dev/null; then
+  jq -n --arg n "\$(git --git-dir=github.git rev-list --count refs/ouro-claims/7)" '[{body: "Claimed by b: building this now.\n\n<!-- ouro-claim: b -->", created_at: "2027-01-15T08:01:00Z", updated_at: "2027-01-15T08:01:00Z", html_url: "https://example.test/7#issuecomment-\\(\$n)", author_association: "MEMBER", user: {login: "bob"}}]' >comments
+else echo '[]' >comments; fi
+END
+maintainer_assigns
+expect 1 "a claim that keeps giving way until nobody has it" ouro a claim "$ISSUE"
+same "takes nobody off" "free no-release 0" "$(rm "$work/stub/on-list"; standing) $(unassigned)"
+has "and says why" "#7 stays assigned to alice, though nobody has it: this run asked GitHub to assign it"
+# A renewal's issue was assigned when it was first claimed, so it assigns only once it stands. One undone because the issue was released
+# meanwhile assigned nobody, and takes nobody off.
+for kept in git comment; do
+  run=ouro; [ "$kept" = git ] || run=nogit
+  new_issue; in_ref "$(claimed a)" 90; elsewhere in_comment "$(released a "done")" -1
+  [ "$kept" = git ] || as_comment_then
+  maintainer_assigns
+  expect 1 "a renewal in a $kept, as its session releases the issue" "$run" a claim "$ISSUE" --renew
+  has "is undone" "#7 was released just before your renewal was posted, so the renewal was deleted. Nobody holds it now."
+  same "having neither assigned nor taken anybody off, so a maintainer's assignment stays" "0 0" "$(assigned_to) $(unassigned)"
+  new_issue; in_ref "$(claimed a)" 90
+  expect 0 "a renewal in a $kept that stands" "$run" a claim "$ISSUE" --renew
+  same "is assigned once, and nobody is taken off" "1 0" "$(assigned_to) $(unassigned)"
+  same "after it has read its renewal back" "comments comments assignees" "$(grep -oE 'issues/7/comments\?|method POST repos/ourostack/example/issues/7/assignees' "$work/stub/log" | sed 's/.*\///; s/?$//' | tail -n 3 | tr '\n' ' ' | sed 's/ $//')"
 done
 own_push 10 7; echo /activity >"$work/stub/refuse"
 expect 1 "when that push can't be read, status doesn't say the claim lapsed" ouro "" status "$ISSUE"
