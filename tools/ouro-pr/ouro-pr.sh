@@ -1273,8 +1273,9 @@ settle() {
     if [ -n "${5:-}" ] || [ $(($(now_epoch) - first)) -gt "$settled_within" ]; then mine="" base=""; return 0; fi
   fi
   [ -n "$user_login" ] || read_user "$name"
-  # A renewal of its own isn't what this looks for.
-  local renew_claim=0
+  # A renewal of its own isn't what this looks for. The run that was cut off assigned in the very next call after its claim, and
+  # whether GitHub took that can't be read now, so a claim taken back here takes the user off as before.
+  local renew_claim=0 assigned_here=1
   confirm_claim "$name" "$n" "$session" "" || got=$?
   [ "$got" = 0 ] || say_who_is_left "$name" "$n" "$session" ""
   mine="" base="" rival=""
@@ -1598,7 +1599,8 @@ open_pr() {
 # Assigns this session's gh user, user_login, to issue $2. GitHub answers with success when it ignores an assignee, so the
 # answer is kept for say_assigned. A token that belongs to no user, such as GitHub Actions', has nobody to assign.
 # assigned_here is set once GitHub has assigned it for this run. Taking a claim back takes the user off only then: when GitHub
-# refused, this run added nothing, and the user may since have been assigned by somebody else, such as a maintainer.
+# refused, this run added nothing, and the user may since have been assigned by somebody else, such as a maintainer. An
+# assignment whose answer was lost counts as refused too, and is left on: that can't be told apart from somebody else's.
 user_login="" assign_got="" assigned_here=""
 # Where gh itself is a wrapper that picks the account by the folder's repository, a claim made from any other folder would name, sign and assign
 # another account than the one that makes it. So it's asked in a repository of $1's owner, and never where this was run. That's the same folder each

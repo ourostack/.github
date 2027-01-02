@@ -342,6 +342,10 @@ after_kill "a renewal" claim "$ISSUE" --renew
 after_kill "a takeover" claim "$ISSUE" --take-over "it stopped" --from b
 after_kill "a hand-on" release "$ISSUE" --to c "it's theirs"
 after_kill "a note" claim "$ISSUE" --says "Branch: x"
+# The run that was killed assigned its account. When another account was told yes, claiming again takes it off.
+new_issue; in_ref "$(claimed a)" 1; in_comment "$(claimed b)" 0 bob
+expect 1 "after a run that was killed, claiming again where another account was told yes" ouro a claim "$ISSUE"
+same "takes off the account the killed run assigned" 1 "$(unassigned)"
 new_issue; in_ref "$(claimed z)" 60; in_ref "$(taken a z)" 1; in_comment "$(taken b z)" 0
 expect 1 "after a takeover that was killed, the same takeover" ouro a claim "$ISSUE" --take-over "it stopped"
 same "leaves it with the other taker" "claimed b" "$(standing)"
