@@ -2,8 +2,8 @@
 // Live claims that a reader could call free: runs the whole claim tool, the PR clock and Desk's issue poll on a pretend GitHub, and compares each with
 // what was agreed for ouro-gone-workers-1. Reads and writes nothing on GitHub.
 //   node live-claims.mjs <checkout of ourostack/.github> <checkout of ourostack/desk>
-// PASS, and exit 0, only when all 79 are right in all three: the 25 agreed cases, x1 to x5, y1 to y3, z1, w1 to w6, u1 to u4, t1, r1, r2, s1 to s5, k1 to k5, m1 to m4, e1 to e13, v1/v2 and x6 to x8 (also in `work serve`), each with its claim in a comment
-// and in git, so 158 lines. PASS also requires every answer-with-a-gap case below: comments, comment edits, pushes, open and closed pull requests,
+// PASS, and exit 0, only when all 83 are right in all three: the 25 agreed cases, x1 to x5, y1 to y3, z1, w1 to w6, u1 to u4, t1, r1, r2, s1 to s5, k1 to k5, m1 to m4, e1 to e13, v1/v2 and x6 to x12 (also in `work serve`), each with its claim in a comment
+// and in git, so 165 lines, as x12 is one by itself. PASS also requires every answer-with-a-gap case below: comments, comment edits, pushes, open and closed pull requests,
 // a named pull request, the timeline, a pull request's earlier texts, a named issue's state, the default branch and a claim's commits. Seven forms of
 // gap per case: an error, no answer, null, missing fields, a cut-off list, no dates, and empty entries. A reader that never makes that read proves nothing about its gap.
 // It runs `status --claim`, not `claim` itself: what only a claim or a takeover asks GitHub isn't covered. Other new shapes are printed apart. "the pretend gh wasn't ready for" is a gap in this script. WHY=1 says what Desk couldn't tell.
@@ -35,7 +35,7 @@ function build(k){base=k.base??0;const cs=[{at:0,body:k.first??claim+(k.note??""
  const activity=Object.fromEntries(Object.entries(k.pushes??{}).map(([b,l])=>[b,l.map((x)=>({timestamp:iso(Math.abs(x)),activity_type:x<0?"branch_deletion":"push",actor:{login:"maintainer"}})).sort((a,b)=>b.timestamp.localeCompare(a.timestamp))]));
  if(!k.git)return {repo,comments:cs,commits:[],pulls,activity,timeline,pullTexts,gap:k.gap,ends:Object.fromEntries(Object.entries(k.ends??{}).map(([n,at])=>[n,at===null?null:iso(at)])),run:k.run===undefined?null:k.run===null?{status:"in_progress",updated_at:iso(1)}:{status:"completed",updated_at:iso(k.run)},now:iso(k.now)};
  // the claim and its later texts as commits, the way `gh ouro-pr claim` keeps them
- const texts=[[0,k.note??""],...(k.noteEdits??[])],raw=[...(k.first?[[0,k.first],...(k.firstEdits??[])]:texts.map(([at,t])=>[at,claim+t])).map(([at,t],i)=>({id:i+1,body:i?`ouro-claim says ${Z.shaOf(1)}\n${t}`:t,created_at:iso(at),user:{login:"maintainer"}})),...(k.renews??[]).map(([at,t],i)=>({id:50+i,body:claim+t,created_at:iso(at),user:{login:"maintainer"}}))];
+ const texts=[[0,k.note??""],...(k.noteEdits??[])],raw=[...(k.first?[[0,k.first],...(k.firstEdits??[])]:texts.map(([at,t])=>[at,claim+t])).map(([at,t],i)=>({id:i+1,body:i?`ouro-claim says ${Z.shaOf(1)}\n${t}`:t,created_at:iso(at),user:{login:"maintainer"}})),...(k.renews??[]).map(([at,t],i)=>({id:50+i,body:claim+t,created_at:iso(at),user:{login:"maintainer"}})),...(k.says??[]).map(([at,of,t],i)=>({id:60+i,body:`ouro-claim says ${Z.shaOf(of)}\n${claim}${t}`,created_at:iso(at),user:{login:"maintainer"}}))];
  return {repo,comments:cs.slice(1),raw,commits:raw.map((c)=>({sha:Z.shaOf(c.id),author:{login:"maintainer"},commit:{message:c.body,author:{name:"m"},committer:{date:c.created_at}}})).reverse(),pulls,activity,timeline,pullTexts,gap:k.gap,ends:Object.fromEntries(Object.entries(k.ends??{}).map(([n,at])=>[n,at===null?null:iso(at)])),run:k.run===undefined?null:k.run===null?{status:"in_progress",updated_at:iso(1)}:{status:"completed",updated_at:iso(k.run)},now:iso(k.now)}}
 let worlds=0;async function tool(k,w){const f=join(tmp,`world-${worlds++}.json`);writeFileSync(f,JSON.stringify(w));const r=await new Promise((done)=>execFile("bash",[join(tools,"tools/ouro-pr/ouro-pr.sh"),"status",`https://github.com/${repo}/issues/7`,"--claim"],{encoding:"utf8",env:{...process.env,PATH:tmp+":"+process.env.PATH,WORLD:f,...(k.noisy?{NOISY:"1"}:{}),OURO_PR_MAIN:"1",OURO_PR_CLAIMS_GIT:"/nonexistent",OURO_PR_NOW:String((Z.NOW+(k.now+(k.base??0))*6e4)/1000)},timeout:120000},(error,stdout,stderr)=>done({stdout,stderr:error?.killed?stderr+" stopped after 120 seconds":stderr})).stdin.end());
  if(existsSync(f+".unknown")){const n={};for(const l of readFileSync(f+".unknown","utf8").trim().split("\n"))n[l]=(n[l]??0)+1;for(const [l,t] of Object.entries(n))console.log(`   the pretend gh wasn't ready for (${t} times): ${l}`);rmSync(f+".unknown")}w.hits={tool:existsSync(f+".hit")};rmSync(f);rmSync(f+".asked",{force:true});rmSync(f+".hit",{force:true});
@@ -62,8 +62,9 @@ async function desk(k,w){base=k.base??0;const d=await Z.peerWorld({7:w.comments.
 // earlier texts, so it's asked only where a case says so (serve). Its two functions aren't exported, so a copy beside it is read and removed.
 const servePath=join(deskAt,`plugins/desk/mcp/src/runtime/zz-gate-${process.pid}.js`);writeFileSync(servePath,readFileSync(join(deskAt,"plugins/desk/mcp/src/runtime/work-ready.js"),"utf8")+"\nexport { lapses as gateLapses, latestClaim as gateLatest };\n");
 const Serve=await import(pathToFileURL(servePath).href).finally(()=>rmSync(servePath));
-function serve(k,w){base=k.base??0;let c;for(const x of w.commits.toReversed())c={committedDate:x.commit.committer.date,message:x.commit.message,parents:{nodes:c?[c]:[]}};
- const nodes=w.comments.map((x)=>({body:x.body,createdAt:x.created_at,updatedAt:x.updated_at,viewerDidAuthor:true})).sort((a,b)=>a.updatedAt.localeCompare(b.updatedAt));
+function serve(k,w){base=k.base??0;const [c,...earlier]=w.commits.map((x)=>({committedDate:x.commit.committer.date,message:x.commit.message}));if(c)c.parents={nodes:earlier.slice(0,1)}; // one before it, which comes without its own
+ 
+ const nodes=w.comments.map((x)=>({body:x.body,createdAt:x.created_at,updatedAt:x.updated_at,viewerDidAuthor:true}));
  const l=Serve.gateLatest(c,{comments:{nodes}});return l?.message.includes("ouro-claim:")&&Serve.gateLapses(l)>Z.NOW+(k.now+base)*6e4?"live":"lapsed"}
 const P=(n,branch,x={})=>({n,branch,...x}), link=(b)=>`\n\nBranch: https://github.com/${repo}/tree/${b}`, I="I'm implementing this.";
 export const cases=[
@@ -141,7 +142,11 @@ const settled=[
 const other="\n\nBranch: https://github.com/elsewhere/private/tree/a",RUN="https://github.com/"+repo+"/actions/runs/77",short="a date: the next look",lets=(at)=>({at,body:"Released by peer\n\n<!-- ouro-claim-release: peer -->"});
 {const w=old("the author.",480),again=(name,now,want,x={})=>({name,base:OLD,now,note:w,renews:[[370,w]],want,serve:want,...x});
 settled.push(again("x6: an old wait, its claim renewed after the start with the same wait: within two hours of its time",590,"live"),again("x7: the same, over two hours after its time",601,"lapsed"),
- again("x8: renewed with a later time: the old time and two hours count",590,"live",{renews:[[370,old("the author.",900)]]}));}
+ again("x8: renewed with a later time: the old time and two hours count",590,"live",{renews:[[370,old("the author.",900)]]}),again("x9: renewed twice after the start with the same wait",590,"live",{renews:[[370,w],[400,w]]}));
+// Renewed first and said again a minute later: in git --says writes a commit that takes the wait out of the old claim, and then one that puts it on the new.
+const moved=(name,now,want)=>({name,base:OLD,now,note:w,noteEdits:[[371,""]],comments:[{at:370,body:claim,edits:[{at:371,body:claim+w}]}],want,serve:want,inGit:{noteEdits:[],comments:[],renews:[[370,""]],says:[[371,1,""],[371,50,w]]}});
+settled.push(moved("x10: renewed after the start, and the wait said again a minute later",590,"live"),moved("x11: the same, over two hours after its time",601,"lapsed"),
+ {name:"x12: an old wait in a comment, and the claim renewed in git after the start",base:OLD,now:590,git:true,only:true,first:"nobody's claim",comments:[{at:0,body:claim+w}],renews:[[370,w]],want:"live",serve:"live"});}
 settled.push(
  {name:"k1: a claim links a branch in a repository that can't be read: Desk never offers it, and the other two look only at their own repository",now:200,note:other,want:"lapsed",desk:"unknown"},
  {name:"k2: a wait for a run whose link has a query, still going",base:NEW,now:300,note:fresh(`${RUN}?pr=5 to pass, because it failed once`,600),run:null,want:"live"},
@@ -198,7 +203,9 @@ const undecided=[
  {name:"q2: a claim that waits for a date until a time is released",base:NEW,now:30,note:fresh(offer,3000),released:true,comments:[letGo]},
  {name:"q3: a time with seconds, after the start",base:NEW,now:180,note:fresh(offer,3000).replace(due,"$1T$2:00Z")},
 ].map((k)=>({...k,trial:true,undecided:true}));
-cases.push(...more,...settled,...trial,...undecided);cases.push(...cases.map((k)=>({...k,name:k.name.replace(":"," in git:"),git:true})),...broke);
+cases.push(...more,...settled,...trial,...undecided);cases.push(...cases.filter((k)=>!k.only).map((k)=>({...k,name:k.name.replace(":"," in git:"),git:true,...k.inGit})),...broke);
+// ONLY=<pattern> runs the cases whose names match, to look at one thing fast. It never says PASS.
+if(process.env.ONLY){const some=cases.filter((k)=>new RegExp(process.env.ONLY).test(k.name));cases.splice(0,cases.length,...some)}
 const asked={},count={gate:[0,0,0],trial:[0,0,0],broke:[0,0,0]},began=Date.now(),worldsOf=cases.map(build),toolSaid=[];
 let next=0;const tools6=Promise.all(Array.from({length:6},async()=>{while(next<cases.length){const i=next++;toolSaid[i]=await tool(cases[i],worldsOf[i])}}));await tools6;const toolTook=Date.now()-began;
 for(const [i,k] of cases.entries()){const w=worldsOf[i],g={...(k.serve?{serve:serve(k,w)}:{}),tool:toolSaid[i],clock:await clock(k,w),desk:await desk(k,w)},e={serve:k.serve,tool:k.tool??k.want,clock:k.want,desk:k.desk??k.want};
@@ -208,7 +215,7 @@ for(const [i,k] of cases.entries()){const w=worldsOf[i],g={...(k.serve?{serve:se
   if(k.gap)for(const r of Object.keys(g))if(!["live","lapsed","free","offered"].includes(g[r])&&!g[r].startsWith("ERROR"))g[r]="unknown";
  const bad=Object.keys(g).filter((r)=>g[r]!==e[r]),c=count[k.trial?"trial":"gate"];c[0]++;c[1]+=bad.length>0;c[2]+=bad.some((r)=>["live","held","unknown"].includes(e[r])&&["lapsed","free","offered"].includes(g[r]));
  console.log((bad.length?"WRONG ":"ok    ")+k.name+" -> "+k.want+(bad.length?"   "+bad.map((r)=>`${r}: ${g[r]}`).join(", "):""))}
-for(const [n,[all,wrong,free]] of Object.entries(count))console.log(`${n==="gate"?"THE 79, twice each":n==="broke"?"answers with a gap":"new shapes, apart"}: ${all-wrong} of ${all} right, ${free} live claims called free`);
+for(const [n,[all,wrong,free]] of Object.entries(count))console.log(`${n==="gate"?"THE 83, in a comment and in git":n==="broke"?"answers with a gap":"new shapes, apart"}: ${all-wrong} of ${all} right, ${free} live claims called free`);
 console.log(`seconds: the claim tool ${Math.round(toolTook/1000)}, the other two ${Math.round((Date.now()-began-toolTook)/1000)}`);// The start stands in three places, and they have to agree. The page says it in words.
 const read=(at)=>readFileSync(at,"utf8"),epoch=/^waits_strict_from=(\d+)/m.exec(read(join(tools,"tools/ouro-pr/ouro-pr.sh")))?.[1],iso3=(text)=>/STRICT_FROM = Date\.parse\("([^"]+)"\)/.exec(text)?.[1];
 const starts={"ouro-pr.sh":epoch?new Date(epoch*1e3).toISOString():"none","red-owner.mjs":iso3(read(join(tools,"tools/pr-clock/red-owner.mjs")))??"none","Desk's issue-claims.js":iso3(read(join(deskAt,"plugins/desk/mcp/src/runtime/issue-claims.js")))??"none"};
@@ -217,4 +224,4 @@ console.log(`${same?"the start":"THE START DIFFERS"}: ${same?Object.values(start
 const words=[...new Set(read(join(tools,"agents/claim-before-building.md")).match(/\d\d:\d\d UTC on \d+ \w+ \d{4}/g)??[])],start=new Date(START),said=`${start.toISOString().slice(11,16)} UTC on ${start.getUTCDate()} ${start.toLocaleString("en-GB",{month:"long",timeZone:"UTC"})} ${start.getUTCFullYear()}`;
 if(words.some((w)=>w!==said))console.log(`NOTE, not counted: agents/claim-before-building.md says ${words.join(" and ")}, and the code ${said}`);
 console.log("reads a reader never made, so its gap shows nothing: "+(Object.entries(asked).flatMap(([read,by])=>Object.entries(by).filter(([,times])=>!times).map(([n])=>`${n} ${read}`)).join(", ")||"none"));
-const pass=same&&!count.gate[1]&&!count.broke[1];if(count.trial[2])console.log(`NOTE, not counted in PASS yet: ${count.trial[2]} live claims called free among the new shapes`);console.log(pass?"PASS":"FAIL");process.exit(pass?0:1);
+const pass=same&&!count.gate[1]&&!count.broke[1];if(count.trial[2])console.log(`NOTE, not counted in PASS yet: ${count.trial[2]} live claims called free among the new shapes`);console.log(process.env.ONLY?"ONLY SOME CASES RAN":pass?"PASS":"FAIL");process.exit(pass?0:1);
