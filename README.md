@@ -2,6 +2,12 @@
 
 Output of Slugger's runs for the change in when a claim runs out: #1517 and ourostack/desk#4915. Nothing here is code and it never merges. Each folder is one pair of commits: `.github`, then Desk.
 
+## cf068791-48e2eb1e
+
+The pair of 2 January 2027, 14:39 UTC. .github `cf068791b3444610294a29e2435d8b45fa38563b`, Desk `48e2eb1ee6b78656d2a7d41fbe1a344e3fd6612d`, on slugger-mini.
+
+- `gate.txt`: `WHY=1 node live-claims.mjs <.github folder> <desk folder>`, script commit `a72fd83861510330d4e662c22b065a47c4bde50c`. Ended at 2027-01-02T14:43:18Z: PASS. The whole output. `work serve` is read in seven of the cases and in the 17 checks of an ended worker. Not covered: the open pull requests and the default branch as `pr-clock.mjs` reads them, and what `claim`, `claim --says` or a takeover writes.
+
 ## cf068791-d321630e
 
 The pair of 2 January 2027, 13:10 UTC. .github `cf068791b3444610294a29e2435d8b45fa38563b`, Desk `d321630e5f4680166d560cd570b8e49323104897`, on slugger-mini.
