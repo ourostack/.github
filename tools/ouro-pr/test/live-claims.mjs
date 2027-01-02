@@ -94,9 +94,11 @@ const trial=[
  {name:"w4: a comment that opens 'PR #45 fails too' doesn't make #45 the claim's",now:200,comments:[{at:20,body:"PR #45 fails too"}],pulls:[P(45,"a",{body:"Something else"})],pushes:{a:[110]},want:"lapsed"},
  {name:"w5: the claim's pull request line was replaced at 115, and the first one was pushed at 110",now:200,note:pr(12),noteEdits:[[115,pr(13)]],pulls:[P(12,"a",{body:"Something else"}),P(13,"b",{body:"Something else",opened:114})],pushes:{a:[110]},want:"live"},
  {name:"w6: y1 again, while gh prints its debug lines",noisy:true,now:200,pulls:[P(12,"a",{body:"Part of something else"})],pushes:{a:[110]},note:pr(12),want:"live"},
+ {name:"v1: claimed again after it ran out, then a wait for something else without Checked, which doesn't count",base:NEW,now:400,note:fresh("a date: the offer opens then",100),comments:[{at:200,body:claim,edits:[{at:210,body:claim+fresh("a release: the next one",600)}]}],want:"lapsed"},
+ {name:"v2: the same with Checked, which does",base:NEW,now:400,note:fresh("a date: the offer opens then",100),comments:[{at:200,body:claim,edits:[{at:210,body:claim+fresh("a release: the next one",600)+"\nChecked: the offer opened, the release isn't out"}]}],want:"live"},
  {name:"y4: the link is put in only after the claim ran out, to a branch pushed while it stood",now:200,noteEdits:[[130,link("a")]],pushes:{a:[90]},want:"live"},
  {name:"y5: a link that stood before the claim was made, edited out since",now:200,comments:[{at:-30,body:"On"+link("a"),edits:[{at:115,body:"Gone."}]}],pushes:{a:[110]},want:"lapsed"},
-].map((k)=>({...k,trial:/^y[45]:/.test(k.name)}));
+].map((k)=>({...k,trial:/^(y[45]|v[12]):/.test(k.name)}));
 cases.push(...more,...trial);cases.push(...cases.map((k)=>({...k,name:k.name.replace(":"," in git:"),git:true})));
 const count={gate:[0,0,0],trial:[0,0,0]},began=Date.now(),worldsOf=cases.map(build),toolSaid=[];
 let next=0;const tools6=Promise.all(Array.from({length:6},async()=>{while(next<cases.length){const i=next++;toolSaid[i]=await tool(cases[i],worldsOf[i])}}));await tools6;const toolTook=Date.now()-began;
