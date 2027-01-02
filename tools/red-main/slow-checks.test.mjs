@@ -253,9 +253,9 @@ test("a run whose jobs GitHub can't list at once is read in smaller parts, all o
   assert.deepEqual(named(g.issues[0]), [MAC]);
 });
 
-test("only a workflow with a check that merges wait for is asked for, also when that check just sums up the slow ones", async () => {
+test("only a workflow with a check that merges wait for gets priority, also when that check just sums up the slow ones", async () => {
   const slow = runs(12, { "App tests (simulator)": 84, ci: 0.1 });
-  for (const [required, classic, expected] of [[["ci"], [], ["bug", "asked-for"]], [[], ["App tests (simulator)"], ["bug", "asked-for"]], [["Server"], [], ["bug"]]]) {
+  for (const [required, classic, expected] of [[["ci"], [], ["bug", "priority"]], [[], ["App tests (simulator)"], ["bug", "priority"]], [["Server"], [], ["bug"]]]) {
     const g = github();
     Object.assign(g, { required, classic });
     await g.scan(slow);
@@ -291,7 +291,7 @@ test("an issue from before gets the label it lacks, ours or somebody else's, and
   assert.deepEqual(g.issues.map(labels), [["bug"], ["bug"]]);
   g.required = ["ci"];
   await g.scan(...slow);
-  assert.deepEqual(g.issues.map(labels), [["bug", "asked-for"], ["bug", "asked-for"]]);
+  assert.deepEqual(g.issues.map(labels), [["bug"], ["bug", "priority"]], "somebody else's issue never gets priority");
   for (const issue of g.issues) issue.labels = [];
   await g.scan(...slow);
   assert.deepEqual([g.issues.map(labels), g.issues[0].talk.length], [[[], []], 1]);
@@ -508,7 +508,7 @@ test("a required check whose short jobs each wait for a machine is reported with
   const g = await queued(queue(12, "coverage", [[0.2, 0.2], [5, 3.4], [2.7, 2.1]])); // ouroboros's run 53069373879
   assert.match(g.issues[0].body, /^- `coverage` in the merge queue, waits included: usually 13\.6 min\. 12 of its newest 12 /m);
   assert.equal(g.issues[0].title, titleFor(COVERAGE));
-  assert.deepEqual(labels(g.issues[0]), ["bug", "asked-for"]);
+  assert.deepEqual(labels(g.issues[0]), ["bug", "priority"]);
   await g.scan();
   assert.equal(g.issues.length, 1);
   g.builds = queue(12, "coverage", [[0.2, 0.2], [1, 3.4], [0.5, 2.1]]);
@@ -550,7 +550,7 @@ test("a posted check that only sums up others counts from when the build was ask
 test("a slow job goes first when its workflow is named after a required check that a job posts", async () => {
   const g = Object.assign(github(), { required: ["rust-v2"] });
   await g.scan(runs(12, { "rust-v2 on Windows": 24 }));
-  assert.deepEqual(labels(g.issues[0]), ["bug", "asked-for"]);
+  assert.deepEqual(labels(g.issues[0]), ["bug", "priority"]);
 });
 
 test("when the merge queue's builds can't be read, slow jobs are still reported, and the repository counts as failed", async () => {

@@ -20,7 +20,7 @@ import { execFileSync } from "node:child_process";
 import { appendFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { everyWait, standingWaits } from "../pr-clock/pr-clock.mjs";
-import { aboutRedMain } from "../pr-clock/red-owner.mjs";
+import { aboutRedMain, filedForSlowChecks } from "../pr-clock/red-owner.mjs";
 import { TRANSIENT, QUOTA_OUT, ghArgs } from "../rearm-merges/rearm-merges.mjs";
 import { MARKER as OWN_TESTS_MARKER, jobLog, whatFailed } from "../rearm-merges/own-tests.mjs";
 import { baseConflictChecker } from "../rearm-merges/base-conflicts.mjs";
@@ -61,7 +61,7 @@ const FIXES = `query{
   titled:search(query:"${OPEN} is:issue in:title \\"main is red\\"",type:ISSUE,first:50){nodes{${ISSUE}}}
   reported:search(query:"${OPEN} is:issue in:title \\"main red\\"",type:ISSUE,first:50){nodes{${ISSUE}}}
   filed:search(query:"${OPEN} is:issue label:fixes-main",type:ISSUE,first:50){nodes{${ISSUE}}}
-  hit:search(query:"${OPEN} is:issue label:priority",type:ISSUE,first:50){nodes{${ISSUE}}}
+  hit:search(query:"${OPEN} is:issue label:priority",type:ISSUE,first:100){nodes{${ISSUE}}}
   queued:search(query:"${OPEN} is:pr is:queued linked:issue",type:ISSUE,first:100){nodes{... on PullRequest{
     id repository{nameWithOwner} closingIssuesReferences(first:5){nodes{id number title body updatedAt repository{nameWithOwner}}}}}}}`;
 const RELATING = `query($after:String){relating:search(query:"${OPEN} is:pr is:queued in:body \\"relates to\\"",type:ISSUE,first:100,after:$after){
@@ -429,7 +429,7 @@ async function findRelating(gql) {
 const ownIssues = (pr) => pr.issues.filter((issue) => issue.repository.nameWithOwner === pr.repository.nameWithOwner);
 // The `priority` label of an open issue in its own repository that somebody is hitting now, when it says it relates to one.
 const URGENT_LABEL = "priority";
-const urgentLabel = (pr) => ownIssues(pr).flatMap((issue) => issue.labels?.nodes ?? []).find((l) => l.name === URGENT_LABEL)?.id;
+const urgentLabel = (pr) => ownIssues(pr).filter((issue) => !filedForSlowChecks(issue)).flatMap((issue) => issue.labels?.nodes ?? []).find((l) => l.name === URGENT_LABEL)?.id;
 
 const linksIn = (text, repo) => (text.match(/https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/actions\/runs\/\d+/g) ?? [])
   .filter((url) => url.startsWith(`https://github.com/${repo}/`));
@@ -561,7 +561,7 @@ async function failedInQueue(prs, { gql, readLog, log, known }) {
 
 async function findFixes({ gql, readFiles, readCompare, readLog, log, known }) {
   const { labelled, titled, reported, filed, hit, queued } = await gql(FIXES, {});
-  const closing = [...[...titled.nodes, ...reported.nodes, ...filed.nodes].filter(aboutRedMain), ...hit.nodes]
+  const closing = [...[...titled.nodes, ...reported.nodes, ...filed.nodes].filter(aboutRedMain), ...hit.nodes.filter((issue) => !filedForSlowChecks(issue))]
     .flatMap((issue) => issue.closedByPullRequestsReferences.nodes.filter((pr) => pr.repository.nameWithOwner === issue.repository.nameWithOwner));
   const relating = await findRelating(gql);
   const linking = [...queued.nodes.map((pr) => ({ ...pr, issues: pr.closingIssuesReferences.nodes })), ...relating];
