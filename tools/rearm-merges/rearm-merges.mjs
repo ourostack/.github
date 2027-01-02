@@ -24,7 +24,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { standingWaits } from "../pr-clock/pr-clock.mjs";
-import { COMMITS_PAGE, UNSTARTED_MS, aboutRedMain, claimOn, claimsPath, inOrder, keptClaims, mayDecide, releasedClaims, waitOn } from "../pr-clock/red-owner.mjs";
+import { COMMITS_PAGE, UNSTARTED_MS, aboutRedMain, claimOn, claimsPath, inOrder, keptClaims, lastActive, mayDecide, releasedClaims, thingKey, waitOn } from "../pr-clock/red-owner.mjs";
 import { BUILDING, baseConflictChecker, isKnownClean } from "./base-conflicts.mjs";
 import { queueClashes } from "./queue-clashes.mjs";
 import { MARKER as OWN_TESTS_MARKER, UNSAY, onlyRanOutOfTime, removeOwnFailures } from "./own-tests.mjs";
@@ -1632,7 +1632,7 @@ function isTalkedOver(pr, said, from, now, kept) {
   return !left || isTalkedOf(said.filter((comment) => !isTheirs(comment, left)), from, now);
 }
 
-const ISSUE_COMMENTS = `query($owner:String!,$name:String!,$n:Int!){repository(owner:$owner,name:$name){issue(number:$n){comments(last:100){nodes{body createdAt updatedAt authorAssociation author{login}}}}}}`;
+const ISSUE_COMMENTS = `query($owner:String!,$name:String!,$n:Int!){repository(owner:$owner,name:$name){issue(number:$n){comments(last:100){nodes{body createdAt updatedAt authorAssociation author{login} userContentEdits(first:100){totalCount nodes{diff editedAt}}}}}}}`;
 const ISSUE_STATE = `query($owner:String!,$name:String!,$n:Int!){repository(owner:$owner,name:$name){issueOrPullRequest(number:$n){... on Issue{state} ... on PullRequest{state}}}}`;
 const MENTIONS = `query($id:ID!){node(id:$id){... on PullRequest{timelineItems(last:100,itemTypes:[CROSS_REFERENCED_EVENT]){nodes{... on CrossReferencedEvent{source{... on PullRequest{number state title body repository{nameWithOwner}}}}}}}}}`;
 const ISSUE_PRS = `query($owner:String!,$name:String!,$n:Int!){repository(owner:$owner,name:$name){issue(number:$n){timelineItems(last:100,itemTypes:[CROSS_REFERENCED_EVENT]){nodes{... on CrossReferencedEvent{source{... on PullRequest{number state body updatedAt repository{nameWithOwner}}}}}}}}}`;
@@ -1682,14 +1682,45 @@ export function saysItReplaces({ title, body }, repo, number) {
   return new RegExp(`(?<!(?:\\b(?:not|never)|n['’]t)\\s+(?:an?\\s+|yet\\s+)?)\\b(?:${verb}|${noun})\\s+\\[?${ref}`, "i").test(`${title}\n\n${body}`.replace(/\r?\n\s*\n/g, " ¶ "));
 }
 
+// The claim on issue n, and whether what it waits for still keeps it, by the rules of claim_waits in tools/ouro-pr/ouro-pr.sh.
+// A wait for the dropped PR itself doesn't keep it here: that one moves only once somebody settles it.
+function issueClaim(repo, n, pr, now, said, look) {
+  const named = (number) => ["", repo.toLowerCase()].map((r) => thingKey({ kind: "issue", repo: r, number }));
+  const claim = claimOn(said, undefined, named(n));
+  if (!claim) return null;
+  const ended = new Map(), dropped = named(pr);
+  for (const { thing } of claim.waits) {
+    if (!thing || dropped.includes(thingKey(thing)) || ended.has(thingKey(thing)) || (!claim.unstarted && now - claim.at < SIGN_MS)) continue;
+    try {
+      const found = look(`/repos/${thing.repo || repo}/${thing.kind === "run" ? "actions/runs" : "issues"}/${thing.number}`);
+      const end = thing.kind === "run" ? found.status === "completed" && found.updated_at : found.state === "closed" && found.closed_at;
+      if (end) ended.set(thingKey(thing), Date.parse(end));
+    } catch (err) {
+      // No answer never frees an issue: the claim stands until its time. Only a rate limit ends the pass.
+      if (QUOTA_OUT.test(errorText(err)) || /secondary rate limit|abuse detection/i.test(errorText(err))) throw err;
+      ended.set(thingKey(thing), null);
+    }
+  }
+  // For a worker still to start, two hours more count only when the wait went on after the claim, as in unstarted_since there.
+  // So each wait is looked at, not only the one that lasts longest with them.
+  const stands = claimOn(said, ended, named(n)), early = (wait) => stands.unstarted && wait.until <= stands.at;
+  // `signs` begins with one for each of `waits`. What an earlier text said of the dropped PR still shows that the claim stood then.
+  const signs = stands.signs.filter((_, i) => !(stands.waits[i]?.thing && !stands.waits[i].next && dropped.includes(thingKey(stands.waits[i].thing))))
+    .map((sign) => (sign.wait && early(sign.wait) ? { ...sign, to: sign.wait.until } : sign));
+  const { unknown, wait } = lastActive({ ...stands, signs }, [], now);
+  // `unknown` starts once the claim's own two hours are over, and a hand-out is free before that.
+  const unread = stands.unstarted && signs.some((sign) => sign.maybe && sign.wait && now <= sign.to);
+  return { ...stands, waiting: unknown || unread || Boolean(wait && now <= wait.until + (early(wait) ? 0 : wait.grace)) };
+}
+
 // Whether its issue has a live claim, or another PR replaces it: neither shows on the PR.
-export function takenElsewhere(pr, now, read = gql, claims = commitClaims, replacements = true) {
+export function takenElsewhere(pr, now, read = gql, claims = commitClaims, replacements = true, look = rest) {
   const repo = pr.repository.nameWithOwner;
   for (const n of issuesOf(pr)) {
-    const claim = claimOn(issueComments(repo, n, read, claims).filter(mayDecide));
-    if (!claim || now - claim.at >= SIGN_MS) continue;
+    const claim = issueClaim(repo, n, pr.number, now, issueComments(repo, n, read, claims).filter(mayDecide), look);
+    if (!claim || !claim.waiting && now - claim.at >= SIGN_MS) continue;
     // One whose worker still waits in line is nobody at work, and `gh ouro-pr claim` gives the issue to whoever can start (arimendelow/desk#891).
-    if (!claim.unstarted || claim.wait || now - claim.unstarted < UNSTARTED_MS) return `#${n} has a live claim`;
+    if (!claim.unstarted || claim.waiting || now - claim.unstarted < UNSTARTED_MS) return `#${n} has a live claim`;
     // A worker that never claims shows only in a pull request of its own.
     const [owner, name] = repo.split("/");
     const own = (read(ISSUE_PRS, { owner, name, n }).repository?.issue?.timelineItems?.nodes ?? []).map((e) => e?.source)
@@ -1794,6 +1825,7 @@ export function offerDropped(prs, { now = Date.now(), dryRun = false, log = cons
   };
   const read = cached(gql);
   const claims = cached(commitClaims);
+  const look = cached(rest);
   let failed = 0;
   let spent = false;
   let stumbled = false;
@@ -1836,7 +1868,7 @@ export function offerDropped(prs, { now = Date.now(), dryRun = false, log = cons
   const blockedBy = (pr) => {
     if (!blockers.has(pr)) {
       blockers.set(pr, "blocker status could not be confirmed");
-      tryOn(pr, () => blockers.set(pr, takenElsewhere(pr, now, read, claims, false) ?? waitsForOpenPullRequest(pr, read) ?? null), { reads: true });
+      tryOn(pr, () => blockers.set(pr, takenElsewhere(pr, now, read, claims, false, look) ?? waitsForOpenPullRequest(pr, read) ?? null), { reads: true });
     }
     return blockers.get(pr);
   };
@@ -1907,7 +1939,7 @@ export function offerDropped(prs, { now = Date.now(), dryRun = false, log = cons
       log(`${OFFER_AT_ONCE} PRs were offered; the next run goes on from there`);
       break;
     }
-    const why = tryOn(pr, () => takenHere(pr, now, claims(pr.repository.nameWithOwner, pr.number)) ?? takenElsewhere(pr, now, read, claims) ?? waitsForOpenPullRequest(pr, read) ?? "", { reads: true });
+    const why = tryOn(pr, () => takenHere(pr, now, claims(pr.repository.nameWithOwner, pr.number)) ?? takenElsewhere(pr, now, read, claims, true, look) ?? waitsForOpenPullRequest(pr, read) ?? "", { reads: true });
     if (why) log(`didn't offer ${label(pr)}: ${why}`);
     if (why !== "") continue;
     tryOn(pr, () => {
