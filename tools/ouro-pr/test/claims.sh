@@ -1003,8 +1003,8 @@ has "it says what to run" "shows a worker's claim, run this: gh ouro-pr release 
 unset OURO_PR_CLAIM_SOON
 
 # A push to a claimed pull request's own branch keeps the claim live, as one to a pull request that names it does.
-own_push() { # own_push <minutes since the push> <number of the open pull request> [its body]: b claimed 7 three hours ago
-  new_issue; in_ref "$(claimed b)" 180
+own_push() { # own_push <minutes since the push> <number of the open pull request> [its body]: b claimed 7 three hours ago (as b_login, or alice)
+  new_issue; in_ref "$(claimed b)" 180 "${b_login:-alice}"
   jq -n --arg n "$2" --arg body "${3:-Fixes #5}" '[{html_url: "https://github.com/ourostack/example/pull/\($n)", body: $body, head: {ref: "fix", repo: {full_name: "ourostack/example"}}}]' >"$work/stub/open-pulls"
   jq -nr --argjson at $((NOW - $1 * 60)) '"\($at)|\($at | todateiso8601)"' >"$work/stub/pushed-at"
 }
@@ -1043,8 +1043,8 @@ pushes "$keeper" 10 alice 170
 expect 0 "and a claim with only the keeper's push since goes to another session" ouro a claim "$ISSUE"
 # GitHub can show such a push only after that last look, as it takes the claim. One more look after finds it, and the claim is taken back,
 # in git as in a comment, whether the push was to the pull request or to a branch linked on the issue (#1458).
-linked_branch() { # b claimed 7 three hours ago and linked a branch, last pushed to 170 minutes ago
-  new_issue; in_ref "$(claimed b)" 180; in_comment "Its branch: https://github.com/ourostack/example/tree/lane" 179; echo '[]' >"$work/stub/open-pulls"
+linked_branch() { # b claimed 7 three hours ago and linked a branch, last pushed to 170 minutes ago (as b_login, or alice)
+  new_issue; in_ref "$(claimed b)" 180 "${b_login:-alice}"; in_comment "Its branch: https://github.com/ourostack/example/tree/lane" 179; echo '[]' >"$work/stub/open-pulls"
   jq -nr --argjson at $((NOW - 170 * 60)) '"\($at)|\($at | todateiso8601)"' >"$work/stub/pushed-at"
 }
 shows_as_taken() { # shows_as_taken <git or comment>: a force-push to every branch, now, that GitHub shows just before it takes the next claim kept there
@@ -1067,7 +1067,8 @@ for where in pull branch; do
   done
 done
 # A claim taken back takes its account off the issue only when GitHub assigned it for this run. When GitHub refused, this run added nothing,
-# and an assignment somebody else made meanwhile, such as a maintainer's of the same account, stays (#1506).
+# and an assignment somebody else made meanwhile, such as a maintainer's of the same account, stays (#1506). A takeover taken back has
+# asked for no assignment at all (#1538).
 assign_refused='method POST repos/ourostack/example/issues/7/assignees'
 for where in pull branch; do
   for kept in git comment; do
@@ -1080,9 +1081,62 @@ for where in pull branch; do
       echo "echo alice >'$work/stub/assignees'" >>"$hook"
       expect 1 "a claim in a $kept over one whose $where $([ "$why" = push ] && echo "gets a push" || echo "can't be read") as it's kept, and which GitHub didn't assign, is taken back" "$run" a claim "$ISSUE"
       has "and says so" "your claim was taken back, and b still has it."
-      same "and leaves the assignment somebody else made meanwhile" "1 0" "$(grep -c "$assign_refused" "$work/stub/log") $(unassigned)"
+      same "and leaves the assignment somebody else made meanwhile" "0 0" "$(grep -c "$assign_refused" "$work/stub/log") $(unassigned)"
     done
   done
+done
+# A takeover assigns only once it has stood its last look at b's pushes. A maintainer can assign the same account after the run's last read and
+# just before GitHub applies the run's own assignment, whose answer then lists it as if the run had made it. So a takeover taken back must have
+# assigned nothing, and takes nobody off, whoever made b's claim (#1538).
+maintainer_assigns() { echo "echo alice >'$work/stub/assignees'" >"$work/stub/on-assign"; }
+for where in pull branch; do
+  for kept in git comment; do
+    for why in push unread; do
+      for b_login in alice bob; do
+        run=ouro; [ "$kept" = git ] || run=nogit
+        if [ "$where" = pull ]; then own_push 170 7; else linked_branch; fi
+        if [ "$why" = push ]; then shows_as_taken "$kept"; else echo "echo /activity >'$work/stub/refuse'" >"$work/stub/$([ "$kept" = git ] && echo meanwhile || echo on-post)"; fi
+        maintainer_assigns
+        expect 1 "a takeover in a $kept of $b_login's claim, whose $where $([ "$why" = push ] && echo "gets a push" || echo "can't be read") as it's kept, is taken back" "$run" a claim "$ISSUE"
+        has "and says so" "your claim was taken back, and b still has it."
+        same "having neither assigned nor taken anybody off, so a maintainer's assignment stays" "0 0" "$(assigned_to) $(unassigned)"
+      done
+    done
+  done
+done
+unset b_login
+# b, on the same account, claims again just as the run's assignment is applied, and assigns that account. The run can't tell that assignment from
+# its own, so it takes nobody off either.
+reclaims_b() { # reclaims_b <git or comment>: b claims 7 again inside the run's assignment
+  if [ "$1" = git ]; then
+    printf '%s\n' "export GIT_AUTHOR_NAME=alice GIT_AUTHOR_EMAIL=x@y GIT_COMMITTER_NAME=alice GIT_COMMITTER_EMAIL=x@y GIT_AUTHOR_DATE=\"@\$OURO_PR_NOW +0000\" GIT_COMMITTER_DATE=\"@\$OURO_PR_NOW +0000\"" \
+      "git --git-dir='$work/stub/github.git' update-ref refs/ouro-claims/7 \"\$(printf '%s\n' '$(claimed b)' | git --git-dir='$work/stub/github.git' commit-tree \"\$(git --git-dir='$work/stub/github.git' mktree </dev/null)\" -p refs/ouro-claims/7)\"" >"$work/stub/on-assign"
+  else
+    echo "jq --arg body '$(claimed b)' --arg at \"\$(jq -nr '\$ENV.OURO_PR_NOW | tonumber | todateiso8601')\" '. + [{body: \$body, created_at: \$at, updated_at: \$at, html_url: \"https://example.test/7#issuecomment-\\(length + 9)\", author_association: \"MEMBER\", user: {login: \"alice\"}}]' '$work/stub/comments' >'$work/stub/comments-b' && mv '$work/stub/comments-b' '$work/stub/comments'" >"$work/stub/on-assign"
+  fi
+  echo "echo alice >'$work/stub/assignees'" >>"$work/stub/on-assign"
+}
+for kept in git comment; do
+  run=ouro; [ "$kept" = git ] || run=nogit
+  own_push 170 7; echo "echo /activity >'$work/stub/refuse'" >"$work/stub/$([ "$kept" = git ] && echo meanwhile || echo on-post)"
+  reclaims_b "$kept"
+  expect 1 "a takeover in a $kept, taken back as b claims again on the same account," "$run" a claim "$ISSUE"
+  same "neither assigns nor takes that account off" "0 0" "$(assigned_to) $(unassigned)"
+done
+# A takeover that stands is assigned, once, after that last look.
+for kept in git comment; do
+  run=ouro; [ "$kept" = git ] || run=nogit
+  for where in pull branch; do
+    if [ "$where" = pull ]; then own_push 170 7; else linked_branch; fi
+    expect 0 "a takeover in a $kept of a claim whose $where has no push since" "$run" a claim "$ISSUE"
+    same "is assigned once, and nobody is taken off" "1 0" "$(assigned_to) $(unassigned)"
+    same "after its last look at b's pushes" assignees "$(grep -oE '/activity|method POST repos/ourostack/example/issues/7/assignees' "$work/stub/log" | tail -n 1 | sed 's/.*\///')"
+    has "and says so" "assigned #7 to alice."
+  done
+  own_push 170 7; echo 'method POST repos/ourostack/example/issues/7/assignees' >"$work/stub/refuse"
+  expect 1 "a takeover in a $kept that stands, where GitHub refuses the assignment," "$run" a claim "$ISSUE"
+  same "stays claimed" "claimed a" "$(rm "$work/stub/refuse"; standing)"
+  has "and says it isn't assigned" "#7 is claimed, but GitHub didn't assign it to alice. Run the same command again to finish."
 done
 own_push 10 7; echo /activity >"$work/stub/refuse"
 expect 1 "when that push can't be read, status doesn't say the claim lapsed" ouro "" status "$ISSUE"

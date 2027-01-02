@@ -938,16 +938,14 @@ expect 1 "one whose worker's push shows as GitHub takes the takeover stays with 
 same "the takeover is taken back" 1 "$(jq length "$work/stub/comments")"
 check "it says why" outputs "session-a's worker may have started on #7 since this run looked, so your claim was taken back, and session-a still has it."
 # Taking it back leaves the assignees as they were before the claim (#1487). Most agents share one account, so the holder's is usually
-# this run's too: it claimed without being assigned, and an assignment left behind looks like somebody else's once its claim is gone.
+# this run's too. A takeover assigns only once it stands, so one taken back has neither assigned nor taken anybody off (#1538).
 for before in "alice|" "alice|alice" "bob|" "bob|alice"; do
   by=${before%%|*} had=${before#*|}
   stub ""; rm -f "$work/stub/activity" "$work/stub/lists" "$work/stub/on-list"; said7 50 "$run_claims" "$by" | said
   [ -z "$had" ] || echo "$had" >"$work/stub/assignees"
   open_pull 4 "Fixes #7" | jq -s . >"$work/stub/open-pulls"; pushed_at "$((NOW - 3600))|$(at7 $((NOW - 3600)))"; pushes_while_posting force_push
   expect 1 "a takeover from $by's claim, with ${had:-nobody} assigned, is taken back" ouro "$work/c1/clone" session-b claim 7
-  if [ -z "$had" ]; then
-    same "and the issue is left unassigned, as it was" "--method DELETE repos/ourostack/example/issues/7/assignees -f assignees[]=alice" "$(grep -oE -- '--method (POST|DELETE) repos/ourostack/example/issues/7/assignees -f assignees\[\]=[a-z]+' "$work/stub/log" | tail -n 1)"
-  else check "and the account assigned before stays" lacks "--method DELETE repos/ourostack/example/issues/7/assignees"; fi
+  check "and the assignees are left as they were" lacks "repos/ourostack/example/issues/7/assignees"
 done
 stub ""; rm -f "$work/stub/activity" "$work/stub/lists" "$work/stub/on-list"; said7 150 "$a_claims" | said
 open_pull 4 "Fixes #7" | jq -s . >"$work/stub/open-pulls"; pushed_at "$((NOW - 8000))|$(at7 $((NOW - 8000)))"; echo 'echo example/activity >"$STUB_DIR/refuse"' >"$work/stub/on-post"
