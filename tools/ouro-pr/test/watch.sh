@@ -884,6 +884,7 @@ is "a failed one is only listened to from then on" 1 "to go on waiting: gh ouro-
 is "until it's changed, with the command that waits for its checks again" 1 "once you've changed one that has --hear, name it without that, and its checks count again: gh ouro-pr watch https://github.com/o/r/pull/1 --since 20"
 run o/r#1 --since "$since" --hear o/r#1 --for 0
 is "its first look says it again" 1 "failed"
+is "one named both ways keeps its --hear once it's changed" 1 "count again: gh ouro-pr watch https://github.com/o/r/pull/1 --hear https://github.com/o/r/pull/1 --for 0 --since 20"
 run --hear o/r#1 --since "$since" --for 0
 is "listening to it doesn't" 4 "to go on waiting: gh ouro-pr watch --hear https://github.com/o/r/pull/1 --for 0 --since 20"
 not "nor tell what's known" "failed"
@@ -900,6 +901,9 @@ is "and stays in the next command" 1 "gh ouro-pr watch https://github.com/o/r/pu
 fresh; for n in 1 2; do pull $n 1 open false blocked; judged $n CLEAN "" false "$good"; answer issues/$n/comments 1 '[]'; done; checks aaa 1 "$passing"
 run o/r#1 o/r#2 --all --checks --since "$since"
 is "listening on after --all is for every one too" 0 "--hear https://github.com/o/r/pull/2 --all --checks --since 20"
+fresh; for n in 1 2; do pull $n 1 open false blocked; judged $n BLOCKED auto false "$bad"; done; checks aaa 1 "$red"
+run o/r#1 o/r#2 --all --since "$since"
+is "of two that need something, one that isn't changed is still only listened to" 1 "put --hear before each one you haven't changed"
 # Runs have no comments.
 long; answer actions/runs/5 1 '{"status":"completed","conclusion":"failure","run_attempt":1}'; run o/r#1 https://github.com/o/r/actions/runs/5 --since "$since"
 is "a run that failed ends it" 1 "actions/runs/5 failure"

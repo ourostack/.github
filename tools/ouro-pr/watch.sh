@@ -968,7 +968,8 @@ go_on() {
     [ -z "${gone[$i]}" ] || continue
     [ -n "${finished[$i]}${hears[$i]}" ] || links+=" $(link "$i")"
     [ -z "${finished[$i]}${hears[$i]}${approves[$i]}" ] || listens+=" --hear $(link "$i")"
-    if [ -n "${finished[$i]}" ] && [ -z "${hears[$i]}" ]; then mended+=" $(link "$i")"; elif [ -n "${hears[$i]}${approves[$i]}" ]; then others+=" --hear $(link "$i")"; fi
+    [ -z "${finished[$i]}" ] || [ -n "${hears[$i]}" ] || mended+=" $(link "$i")"
+    [ -z "${hears[$i]}${approves[$i]}" ] || others+=" --hear $(link "$i")"
     [ "${kinds[$i]}" = run ] || since=" --since $next_from$skips$ahead"
   done
   [ -n "$links$listens" ] || return 0
@@ -978,6 +979,7 @@ go_on() {
   if [ "${1:-}" = all ]; then say "nothing is left to wait for. To only listen for more words: gh ouro-pr watch$listens$flags$since"
   else say "to go on waiting: gh ouro-pr watch$links$listens$flags$since"; fi
   [ -z "$listens" ] || say "--hear only listens, and says nothing of the checks there: once you've changed one that has --hear, name it without that, and its checks count again${mended:+: gh ouro-pr watch$links$mended$others$flags$since}"
+  [[ $mended != *" "*" "* ]] || say "in that command, put --hear before each one you haven't changed, or it ends the wait again"
   [ -z "$told_of" ] || say "if you answer first, add --skip <the link of your answer>, one for each, or it ends the wait"
   for i in $apps; do say "if all $i posts is a status on a timer, add --skip ${i%"[bot]"}"; done
 }
