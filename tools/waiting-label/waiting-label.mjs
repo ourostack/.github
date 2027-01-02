@@ -11,9 +11,10 @@
 //   finished   the newest time is still ahead, often as a guess, but all that the line beside it waits for has merged or closed
 //   news       the time is still ahead, but somebody has commented since the wait was written, maybe with what it waits for (#1415).
 //              One look for each wait, and none where a person's words may have set the date or the stop
+//   overdue    the newest time passed more than four hours ago and is still there, so whatever it brought settled nothing
 // It never takes the label off. Without it a program may start building at once, and no list of words tells every wait and every person's
 // stop: ourostack/ouroboros#5009 looked free on 1 January 2027, and its finished fix was in a draft that waited for another one.
-// Whoever looks can read all of that. A time that has passed is left alone, because it brings somebody by itself.
+// Whoever looks can read all of that. A time that has only just passed is left alone, because it should bring somebody by itself.
 import { execFile } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
@@ -23,6 +24,7 @@ export const LOOK = "look", LEAVE = "leave";
 const ORG = "ourostack";
 const LABEL = "waiting";
 const GRACE_MS = 2 * 3_600_000; // whoever puts the label on may still be writing why
+const OVERDUE_MS = 4 * 3_600_000; // a drain that is brought by a time usually settles it sooner
 const NEXT_RUN = "this run has asked often enough, so the next one does it";
 const MAX_WRITES = 20; // GitHub stops an account that posts too much, so the next hour gets the rest
 const BOT = "ouro-merge-keeper[bot]";
@@ -179,6 +181,8 @@ function nextAsk({ body, created_at: at }) {
   const edited = times(body).filter((time) => isAhead(time, after(300_000))).sort().at(-1); // this pass's own time is from about then
   return edited ? [edited, after(7 * DAY_MS)].sort()[0] : after(DAY_MS);
 }
+const isOverdue = (time, now) => Date.parse(now) - Date.parse(time) > OVERDUE_MS;
+const overdueMark = (time) => `<!-- waiting-label: overdue ${time} -->`;
 const FINISHED = /<!-- waiting-label: finished ([^>]*) -->/;
 const NO_TIME = "<!-- waiting-label: no time -->";
 const leave = (why) => ({ act: LEAVE, why });
@@ -186,7 +190,7 @@ const leave = (why) => ({ act: LEAVE, why });
 function kept(claim, now) {
   if (!["free", "lapsed"].includes(claim.state)) return claim.state === "claimed" ? "somebody has it" : `who has it couldn't be read: ${claim.error}`;
   // A release kept in git isn't among the comments, and it's the newest word.
-  if (brings(claim.says, now)) return "its last release gives a time";
+  if (brings(claim.says, now) && !isOverdue(times(claim.says).sort().at(-1), now)) return "its last release gives a time";
 }
 /**
  * Whether somebody has to be asked to look. `done` holds the named issues and pull requests that have finished. `guessed` says that
@@ -213,7 +217,17 @@ function judgeWait({ issue, comments, labelled, claim, done, now }) {
   const finished = names.length > 0 && names.every((name) => done.has(name));
   const ahead = all.length > 0 && isAhead(all.at(-1), now);
   if (ahead && !finished) return leave("its time is ahead");
-  if (!finished && all.length && notes.filter((body) => times(body).includes(all.at(-1))).some(wakes)) return leave("its time has passed, which brings somebody by itself");
+  if (!finished && all.length && notes.filter((body) => times(body).includes(all.at(-1))).some(wakes)) {
+    const due = all.at(-1);
+    if (!isOverdue(due, now)) return leave("its time has passed, which brings somebody by itself");
+    if (deskFollows({ issue, comments })) return leave("Desk follows what it waits for");
+    // Once for each time, and not while another look asked for here is still fresh.
+    const looks = mine.filter(({ body }) => body?.includes(LOOKED));
+    if (looks.some((c) => c.body.includes(overdueMark(due)) || isAhead(nextAsk(c), now))) return leave("a look has been asked for");
+    if (Date.parse(now) - Date.parse(labelled) < GRACE_MS) return leave("the label has only just gone on");
+    const why = kept(claim, now);
+    return why ? leave(why) : { act: LOOK, why: "its time passed hours ago", overdue: due, asked: looks.filter(({ body }) => body.includes("<!-- waiting-label: overdue ")).length };
+  }
   if (!finished && deskFollows({ issue, comments })) return leave("Desk follows what it waits for");
   const told = new Set(mine.flatMap(({ body }) => body?.match(FINISHED)?.[1].split(" ") ?? []));
   const asks = mine.filter((c) => c.body?.includes(NO_TIME) && c.created_at >= labelled);
@@ -239,23 +253,25 @@ function opening(body) {
   return said;
 }
 /** The comment. Its time has come already: that is the line the programs read. */
-export function comment({ names, waits = [], asked = 0, news }, now) {
+export function comment({ names, waits = [], asked = 0, news, overdue }, now) {
   const why = news
     ? `**Time to look: a comment came in after this wait was written, and it may be what the wait is for.** ${news.html_url}`
+    // In turn, because Desk passes over a bot's comment that differs from its last one only in numbers.
+    : overdue ? `**Time to look: ${asked % 2 ? "another time set here has gone by, and the wait is still as it was" : "the time set here passed hours ago, and nobody has settled the wait since"}.** It was ${overdue}.`
     : names ? `**Time to look: what this says it waits for has finished.** ${names.map(link).join(" and ")} ${names.length > 1 ? "have" : "has"} merged or closed, and the time here may only have been a guess.`
     : `**Time to look: this has the \`waiting\` label, and no time that a program can read, so nothing would bring anybody back to it.** ${ASKS[asked]}`.trim();
   const words = news ? [opening(news.body)].filter(Boolean) : names ? [] : waits;
   const said = words.length ? `\n\nThis is what it says:\n\n${words.map(quote).join("\n>\n")}` : "";
   return `${why}${said}
 
-That doesn't mean it's free, so look before you build: read the newest comments and the last release, which \`gh ouro-pr status <this issue>\` shows, and look for an open pull request that fixes this.${news ? ` ${OWN_LINE}` : ""}
+That doesn't mean it's free, so look before you build: read the newest comments and the last release, which \`gh ouro-pr status <this issue>\` shows, and look for an open pull request that fixes this.${news || overdue ? ` ${OWN_LINE}` : ""}
 
 - **Nothing holds it:** say so, take the label off, and carry on or leave it free.
 - **It still waits:** say what for in a comment of your own, such as \`The wait ends when owner/repo#12 merges.\`, with a new time on the next line, in the form below. Don't change the time here: no drain reads it in this comment.
 
 Look again by: ${now.slice(0, 16)}Z
 
-${news ? `${LOOKED}news -->` : names ? `<!-- waiting-label: finished ${names.join(" ")} -->` : NO_TIME}`;
+${news ? `${LOOKED}news -->` : overdue ? overdueMark(overdue) : names ? `<!-- waiting-label: finished ${names.join(" ")} -->` : NO_TIME}`;
 }
 
 async function pages(path, read) {

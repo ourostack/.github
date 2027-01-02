@@ -45,6 +45,35 @@ test("a time that has passed is left alone: it brings somebody by itself", () =>
   }
 });
 
+test("a time that passed hours ago and is still there gets one look, because what it brought settled nothing (ourostack/ouroboros#4461)", () => {
+  const body = "It waits for the count.\nLook again by: 2026-12-31T14:00Z"; // eleven hours before NOW
+  const old = { labelled: "2026-12-28T08:00:00Z" };
+  const got = judged(body, [], old);
+  assert.deepEqual([got.act, got.overdue, got.asked], [LOOK, "2026-12-31T14:00Z", 0]);
+  const text = comment(got, NOW);
+  assert.match(text, /passed hours ago/);
+  assert.match(text, /A date or a stop that a person gave still stands\./);
+  assert.deepEqual(times(text), ["2027-01-01T01:00Z"], "the old time isn't read as a new one");
+  const asked = ours(text, NOW);
+  const at = (now, its = body) => judge({ issue: issue(its), comments: [asked], labelled: old.labelled, claim: { state: "free" }, done: new Set(), now });
+  for (const now of ["2027-01-01T02:00:00Z", "2027-01-03T02:00:00Z"]) assert.equal(at(now).act, LEAVE, "once for each time");
+  const next = at("2027-01-03T02:00:00Z", body.replace("2026-12-31T14:00Z", "2027-01-02T14:00Z"));
+  assert.deepEqual([next.act, next.asked], [LOOK, 1]);
+  const words = (t) => t.replace(/\d+/g, "");
+  assert.notEqual(words(comment(next, NOW)), words(text), "Desk passes over a bot's comment that only repeats its last one");
+});
+
+test("an overdue time gets no look while somebody has the issue, it is held, or its last release gives a later time", () => {
+  const body = "It waits for the count.\nLook again by: 2026-12-31T14:00Z", old = { labelled: "2026-12-28T08:00:00Z" };
+  assert.equal(judged(body, [], { ...old, claim: { state: "claimed" } }).act, LEAVE);
+  assert.equal(judged(body, [], { ...old, claim: { state: "unknown", error: "no answer" } }).act, LEAVE);
+  assert.equal(judged(body, [], { ...old, labels: [{ name: "waiting" }, { name: "hold" }] }).act, LEAVE);
+  assert.equal(judged(body, [], { ...old, claim: { state: "free", says: "Waits for the count.\nLook again by: 2027-01-02T14:00Z" } }).act, LEAVE);
+  assert.equal(judged(body, [], { ...old, claim: { state: "free", says: body } }).act, LOOK, "a release that repeats the overdue time holds nothing");
+  assert.equal(judged(body, [], { labelled: "2027-01-01T00:30:00Z" }).act, LEAVE, "the label has only just gone on");
+  assert.equal(judged(body, [said("Still counting.\nLook again by: 2027-01-02T14:00Z")], old).act, LEAVE, "a newer time is ahead");
+});
+
 test("whichever comes first: what it names has finished, and the time is still ahead", () => {
   for (const line of ["The wait ends when #12 merges. Whoever looks builds it then.", "What ends the wait: ourostack/app#12 merging.", "Ends when https://github.com/ourostack/app/pull/12 has merged.",
     "Waiting for [the change](https://github.com/ourostack/app/pull/12).", "- **Waits for:** #12", "Depends on: #12.", "This waits for #12 to merge."]) {
