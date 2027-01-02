@@ -69,6 +69,8 @@ function tried(at, verdict, bundle) {
   return results;
 }
 
+const noClaims = () => { throw Object.assign(new Error("x"), { stderr: "gh: Not Found (HTTP 404)" }); }; // as GitHub answers where nobody has claimed
+
 test("a conflict with one sensible answer gets it, and any other gets none", () => {
   assert.equal(settleHunk(["new\n", "old\n", "old\n"]), "new\n");
   assert.equal(settleHunk(["old\n", "old\n", "new\n"]), "new\n");
@@ -211,7 +213,7 @@ test("one the queue can't replay, though it merges, becomes one commit, and is o
 
   const offer = (more) => {
     const wrote = [];
-    setTransport((query, vars) => query.startsWith("GET") ? [] : query.startsWith("mutation") ? (wrote.push(vars.b ?? query), {}) : query.includes("label(name") ? { repository: { label: { id: "L" } } } : { node: { timelineItems: { nodes: [] } } });
+    setTransport((query, vars) => query.startsWith("GET") ? noClaims() : query.startsWith("mutation") ? (wrote.push(vars.b ?? query), {}) : query.includes("label(name") ? { repository: { label: { id: "L" } } } : { node: { timelineItems: { nodes: [] } } });
     offerDropped([pull(at.head, { id: "P", ...told, ...more })], { now, log() {}, repos: [REPO] });
     return wrote;
   };
@@ -365,7 +367,7 @@ test("one the script settled is offered when a check fails after that, and not b
   const offer = (more = {}, rollup = checks("FAILURE"), head = {}, unread = false) => {
     const wrote = [];
     setTransport((query, vars) => {
-      if (query.startsWith("GET")) return [];
+      if (query.startsWith("GET")) return noClaims();
       if (query.startsWith("mutation")) return wrote.push(vars.b ?? (query.includes("removeLabels") ? "label off" : "label on")), {};
       if (query.includes("isRequired") && unread) throw new Error("Resource not accessible");
       if (query.includes("isRequired")) return { node: { commits: { nodes: [{ commit: { statusCheckRollup: rollup } }] } } };

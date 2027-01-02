@@ -68,7 +68,7 @@ same "a release by a different session does not release" "live|session-a|C1|u1|C
 same "of two claims made together the first stands" "live|session-a|C1|u1|C1" "$({ ev claim session-a alice $B C1 u1; ev claim session-b alice $B C2 u2; } | status $((B+6)) $LAPSE)"
 same "the second claimant releasing leaves the first claim standing" "live|session-a|C1|u1|C1" "$({ ev claim session-a alice $B C1 u1; ev claim session-b bob $((B+5)) C2 u2; ev release session-b bob $((B+6)) R3 u3; } | status $((B+7)) $LAPSE)"
 same "a claim made after the first is two hours old stands, whatever a push says later" "live|session-b|C2|u2|C2" "$({ ev claim session-a alice $B C1 u1; ev claim session-b bob $((B+7800)) C2 u2; ev push "" "" $((B+6600)) P5 pr5; } | status $((B+7801)) $LAPSE)"
-same "a claim that lost never comes back" "live|session-a|C1|u1|P9" "$({ ev claim session-a alice $B C1 u1; ev claim session-b bob $((B+5)) C2 u2; ev push "" "" $((B+9000)) P9 pr9; } | status $((B+9001)) $LAPSE)"
+same "a claim that lost never comes back" "live|session-a|C1|u1|P9" "$({ ev claim session-a alice $B C1 u1; ev claim session-b bob $((B+5)) C2 u2; ev push "" "" $((B+7000)) P9 pr9; } | status $((B+9001)) $LAPSE)"
 same "of two sessions replacing a lapsed claim the first stands" "live|session-b|C2|u2|C2" "$({ ev claim session-a alice $B C1 u1; ev claim session-b bob $((B+7300)) C2 u2; ev claim session-c bob $((B+7301)) C3 u3; } | status $((B+7302)) $LAPSE)"
 same "a takeover replaces a live claim" "live|session-b|C2|u2|C2" "$({ ev claim session-a alice $B C1 u1; ev takeover session-b session-a $((B+5)) C2 u2; ev release session-a alice $((B+6)) R3 u3; } | status $((B+7)) $LAPSE)"
 same "of two takeovers from the same session the first stands" "live|session-b|C2|u2|C2" "$({ ev claim session-a alice $B C1 u1; ev takeover session-b session-a $((B+5)) C2 u2; ev takeover session-c session-a $((B+6)) C3 u3; } | status $((B+7)) $LAPSE)"
@@ -89,7 +89,7 @@ same "a wait written after the claim was replaced takes nothing back" "live|sess
 same "a takeover ends the wait" "live|session-b|C2|u2|C2" "$({ ev claim session-a alice $B C1 u1; ev takeover session-b session-a $((B+90000)) C2 u2; ev waits session-a $B $((B+172800)) W9 u1; } | status $((B+90001)) $LAPSE)"
 same "a release ends it" "" "$({ ev claim session-a alice $B C1 u1; ev release session-a alice $((B+90000)) R2 u2; ev waits session-a $B $((B+172800)) W9 u1; } | status $((B+90001)) $LAPSE)"
 same "a wait in another comment doesn't count" "lapsed|session-a|C1|u1|C1" "$({ ev claim session-a alice $B C1 u1; ev waits session-a $B $((B+172800)) W9 u2; } | status $((B+7201)) $LAPSE)"
-same "a push after the time still counts" "live|session-a|C1|u1|P9" "$({ ev claim session-a alice $B C1 u1; ev waits session-a $B $((B+8000)) W9 u1; ev push "" "" $((B+20000)) P9 pr9; } | status $((B+20001)) $LAPSE)"
+same "a push after the time still counts" "live|session-a|C1|u1|P9" "$({ ev claim session-a alice $B C1 u1; ev waits session-a $B $((B+8000)) W9 u1; ev push "" "" $((B+15200)) P9 pr9; } | status $((B+20001)) $LAPSE)"
 
 # What it suggests to an agent that is about to wait.
 check "it says how to watch" grep -qF 'gh ouro-pr watch o/r#1' <(COPILOT_CLI=1 lib say_watch o/r#1 2>&1)
@@ -114,7 +114,9 @@ same "a dot in the repository name is a dot, not any character" "3 " "$(printf '
 
 # A commit that's ready for review counts only from somebody with write access: anybody can comment, and link a fork's commit.
 sha=0123456789abcdef0123456789abcdef01234567
-events_of() { jq -r "$(lib eval 'printf "%s" "$comment_jq"')"; }
+# gh runs this filter in an engine that refuses a look ahead or behind, and the real jq used here takes both.
+same "the comments' filter uses only what gh's own jq can read" 0 "$(grep -cE '\(\?(=|!|<=|<!)' <<<"$(lib eval 'printf "%s" "$comment_jq"')")"
+events_of() { jq -r "$(lib eval 'printf "%s" "$comment_jq"')" | awk -F'|' '$1 != "said" && $1 != "edited" && $1 != "pull"'; } # without what its texts said, which the waits below cover
 ready_comment() { # ready_comment <author association> <body> [login]
   printf '[{"body":"%s","created_at":"2027-01-15T05:00:00Z","updated_at":"2027-01-15T07:50:00Z","html_url":"u","author_association":"%s","user":{"login":"%s"}}]' "$2" "$1" "${3:-alice}"
 }
@@ -166,6 +168,7 @@ new_repo() {
 NOW=1800000000
 RECENT=$((NOW-600)); RECENT_ISO=2027-01-15T07:50:00Z   # ten minutes ago
 OLD=$((NOW-9000)); OLD_ISO=2027-01-15T05:30:00Z         # two and a half hours ago
+MID=$((NOW-4800)); MID_ISO=2027-01-15T06:40:00Z         # between them, because a push counts only while the claim stands
 # stub <events> [state] [fail]: what the stub gh answers for issue 7, and resets its log and its PR pushes.
 stub() {
   : >"$work/stub/log"; printf '%s\n' "$1" >"$work/stub/events"; printf '%s\n' "${2:-open}" >"$work/stub/state"; : >"$work/stub/pushes"; : >"$work/stub/pushed-at"
@@ -174,7 +177,7 @@ stub() {
 # pushes <url<TAB>head repository<TAB>branch>: what the stub gh lists as the open PRs that reference issue 7;
 # pushed_at <epoch|created_at>: when it says that branch was last pushed. refuse <pattern>: the calls GitHub refuses.
 pushes() { printf '%s\n' "$1" >"$work/stub/pushes"; }
-pushed_at() { printf '%s\n' "$1" >"$work/stub/pushed-at"; }
+pushed_at() { printf '%s\n' "$@" >"$work/stub/pushed-at"; }
 refuse() { printf '%s\n' "$1" >"$work/stub/refuse"; }
 # ouro <clone> <session or ""> <args...>: runs the script in the clone, with the stub gh first on PATH and the clock at NOW.
 ouro() {
@@ -219,7 +222,7 @@ stub "$(claim7 session-a "$OLD" "$OLD_ISO")"
 expect 0 "status reports a lapsed claim" ouro "$work/c1/clone" "" status 7
 check "the lapsed holder and last activity are named" outputs "lapsed session-a since $OLD_ISO comment https://example.test/c1 last-activity $OLD_ISO"
 stub "$({ claim7 session-a "$OLD" "$OLD_ISO"; ev branch feature/work ourostack/example "$RECENT" "$RECENT_ISO" https://example.test/note; })"
-pushed_at "$RECENT|$RECENT_ISO"
+pushed_at "$RECENT|$RECENT_ISO" "$MID|$MID_ISO"
 expect 0 "status reads a linked branch without a pull request" ouro "$work/c1/clone" "" status 7
 check "a recent branch push keeps the claim live" outputs "claimed session-a since $OLD_ISO comment https://example.test/c1 last-activity $RECENT_ISO"
 expect 1 "claim refuses to replace a claim kept live by a branch push" ouro "$work/c1/clone" session-b claim 7
@@ -237,7 +240,7 @@ expect 0 "status reads a fresh claim with a branch link" ouro "$work/c1/clone" "
 check "a fresh claim makes no branch activity request" lacks "/activity"
 check "a fresh claim makes no permission request" lacks "/permission"
 stub "$({ claim7 session-a "$OLD" "$OLD_ISO"; ev branch feature/work contributor/example "$RECENT" "$RECENT_ISO" https://example.test/note; ev branch feature/work ourostack/other "$RECENT" "$RECENT_ISO" https://example.test/note; ev branch old ourostack/example "$((OLD-1))" "$OLD_ISO" https://example.test/old; })"
-pushed_at "$RECENT|$RECENT_ISO"
+pushed_at "$RECENT|$RECENT_ISO" "$MID|$MID_ISO"
 expect 0 "status ignores branches outside the repository and links before the claim" ouro "$work/c1/clone" "" status 7
 check "those links do not renew the claim" outputs "lapsed session-a"
 check "those links make no activity requests" lacks "/activity"
@@ -250,7 +253,7 @@ jq -n --arg claim "$OLD_ISO" --arg note "$RECENT_ISO" '[
   {body:"Claimed by session-a.\n<!-- ouro-claim: session-a -->", created_at:$claim, html_url:"https://example.test/c1", author_association:"MEMBER", user:{login:"alice"}},
   {body:"Work: [branch](https://github.com/ourostack/example/tree/feature%2Fwork)", created_at:$note, html_url:"https://example.test/note", author_association:"MEMBER", user:{login:"alice"}}
 ]' >"$work/stub/comments"
-pushed_at "$RECENT|$RECENT_ISO"
+pushed_at "$RECENT|$RECENT_ISO" "$MID|$MID_ISO"
 expect 0 "status reads a branch link from a real comment" ouro "$work/c1/clone" "" status 7
 check "the linked branch push is reported" outputs "claimed session-a since $OLD_ISO comment https://example.test/c1 last-activity $RECENT_ISO"
 check "the linked branch ref is requested" logged "ref=refs/heads/feature/work"
@@ -272,24 +275,25 @@ link_note() { # link_note <comment> [author's association] [posted at]
 }
 activity() { printf '%s %s\n' "$@" | jq -Rn '[inputs | split(" ") | {activity_type: .[0], timestamp: .[1]}]' >"$work/stub/activity"; }
 tree=https://github.com/ourostack/example/tree
-stub ""; link_note "$tree/lane/a" NONE; pushed_at "$RECENT|$RECENT_ISO"; refuse '/permission'
+stub ""; link_note "$tree/lane/a" NONE; pushed_at "$RECENT|$RECENT_ISO" "$MID|$MID_ISO"; refuse '/permission'
 expect 0 "status with a branch linked by somebody who can't write here" ouro "$work/c1/clone" "" status 7
 check "their link keeps nobody's claim live" outputs "lapsed session-a"
 check "and costs no request" lacks "/activity"
 check "nor a permission lookup" lacks "/permission"
-stub ""; link_note "$tree/lane/a" COLLABORATOR; pushed_at "$RECENT|$RECENT_ISO"
+stub ""; link_note "$tree/lane/a" COLLABORATOR; pushed_at "$RECENT|$RECENT_ISO" "$MID|$MID_ISO"
 expect 0 "status checks a read-only collaborator's link" ouro "$work/c1/clone" "" status 7
 check "a collaborator without write access cannot renew the claim" outputs "lapsed session-a"
 check "their branch activity is not requested" lacks "/activity"
-stub ""; link_note "$tree/lane/a" MEMBER; pushed_at "$RECENT|$RECENT_ISO"
+stub ""; link_note "$tree/lane/a" MEMBER; pushed_at "$RECENT|$RECENT_ISO" "$MID|$MID_ISO"
 jq '.[1].author_association = "CONTRIBUTOR" | .[1].user.login = "arimendelow"' "$work/stub/comments" >"$work/stub/comment-new" && mv "$work/stub/comment-new" "$work/stub/comments"
 expect 0 "status checks a writer whose association hides their access" ouro "$work/c1/clone" "" status 7
 check "their branch push keeps the claim live" outputs "claimed session-a"
-stub ""; link_note "$tree/lane/a" MEMBER; pushed_at "$RECENT|$RECENT_ISO"; refuse '/permission'
+stub ""; link_note "$tree/lane/a" MEMBER; pushed_at "$RECENT|$RECENT_ISO" "$MID|$MID_ISO"; refuse '/permission'
 expect 1 "status does not assume write access when permissions cannot be read" ouro "$work/c1/clone" "" status 7
 # A login that a company manages has an underscore in it. Refused, it left a claim with a linked branch unknown for good.
-for pushed in "$((NOW-7201))|2027-01-15T05:59:59Z lapsed" "$RECENT|$RECENT_ISO claimed"; do
-  stub ""; link_note "$tree/lane/a" MEMBER; pushed_at "${pushed% *}"
+for pushed in "$((NOW-7201))|2027-01-15T05:59:59Z lapsed" "$RECENT|$RECENT_ISO $MID|$MID_ISO claimed"; do
+  # shellcheck disable=SC2086 # one push for each word
+  stub ""; link_note "$tree/lane/a" MEMBER; pushed_at ${pushed% *}
   jq '.[1].user.login = "alice_example"' "$work/stub/comments" >"$work/stub/comment-new" && mv "$work/stub/comment-new" "$work/stub/comments"
   expect 0 "status with a branch linked by a login with an underscore (${pushed##* })" ouro "$work/c1/clone" "" status 7
   check "its last push decides" outputs "${pushed##* } session-a"
@@ -302,9 +306,10 @@ for ((i = 0; i < $(jq '.cases | length' "$cases"); i++)); do
   jq --argjson i "$i" --arg claim "$OLD_ISO" --arg note "$RECENT_ISO" '[
     {body:"Claimed by session-a.\n<!-- ouro-claim: session-a -->", created_at:$claim, html_url:"https://example.test/c1", author_association:"MEMBER", user:{login:"alice"}},
     (.cases[$i].comments[] | {body:., created_at:$note, html_url:"https://example.test/note", author_association:"MEMBER", user:{login:"alice"}})]' "$cases" >"$work/stub/comments"
-  jq --argjson i "$i" --arg old "$OLD_ISO" --arg recent "$RECENT_ISO" '.cases[$i].pushed | map_values(
+  jq --argjson i "$i" --arg old "$OLD_ISO" --arg recent "$RECENT_ISO" --arg mid "$MID_ISO" '.cases[$i].pushed | map_values(
     if . == "deleted" then [{activity_type:"branch_deletion", timestamp:$recent}, {activity_type:"push", timestamp:$old}]
-    else [{activity_type:"push", timestamp:(if . == "old" then $old else $recent end)}] end)' "$cases" >"$work/stub/activity-by-ref"
+    elif . == "old" then [{activity_type:"push", timestamp:$old}]
+    else [{activity_type:"push", timestamp:$recent}, {activity_type:"push", timestamp:$mid}] end)' "$cases" >"$work/stub/activity-by-ref"
   jq -r --argjson i "$i" '.cases[$i].main // "main"' "$cases" >"$work/stub/default-branch"
   fails_on=$(jq -r --argjson i "$i" '.cases[$i].fails // [] | join("|")' "$cases")
   [ -z "$fails_on" ] || refuse "refs/heads/($fails_on) -F"
@@ -331,16 +336,16 @@ check "and it says the time may be too early" outputs "may have been active on #
 check "with no more requests" lacks "/activity"
 for link in lane/a 'lane/a, tests next' "lane/a's tests" lane%2Fa lane/a/docs; do
   stub ""; link_fresh "$tree/$link"
-  pushes $'https://github.com/ourostack/example/pull/4\tourostack/example\tlane/a'; pushed_at "$RECENT|$RECENT_ISO"
+  pushes $'https://github.com/ourostack/example/pull/4\tourostack/example\tlane/a'; pushed_at "$RECENT|$RECENT_ISO" "$MID|$MID_ISO"
   expect 0 "status of a fresh claim that links only its pull request's branch, as $link" ouro "$work/c1/clone" "" status 7
   check "its time is exact, because those pushes were read" lacks_out "may have been active"
   same "with one request, for the pull request" 1 "$(grep -c '/activity' "$work/stub/log")"
 done
 stub ""; link_fresh "$tree/lane/b"
-pushes $'https://github.com/ourostack/example/pull/4\tourostack/example\tlane/a'; pushed_at "$RECENT|$RECENT_ISO"
+pushes $'https://github.com/ourostack/example/pull/4\tourostack/example\tlane/a'; pushed_at "$RECENT|$RECENT_ISO" "$MID|$MID_ISO"
 expect 0 "status of a fresh claim that links another branch than its pull request's" ouro "$work/c1/clone" "" status 7
 check "it says that one wasn't looked up" outputs "after $RECENT_ISO: not every linked branch was looked up."
-stub ""; link_note "$tree/lane/x and $tree/lane/a"; pushed_at "$RECENT|$RECENT_ISO"; refuse 'refs/heads/lane/x -F'
+stub ""; link_note "$tree/lane/x and $tree/lane/a"; pushed_at "$RECENT|$RECENT_ISO" "$MID|$MID_ISO"; refuse 'refs/heads/lane/x -F'
 expect 0 "status of an old claim with one linked branch that can't be read and one being pushed to" ouro "$work/c1/clone" "" status 7
 check "it says only that a read failed" outputs "after $RECENT_ISO: a read failed."
 stub ""; link_fresh "$tree/main/docs"
@@ -351,15 +356,15 @@ stub ""; link_fresh "Tests next."
 expect 0 "status of a fresh claim with no linked branch" ouro "$work/c1/clone" "" status 7
 check "its time is exact" lacks_out "may have been active"
 rm "$work/stub/comments"
-stub "$({ claim7 session-a "$OLD" "$OLD_ISO"; ev waits session-a "$OLD" "$((NOW+3600))" 2027-01-15T09:00:00Z https://example.test/c1; ev branch lane/a ourostack/example "$RECENT" "$RECENT_ISO" https://example.test/note; })"
+stub "$({ claim7 session-a "$OLD" "$OLD_ISO"; ev waits session-a "$OLD" "$((NOW+3600))" 2027-01-15T09:00:00Z "https://example.test/c1|$((NOW+3600))"; ev branch lane/a ourostack/example "$RECENT" "$RECENT_ISO" https://example.test/note; })"
 expect 0 "status of an old claim that waits, with a linked branch" ouro "$work/c1/clone" "" status 7
 check "the claim is live until then" outputs "claimed session-a since $OLD_ISO comment https://example.test/c1 last-activity 2027-01-15T09:00:00Z"
 check "nobody is said to have been active after a time still to come" lacks_out "may have been active"
 check "and its branch isn't looked up" lacks "/activity"
-stub ""; link_note "$tree/lane/a"; pushed_at "$RECENT|$RECENT_ISO"
+stub ""; link_note "$tree/lane/a"; pushed_at "$RECENT|$RECENT_ISO" "$MID|$MID_ISO"
 expect 0 "status of an old claim whose linked branch was read" ouro "$work/c1/clone" "" status 7
 check "its time is exact too" lacks_out "may have been active"
-stub ""; link_note "See $tree/main and $tree/main/docs."; pushed_at "$RECENT|$RECENT_ISO"
+stub ""; link_note "See $tree/main and $tree/main/docs."; pushed_at "$RECENT|$RECENT_ISO" "$MID|$MID_ISO"
 echo '[]' >"$work/stub/activity"
 expect 0 "status with a link to the default branch" ouro "$work/c1/clone" "" status 7
 check "everybody's merges don't keep the claim live" outputs "lapsed session-a"
@@ -370,23 +375,23 @@ check "doesn't call the claim lapsed" outputs "could not read #7's claim activit
 stub ""; link_note "$tree/lane/a"; activity branch_deletion "$RECENT_ISO" push "$OLD_ISO" branch_creation "$OLD_ISO"
 expect 0 "status with a linked branch deleted since" ouro "$work/c1/clone" "" status 7
 check "deleting it is no sign of life" outputs "lapsed session-a since $OLD_ISO comment https://example.test/c1 last-activity $OLD_ISO"
-activity branch_deletion "$RECENT_ISO" push "$RECENT_ISO"
+activity branch_deletion "$RECENT_ISO" push "$RECENT_ISO" push "$MID_ISO"
 expect 0 "status with a linked branch pushed to and then deleted" ouro "$work/c1/clone" "" status 7
 check "the push before it still counts" outputs "claimed session-a"
 rm -f "$work/stub/comments" "$work/stub/activity"
 linked() { ev branch lane/a ourostack/example "$1" L https://example.test/note; }
 stub "$({ claim7 session-a "$((OLD-7000))" C1; linked "$((OLD-6000))"; ev claim session-a alice "$OLD" "$OLD_ISO" https://example.test/c2; })"
-pushed_at "$RECENT|$RECENT_ISO"
+pushed_at "$RECENT|$RECENT_ISO" "$MID|$MID_ISO"
 expect 0 "status after its session renewed a claim whose branch was linked before that" ouro "$work/c1/clone" "" status 7
 check "the link still counts" outputs "claimed session-a since $OLD_ISO comment https://example.test/c2 last-activity $RECENT_ISO"
 for next in takeover handed; do
   stub "$({ claim7 session-b "$((OLD-7000))" C1; linked "$((OLD-6000))"; ev "$next" session-a session-b "$OLD" "$OLD_ISO" https://example.test/c2; })"
-  pushed_at "$RECENT|$RECENT_ISO"
+  pushed_at "$RECENT|$RECENT_ISO" "$MID|$MID_ISO"
   expect 0 "status after a $next from the session whose branch was linked" ouro "$work/c1/clone" "" status 7
   check "the earlier holder's pushes don't keep the new claim live" outputs "lapsed session-a"
 done
 stub "$({ claim7 session-a "$((OLD-7000))" C1; linked "$((OLD-6000))"; ev release session-a alice "$((OLD-5000))" R1 https://example.test/r1; ev claim session-a alice "$OLD" "$OLD_ISO" https://example.test/c2; })"
-pushed_at "$RECENT|$RECENT_ISO"
+pushed_at "$RECENT|$RECENT_ISO" "$MID|$MID_ISO"
 expect 0 "status after its session released the issue and claimed it afresh" ouro "$work/c1/clone" "" status 7
 check "a link from before the release doesn't count" outputs "lapsed session-a"
 released7() { claim7 session-a "$((OLD-7000))" C1; linked "$((OLD-6000))"; ev release session-a alice "$((OLD-5000))" R1 https://example.test/r1; }
@@ -396,13 +401,13 @@ check "it's free" outputs "free released-by session-a at R1 comment https://exam
 check "with no request for the default branch" lacks "default_branch"
 check "or for a push" lacks "/activity"
 stub "$({ released7; ev claim session-b alice "$OLD" "$OLD_ISO" https://example.test/c2; ev branch lane/b ourostack/example "$((OLD+60))" L https://example.test/note; })"
-pushed_at "$RECENT|$RECENT_ISO"
+pushed_at "$RECENT|$RECENT_ISO" "$MID|$MID_ISO"
 expect 0 "status after another session claimed it and linked its own" ouro "$work/c1/clone" "" status 7
 check "its link counts" outputs "claimed session-b"
 same "and only its link is read" 1 "$(grep -c '/activity' "$work/stub/log")"
 # A linked branch is no pull request, so finished work isn't said to be in one.
 stub "$({ claim7 session-a "$OLD" "$OLD_ISO"; ev ready ourostack/example "" "$RECENT" 1111111111111111111111111111111111111111 https://example.test/ready; linked "$RECENT"; })"
-pushed_at "$RECENT|$RECENT_ISO"
+pushed_at "$RECENT|$RECENT_ISO" "$MID|$MID_ISO"
 expect 0 "a takeover of finished work whose branch is linked" ouro "$work/c1/clone" session-b claim 7 --take-over "stopped" --from session-a
 check "the finished work is named" outputs "1111111"
 check "the branch isn't called open" lacks_out "it's open and"
@@ -413,18 +418,18 @@ check "asks for the branch's link" outputs "link it in a comment on the issue: $
 # "Part of #n" says the pull request builds some of the issue: its pushes keep the claim live, and it closes nothing (#1045).
 open_pull() { jq -nc --arg n "$1" --arg body "$2" '{html_url: ("https://github.com/ourostack/example/pull/" + $n), body: $body, head: {ref: "feature", repo: {full_name: "ourostack/example"}}}'; }
 for says in "Part of #7." "Part of:#7" "Part$(printf '\t')of #7" "part of: ourostack/example#7" "Part of https://github.com/ourostack/example/issues/7, the first step."; do
-  stub "$(claim7 session-a "$OLD" "$OLD_ISO")"; open_pull 4 "$says" | jq -s . >"$work/stub/open-pulls"; pushed_at "$RECENT|$RECENT_ISO"
+  stub "$(claim7 session-a "$OLD" "$OLD_ISO")"; open_pull 4 "$says" | jq -s . >"$work/stub/open-pulls"; pushed_at "$RECENT|$RECENT_ISO" "$MID|$MID_ISO"
   expect 0 "a push to a pull request that says $says" ouro "$work/c1/clone" "" status 7
   check "keeps the claim live" outputs "claimed session-a since $OLD_ISO"
 done
 for says in "Part of #70" "Apart of #7" "Part of ourostack/other#7"; do
-  stub "$(claim7 session-a "$OLD" "$OLD_ISO")"; open_pull 4 "$says" | jq -s . >"$work/stub/open-pulls"; pushed_at "$RECENT|$RECENT_ISO"
+  stub "$(claim7 session-a "$OLD" "$OLD_ISO")"; open_pull 4 "$says" | jq -s . >"$work/stub/open-pulls"; pushed_at "$RECENT|$RECENT_ISO" "$MID|$MID_ISO"
   expect 0 "a push to a pull request that says $says" ouro "$work/c1/clone" "" status 7
   check "leaves the claim lapsed" outputs "lapsed session-a"
 done
 stub "$(claim7 session-a "$OLD" "$OLD_ISO")"
 open_pull 4 "Fixes #7" | jq '[.head.repo.full_name = "visitor/example"]' >"$work/stub/open-pulls"
-pushed_at "$RECENT|$RECENT_ISO"
+pushed_at "$RECENT|$RECENT_ISO" "$MID|$MID_ISO"
 expect 0 "status ignores a referencing pull request from a fork" ouro "$work/c1/clone" "" status 7
 check "a passer-by's fork push does not renew the claim" outputs "lapsed session-a"
 check "the fork's activity is not requested" lacks "repos/visitor/example/activity"
@@ -695,22 +700,22 @@ a_claims=$'Claimed by session-a: building this now.\n\n<!-- ouro-claim: session-
 # (ourostack/desk#4338). Two days on, one claim says so and an ordinary one beside it doesn't.
 at7() { jq -nr "$1 | todateiso8601"; }
 later=$(at7 $((NOW + 172800)))
-waits_claim() { printf 'Claimed by session-a: building this now.\n\n%s\n%s\n\n<!-- ouro-claim: session-a -->' "${2-Waiting for its coordinator to hand it on. It isn\'t free to take.}" "${1-Look again by: ${later%:00Z}Z}"; }
+waits_claim() { printf 'Claimed by session-a: building this now.\n\n%s\n%s\n\n<!-- ouro-claim: session-a -->' "${2-Waiting for a date: its coordinator hands it on then.}" "${1-Look again by: ${later%:00Z}Z}"; }
 stub ""; said7 0 "$(waits_claim)" | said
 same "a claim that waits is live two days on" "live|session-a" "$(holds7 $((NOW + 172800)))"
-same "and lapses when two hours pass after its time" "lapsed|session-a" "$(holds7 $((NOW + 172800 + 7201)))"
+same "and lapses a second after its time" "lapsed|session-a" "$(holds7 $((NOW + 172800 + 1)))"
 NOW=$((NOW + 90000)) expect 1 "nobody else can claim it meanwhile" ouro "$work/c1/clone" session-b claim 7
-check "they hear until when it's kept" outputs "It waits until $later, and is kept until then."
+check "they hear until when it's kept" outputs "It waits until $later at the latest, and is kept while it waits."
 check "and nothing is posted" lacks "--method POST"
 stub ""; said7 0 "$a_claims" | said
 same "an ordinary claim has lapsed by then" "lapsed|session-a" "$(holds7 $((NOW + 172800)))"
 expect_waits() { stub ""; said7 0 "$2" "${4:-alice}" | said; same "$1" "$3|session-a" "$(holds7 $((NOW + 90000)))"; }
-expect_waits "Blocked counts too" "$(waits_claim "Look again by: ${later%:00Z}Z" "Blocked: the key is its owner's to turn.")" live
+expect_waits "Blocked names nothing that can happen, so it keeps nothing" "$(waits_claim "Look again by: ${later%:00Z}Z" "Blocked: the key is its owner's to turn.")" lapsed
 expect_waits "a time alone keeps nothing" "$(waits_claim "Look again by: ${later%:00Z}Z" "Building the second half.")" lapsed
 expect_waits "nor does a reason alone" "$(waits_claim "I'll look again soon.")" lapsed
 expect_waits "nor a time that isn't one" "$(waits_claim "Look again by: 2027-13-45T99:99Z")" lapsed
 expect_waits "nor an example in a code fence" "$(waits_claim $'```\nLook again by: '"${later%:00Z}Z"$'\n```')" lapsed
-stub ""; { said7 0 "$a_claims"; said7 0 $'Waiting for its next owner.\nLook again by: '"${later%:00Z}Z"; } | said
+stub ""; { said7 0 "$a_claims"; said7 0 $'Waiting for a date: its next owner starts then.\nLook again by: '"${later%:00Z}Z"; } | said
 same "nor another comment of the same writer" "lapsed|session-a" "$(holds7 $((NOW + 90000)))"
 stub ""; said7 5 "$(waits_claim)" | said
 expect 0 "a claim that waits is handed on" hand session-a session-b
@@ -718,8 +723,9 @@ check "with a comment of its own, since the wait was the old holder's" logged "T
 same "so the next one's claim is an ordinary one" "lapsed|session-b" "$(holds7 $((NOW + 7201)))"
 # What counts is the whole time since the holder took the issue, so a wait on any of its claims there keeps it.
 hour() { echo $((NOW + $1 * 3600)); }
-posted() { # posted <hour> <hour of its last edit> <body> [<login>]
-  jq -n --argjson at "$(hour "$1")" --argjson edited "$(hour "$2")" --arg body "$3" --arg who "${4:-alice}" '{body: $body, created_at: ($at | todateiso8601), updated_at: ($edited | todateiso8601), author_association: "MEMBER", user: {login: $who}}'
+posted() { # posted <hour> <hour of its last edit> <body> [<login>], where the edit changed nothing this reads; GitHub keeps both texts
+  jq -n --argjson at "$(hour "$1")" --argjson edited "$(hour "$2")" --arg body "$3" --arg who "${4:-alice}" '{body: $body, created_at: ($at | todateiso8601), updated_at: ($edited | todateiso8601), author_association: "MEMBER", user: {login: $who},
+    edits: (if $at == $edited then [] else [$at, $edited] | map({diff: $body, editedAt: todateiso8601}) end)}'
 }
 until_hour() { local at; at=$(at7 "$(hour "$1")"); waits_claim "Look again by: ${at%:00Z}Z"; }
 marked() { printf '%s\n\n<!-- ouro-%s -->' "$1" "$2"; }
@@ -728,7 +734,7 @@ b_claims=$(marked "Claimed by session-b: building this now." "claim: session-b")
 a_releases=$(marked "Released by session-a." "claim-release: session-a")
 stub ""; { posted 0 2 "$(until_hour 48)"; posted 1 1 "$a_renews"; } | said
 same "a wait on the first claim still counts after a renewal" "live|session-a" "$(holds7 "$(hour 30)")"
-same "and is over two hours after its time" "lapsed|session-a" "$(holds7 "$(hour 51)")"
+same "and is over a second after its time" "lapsed|session-a" "$(holds7 $(($(hour 48) + 1)))"
 stub ""; { posted 0 0 "$a_claims"; posted 1 1 "$a_renews"; } | said
 same "without a wait a renewed claim lapses as before" "lapsed|session-a" "$(holds7 "$(hour 30)")"
 stub ""; { posted 0 2 "$(until_hour 48)"; posted 1 1 "$a_releases"; posted 2 2 "$a_claims"; } | said
@@ -750,7 +756,7 @@ kept_day=$(at7 "$(hour 50)"); kept_day=${kept_day%T*}
 stub ""; posted 0 0 "$(until_hour 48)" | said
 NOW=$(hour 24) expect 0 "a claim that waits is claimed again" ouro "$work/c1/clone" session-a claim 7
 check "it hears the day it's kept until" outputs "until $kept_day "
-check "and that a wait keeps it" outputs "two hours after the time it says it waits until."
+check "and that a wait keeps it" outputs "because its claim waits."
 check "and nothing is posted then" lacks "--method POST repos/ourostack/example/issues/7/comments"
 NOW=$(hour 48) expect 0 "its holder renews it as the work goes on" ouro "$work/c1/clone" session-a claim 7 --renew
 check "which posts a renewal though the wait still runs" logged "Claim renewed by session-a: still working on this."
@@ -773,7 +779,7 @@ one indented as code doesn't~    Look again by: 2027-04-30T10:00Z~lapsed
 EOF
 cr=$(printf '\r')
 expect_waits "a Windows line ending is fine" "$(waits_claim "Look again by: 2027-04-30T10:00Z$cr")" live
-expect_waits "a reason that's indented is no line of its own" "$(waits_claim "Look again by: 2027-04-30T10:00Z" "  Waiting for its coordinator.")" lapsed
+expect_waits "a reason that's indented is no line of its own" "$(waits_claim "Look again by: 2027-04-30T10:00Z" "  Waiting for a date: its coordinator is back then.")" lapsed
 # Older versions handed a claim on by editing it (#963), and those still count.
 handed=$(printf 'Claimed by session-b: building this now.\n\nHanded on by session-a at %s: yours\n\n<!-- ouro-claim: session-b -->' "$(at7 $((NOW - 120)))")
 stub ""; said7 40 "$handed" | jq --argjson now "$NOW" '.updated_at = ($now - 120 | todateiso8601)' | said
@@ -782,8 +788,8 @@ same "and no longer" "lapsed|session-b" "$(holds7 $((NOW + 7081)))"
 expect 0 "it can be handed on" hand session-b session-c
 same "and the third one has it" "live|session-c" "$(holds7 "$NOW")"
 # A branch named in a hand-on's reason is the new holder's, whether the hand-on edits the claim or posts one (#1102).
-later7() { # later7 <branch pushed to>: status two and a half hours on, ten minutes after a push to that branch alone
-  jq -n --arg ref "$1" --arg at "$(at7 $((NOW + 8400)))" '{($ref): [{activity_type: "push", timestamp: $at}]}' >"$work/stub/activity-by-ref"
+later7() { # later7 <branch pushed to>: status two and a half hours on, forty minutes after a push to that branch alone
+  jq -n --arg ref "$1" --arg at "$(at7 $((NOW + 6600)))" '{($ref): [{activity_type: "push", timestamp: $at}]}' >"$work/stub/activity-by-ref"
   : >"$work/stub/log"
   (NOW=$((NOW + 9000)); ouro "$work/c1/clone" "" status 7 2>/dev/null | cut -d' ' -f1,2)
 }
@@ -854,7 +860,7 @@ taken 0 session-b "one handed on 40 minutes ago is no different" < <(said7 50 "$
 taken 1 session-a "one handed out minutes ago stays with its worker" < <(said7 5 "$run_claims")
 taken 1 session-a "one whose worker claimed it stays with it" < <(said7 50 "$run_claims"; said7 40 "$a_claims")
 taken 1 session-a "one somebody else would only hand out stays too" --handing-out < <(said7 40 "$run_claims")
-taken 1 session-a "one that waits for something stays too" < <(said7 40 "Claimed by session-a: $not_begun"$'\n\nWaiting on a decision.\nLook again by: '"$(at7 "$(hour 25)" | sed 's/:00Z$/Z/')"$'\n\n<!-- ouro-claim: session-a -->')
+taken 1 session-a "one that waits for something stays too" < <(said7 40 "Claimed by session-a: $not_begun"$'\n\nWaiting on a date: the decision is due then.\nLook again by: '"$(at7 "$(hour 25)" | sed 's/:00Z$/Z/')"$'\n\n<!-- ouro-claim: session-a -->')
 : >"$work/stub/status-pull"
 taken 1 session-a "a pull request's stays, for a cloud agent may be on it" < <(said7 40 "$run_claims")
 rm "$work/stub/status-pull"
@@ -883,8 +889,8 @@ rm "$work/stub/activity-by-ref"
 meanwhile() { # meanwhile <what>: a script that does it at the second list of comments, the look just before the claim
   printf 'echo $(($(cat "$STUB_DIR/lists" 2>/dev/null || echo 0) + 1)) >"$STUB_DIR/lists"; [ "$(cat "$STUB_DIR/lists")" != 2 ] || %s\n' "$1" >"$work/stub/on-list"
 }
-pushes_meanwhile() { # pushes_meanwhile <kind of push>: one to every branch, just now
-  jq -n --arg kind "$1" --arg at "$(at7 "$NOW")" '[{activity_type: $kind, timestamp: $at}]' >"$work/stub/later-activity"
+pushes_meanwhile() { # pushes_meanwhile <kind of push>: one to every branch, 40 minutes ago, that GitHub shows only then
+  jq -n --arg kind "$1" --arg at "$(at7 $((NOW - 2400)))" '[{activity_type: $kind, timestamp: $at}]' >"$work/stub/later-activity"
   meanwhile 'mv "$STUB_DIR/later-activity" "$STUB_DIR/activity"'
 }
 for where in pull branch; do
@@ -905,7 +911,7 @@ for where in pull branch; do
       pushes_meanwhile "$push"
       expect 1 "a lapsed claim whose $where gets a $push while another run claims it isn't replaced" ouro "$work/c1/clone" session-b claim 7
       same "with nothing posted" "$([ "$where" = pull ] && echo 1 || echo 2)" "$(jq length "$work/stub/comments")"
-      check "it says why" outputs "session-a's claim on #7 is live again: it has been active since this run found it lapsed, so nothing was claimed."
+      check "it says why" outputs "session-a's claim on #7 is live again: GitHub now shows a push this run hadn't seen, so nothing was claimed."
     fi
   done
 done
@@ -922,7 +928,7 @@ check "it says so" outputs "could not read #7 just before claiming it, so nothin
 # GitHub can show such a push only after that last look and before it takes the claim. The run looks once more after, and takes its claim back
 # then, or nobody could tell later that the push came first (#1458).
 pushes_while_posting() { # pushes_while_posting <kind of push>: one to every branch, just before GitHub takes the claim
-  jq -n --arg kind "$1" --arg at "$(at7 "$NOW")" '[{activity_type: $kind, timestamp: $at}]' >"$work/stub/later-activity"
+  jq -n --arg kind "$1" --arg at "$(at7 $((NOW - 2400)))" '[{activity_type: $kind, timestamp: $at}]' >"$work/stub/later-activity"
   echo 'mv "$STUB_DIR/later-activity" "$STUB_DIR/activity"' >"$work/stub/on-post"
 }
 for where in pull branch; do
@@ -933,7 +939,7 @@ for where in pull branch; do
     pushed_at "$((NOW - 8000))|$(at7 $((NOW - 8000)))"; pushes_while_posting "$push"
     expect 1 "a lapsed claim whose $where gets a $push that shows as GitHub takes another run's claim isn't replaced" ouro "$work/c1/clone" session-b claim 7
     same "the claim is taken back" "$([ "$where" = pull ] && echo 1 || echo 2)" "$(jq length "$work/stub/comments")"
-    check "it says why, and who has it" outputs "session-a's claim on #7 is live again: it has been active since this run found it lapsed, so your claim was taken back, and session-a still has it."
+    check "it says why, and who has it" outputs "session-a's claim on #7 is live again: GitHub now shows a push this run hadn't seen, so your claim was taken back, and session-a still has it."
   done
 done
 stub ""; rm -f "$work/stub/activity" "$work/stub/lists" "$work/stub/on-list"; said7 50 "$run_claims" | said
@@ -972,7 +978,7 @@ check "and says what to do if that worker is gone" outputs "If nobody is buildin
 begins "a first claim that renews" "$a_claims" --renew $((NOW + 7200)) < <(said7 5 "$run_claims")
 begins "a first claim that renews in the last hour" "$a_claims" --renew $((NOW + 7200)) < <(said7 70 "$run_claims")
 begins "a first claim after a lapse" "$a_claims" "" $((NOW + 7200)) < <(said7 130 "$run_claims")
-begins "a first claim on one that waits" "$a_claims" "" "$(hour 26)" < <(said7 5 "Claimed by session-a: $not_begun"$'\n\nWaiting on a decision.\nLook again by: '"$(at7 "$(hour 25)" | sed 's/:00Z$/Z/')"$'\n\n<!-- ouro-claim: session-a -->')
+begins "a first claim on one that waits" "$a_claims" "" "$(hour 25)" < <(said7 5 "Claimed by session-a: $not_begun"$'\n\nWaiting on a date: the decision is due then.\nLook again by: '"$(at7 "$(hour 25)" | sed 's/:00Z$/Z/')"$'\n\n<!-- ouro-claim: session-a -->')
 begins "a run still looking after two hours" "$run_claims" --handing-out $((NOW + 7200)) < <(said7 130 "$run_claims")
 begins "a run that renews for a worker still to start" "$run_claims" --handing-out $((NOW + 7200)) --renew < <(said7 70 "$run_claims")
 begins "a run that renews for a worker that has started" "$a_renews" --handing-out $((NOW + 7200)) --renew < <(said7 70 "$a_claims")
@@ -1665,14 +1671,14 @@ check "the branch is pushed" pushed "$work/l2" feature
 new_repo "$work/l3"
 stub "$(claim7 session-a "$OLD" "$OLD_ISO")"
 pushes "https://github.com/ourostack/example/pull/3	ourostack/example	feature"
-pushed_at "$RECENT|$RECENT_ISO"
+pushed_at "$RECENT|$RECENT_ISO" "$MID|$MID_ISO"
 expect 0 "a claim with a recent push to a PR that references the issue still stands" ouro "$work/l3/clone" session-b --body-file "$body"
 check "so its session is told" told
 new_repo "$work/l3b"
 stub "$(claim7 session-a "$OLD" "$OLD_ISO")"
 pushes "https://github.com/ourostack/example/pull/3	ourostack/example	feature
 https://github.com/ourostack/example/pull/4	ourostack/gone	feature"
-pushed_at "$RECENT|$RECENT_ISO"; refuse 'repos/ourostack/gone/'
+pushed_at "$RECENT|$RECENT_ISO" "$MID|$MID_ISO"; refuse 'repos/ourostack/gone/'
 expect 0 "a push that was read still counts when another PR's can't be" ouro "$work/l3b/clone" session-b --body-file "$body"
 check "so the claim is live" outputs "#7 is claimed by session-a"
 new_repo "$work/l4"
@@ -1722,7 +1728,7 @@ expect 0 "a fresh claim needs no renewal" ouro "$work/c1/clone" session-a claim 
 check "a fresh claim gets no comment" lacks "POST repos/ourostack/example/issues/7/comments"
 check "a renewal that is too early says when it can be made" outputs "so nothing was posted. If your worker is still going, renew it from "
 stub "$(claim7 session-a "$early" "$early_iso")"
-pushes "https://github.com/ourostack/example/pull/3	ourostack/example	feature"; pushed_at "$RECENT|$RECENT_ISO"
+pushes "https://github.com/ourostack/example/pull/3	ourostack/example	feature"; pushed_at "$RECENT|$RECENT_ISO" "$MID|$MID_ISO"
 expect 0 "a recent PR push makes renewal unnecessary" ouro "$work/c1/clone" session-a claim 7 --renew
 check "the push prevents an extra comment" lacks "POST repos/ourostack/example/issues/7/comments"
 stub "$(claim7 session-a "$early" "$early_iso")"
@@ -1877,7 +1883,7 @@ ready_stub "$(ready7)"; pull_of 2 merged "$sha" feature | jq -s . >"$work/stub/c
 expect 0 "a ready commit that merged only into another branch, with nothing open" ouro "$work/c1/clone" session-b claim 7
 check "says it isn't on main" outputs "An earlier fix for #7 merged in https://example.test/pull/2, but only into the branch feature, and the issue is still open."
 ready_stub "$(ready7)"; pull_of 2 merged "$sha" | jq -s . >"$work/stub/commit-pulls"
-pushes "https://github.com/ourostack/example/pull/4	ourostack/example	feature"; pushed_at "$RECENT|$RECENT_ISO"
+pushes "https://github.com/ourostack/example/pull/4	ourostack/example	feature"; pushed_at "$RECENT|$RECENT_ISO" "$MID|$MID_ISO"
 expect 0 "a ready commit that merged, with an open pull request that mentions the issue" ouro "$work/c1/clone" session-b claim 7
 check "the comment names both" logged "An earlier fix merged in https://example.test/pull/2. Look at https://github.com/ourostack/example/pull/4 first: it's open and mentions this issue."
 check "names both" outputs "An earlier fix for #7 merged in https://example.test/pull/2, and the issue is still open. Check what's still wrong before you build. Look at https://github.com/ourostack/example/pull/4 first"
@@ -1892,7 +1898,7 @@ ready_stub "$(ready7)"; touch "$work/stub/commit-pulls-refused"
 expect 0 "saved work whose pull requests can't be read" ouro "$work/c1/clone" session-b claim 7
 check "says to look for one" outputs "but its pull requests couldn't be read."
 check "and doesn't say to open one" lacks_out "open the pull request"
-ready_stub "$(ready7)"; pushes "https://github.com/ourostack/example/pull/4	ourostack/example	feature"; pushed_at "$RECENT|$RECENT_ISO"
+ready_stub "$(ready7)"; pushes "https://github.com/ourostack/example/pull/4	ourostack/example	feature"; pushed_at "$RECENT|$RECENT_ISO" "$MID|$MID_ISO"
 expect 0 "a ready commit on an issue an open pull request mentions" ouro "$work/c1/clone" session-b claim 7
 check "says to look there first" outputs "Look at https://github.com/ourostack/example/pull/4 first"
 check "and still gives the commit" outputs "#7 is already built: $saved"
@@ -1906,12 +1912,12 @@ check "and tells nobody to open one" lacks "open the pull request"
 check "the session hears the same" outputs "#7 already has an open pull request that says it fixes it: https://github.com/ourostack/example/pull/6."
 check "and isn't told to open one" lacks_out "open the pull request"
 for says in "Fixes https://github.com/ourostack/example/issues/7" "Closes: ourostack/example#7."; do
-  open_pull 6 "$says" | jq -s . >"$work/stub/open-pulls"; stub "$(ready7)"; pushed_at "$RECENT|$RECENT_ISO"
+  open_pull 6 "$says" | jq -s . >"$work/stub/open-pulls"; stub "$(ready7)"; pushed_at "$RECENT|$RECENT_ISO" "$MID|$MID_ISO"
   expect 0 "one that says $says" ouro "$work/c1/clone" session-b claim 7
   check "fixes it too" logged "https://github.com/ourostack/example/pull/6 is open and says it fixes this."
 done
 for says in "Fixes https://github.com/ourostack/other/issues/7" "Fixes https://github.com/ourostack/example/issues/70" "Part of #7"; do
-  open_pull 6 "$says" | jq -s . >"$work/stub/open-pulls"; stub "$(ready7)"; pushed_at "$RECENT|$RECENT_ISO"
+  open_pull 6 "$says" | jq -s . >"$work/stub/open-pulls"; stub "$(ready7)"; pushed_at "$RECENT|$RECENT_ISO" "$MID|$MID_ISO"
   expect 0 "one that says $says" ouro "$work/c1/clone" session-b claim 7
   check "doesn't" lacks "says it fixes this"
 done
