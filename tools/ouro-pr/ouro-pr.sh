@@ -2657,6 +2657,11 @@ post_wait() {
     say "These lines were in that comment and hold by themselves, so they are still in it. Once one is over, take it out of the comment by hand: $url#issuecomment-$hold"
     shown <<<"$kept"
   fi
+  # An answer given on another page ended no wait: whoever gave it never saw one. So the question carries the wait, and the commands.
+  if [ "$dry" = 0 ] && [[ $id =~ ^[0-9]+$ ]] && sed -E 's/because.*//I' <<<"$first" | grep -qiE '^a person:|(^|[^[:alnum:]_])(answer|reply|decision)([^[:alnum:]_]|$)'; then
+    say "If you ask somebody for this, put these lines in your question, word for word, wherever you ask it:"
+    printf '%s\n' "This holds $url: $url#issuecomment-$id. Whoever answers settles that too, in the same turn. If nothing in the answer still stops it from merging, run \`gh ouro-pr end-wait $url#issuecomment-$id \"<what came of it>\"\`. With no wait left, the pull request can merge, so don't run it if it shouldn't. If part is still open, or something has to change first, run \`gh ouro-pr wait $url \"<what is still missing>, because <why>\" --which $id$keep\`."
+  fi
   # Programs end a wait by what it starts with. The reason after "because" may name a person without waiting for them.
   if [[ $first =~ ^(a release|a person|a date|something outside GitHub):[[:space:]]+([^[:space:]]*[^[:space:][:punct:]][^[:space:]]*) ]] && [[ ! ${BASH_REMATCH[2]} =~ ^[Bb]ecause[,.:\;]?$ ]]; then kind=${first%%:*}
   elif grep -qiE "^(\\[#[0-9]+\\]\\()?(($GH_REPO)?#|https://github\\.com/$GH_REPO/(pull|issues)/)${url##*/}(\$|[[:space:]).,;:])" <<<"$first"; then
