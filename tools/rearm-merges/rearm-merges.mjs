@@ -24,7 +24,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { standingWaits } from "../pr-clock/pr-clock.mjs";
-import { COMMITS_PAGE, UNSTARTED_MS, aboutRedMain, claimOn, claimsPath, inOrder, keptClaims, mayDecide, releasedClaims, waitOn } from "../pr-clock/red-owner.mjs";
+import { COMMITS_PAGE, UNSTARTED_MS, aboutRedMain, claimOn, claimsPath, filedForSlowChecks, inOrder, keptClaims, mayDecide, releasedClaims, waitOn } from "../pr-clock/red-owner.mjs";
 import { BUILDING, baseConflictChecker, isKnownClean } from "./base-conflicts.mjs";
 import { queueClashes } from "./queue-clashes.mjs";
 import { MARKER as OWN_TESTS_MARKER, UNSAY, onlyRanOutOfTime, removeOwnFailures } from "./own-tests.mjs";
@@ -115,7 +115,7 @@ const labelled = (it, names) => (it.labels?.nodes ?? []).some((l) => names.inclu
 // The kinds that go first under agents/prs-merge-within-30-minutes.md, "A fix for the queue or a red main goes first".
 // GitHub gives null for a linked issue this app may not read.
 export const isUrgent = (pr) => labelled(pr, URGENT)
-  || (pr.closingIssuesReferences?.nodes ?? []).some((issue) => issue && (aboutRedMain(issue) || labelled(issue, ["priority"])));
+  || (pr.closingIssuesReferences?.nodes ?? []).some((issue) => issue && (aboutRedMain(issue) || (labelled(issue, ["priority"]) && !filedForSlowChecks(issue))));
 const headCommit = (pr) => pr.commits?.nodes?.[0]?.commit;
 const isOverdue = (pr, now) => now - Date.parse(headCommit(pr)?.committedDate) >= TURN_MS;
 const waitsForReview = (pr) => ["REVIEW_REQUIRED", "CHANGES_REQUESTED"].includes(pr.reviewDecision)
