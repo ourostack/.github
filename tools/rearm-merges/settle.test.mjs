@@ -124,6 +124,49 @@ test("a dropped pull request nobody has is claimed, tried, pushed on its own bra
   assert.ok(wrote[0].includes(`<!-- ouro-settled: ${settled} -->`), "and what the script made");
 });
 
+test("one that main has moved against while it was tested isn't pushed, and is tried once more", () => {
+  const after = (path, text) => {
+    const at = setUp(apart);
+    const [one] = look(at, pull(at.head)).picked;
+    const settled = make(at.repo, one, { settle });
+    const results = tried(at, "yes", true);
+    writeFileSync(join(at.github, path), text);
+    at.git("add", "-A");
+    at.git("commit", "-qm", "Main moves again");
+    const wrote = [];
+    setTransport((query, vars) => query.startsWith("mutation") ? void wrote.push(vars.b) : { repository: { pullRequest: { id: "P", state: "OPEN", isInMergeQueue: false, headRefOid: at.head } } });
+    assert.deepEqual(finish(at.repo, [one], results, { elsewhere: () => null, log() {} }), { failed: 0 });
+    return { at, settled, wrote, results };
+  };
+  const harmless = after("engine/b.rs", "new\n");
+  assert.equal(harmless.at.git("rev-parse", "fix"), harmless.settled);
+
+  const { at, wrote, results } = after("engine/a.rs", "let a = three(x, y);\n");
+  assert.equal(at.git("rev-parse", "fix"), at.head, "the branch is as it was");
+  assert.deepEqual(wrote, [], "and nobody is told it's settled");
+  assert.match(at.git("log", "-1", "--format=%B", "refs/ouro-claims/7"), /main got a change meanwhile/);
+  const again = look(at, pull(at.head)).picked;
+  assert.equal(again[0]?.base, at.git("rev-parse", "main"), "the next pass starts from the new main");
+
+  make(at.repo, again[0], { settle });
+  at.repo.must(["bundle", "create", "-q", join(results, "settled-7", "settled.bundle"), `${again[0].base}..HEAD`]);
+  writeFileSync(join(at.github, "engine/a.rs"), "let a = four(x, y);\n");
+  at.git("commit", "-qam", "And again");
+  assert.deepEqual(finish(at.repo, again, results, { elsewhere: () => null, log() {} }), { failed: 0 });
+  assert.match(at.git("log", "-1", "--format=%B", "refs/ouro-claims/7"), /main got a change meanwhile/);
+  assert.match(look(at, pull(at.head)).said, /trying it never finished/, "then it's left for a box");
+
+  const unsure = setUp(apart);
+  const { picked } = look(unsure, pull(unsure.head));
+  make(unsure.repo, picked[0], { settle });
+  const git = (args, more) => args[0] === "merge-tree" ? { status: null, stdout: "", stderr: "", error: new Error("timed out") } : unsure.repo.git(args, more);
+  setTransport(() => ({ repository: { pullRequest: { id: "P", state: "OPEN", isInMergeQueue: false, headRefOid: unsure.head } } }));
+  const said = [];
+  assert.deepEqual(finish({ ...unsure.repo, git }, picked, tried(unsure, "yes", true), { elsewhere: () => null, log: (line) => said.push(line) }), { failed: 1 });
+  assert.match(said.join("\n"), /git merge-tree failed: timed out/);
+  assert.equal(unsure.git("rev-parse", "fix"), unsure.head, "nothing is pushed when git can't tell");
+});
+
 test("one the queue can't replay, though it merges, becomes one commit, and is offered to a box if that fails", () => {
   // Its first commit conflicts with main, and its second takes that back.
   const at = setUp({ start: { "engine/a.rs": "1\n", "engine/b.rs": "1\n" }, main: { "engine/a.rs": "2\n" }, pr: [{ "engine/a.rs": "3\n", "engine/b.rs": "2\n" }, { "engine/a.rs": "1\n" }] });
