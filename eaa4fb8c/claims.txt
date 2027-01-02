@@ -1,0 +1,1102 @@
+ok   an issue with no claims is free
+ok   a claim in the ref stands, and its link is its commit
+ok   another session is refused it
+ok   and posts nothing
+ok   a release in a comment frees it
+ok   of a claim in the ref and a later one in a comment the first stands
+ok   a takeover in the ref counts
+ok   and so does a release
+ok   a claim in a comment stands against a later one in the ref
+ok   a commit of an account GitHub doesn't know counts
+ok   a claim with no sign of life for two hours lapses
+ok   text added to it since doesn't renew it
+ok   text that says what it waits for doesn't bring it back
+ok   text that says what it waits for, and until when, keeps it
+ok   until it's taken off again
+ok   a claim that was withdrawn never counts
+ok   only a commit's first words withdraw one
+ok   when GitHub refuses the read of git/ref/ouro-claims, claiming stops
+ok   and posts nothing
+ok   when GitHub refuses the read of commits.sha=, claiming stops
+ok   and posts nothing
+ok   when GitHub refuses the read of issues/7/comments.sort, claiming stops
+ok   and posts nothing
+ok   a claim with 1 commits keeps its holder, its time and its newest text
+ok   and one of 1 that was withdrawn never counts
+ok   a claim with 100 commits keeps its holder, its time and its newest text
+ok   and one of 100 that was withdrawn never counts
+ok   a claim with 101 commits keeps its holder, its time and its newest text
+ok   and one of 101 that was withdrawn never counts
+ok   a claim with 250 commits keeps its holder, its time and its newest text
+ok   and one of 250 that was withdrawn never counts
+ok   a later page that fails with HTTP 404 isn't an issue without claims
+ok   and nothing is posted
+ok   a later page that fails with HTTP 404 isn't an issue without claims
+ok   and nothing is posted
+ok   a later page that fails with HTTP 409 isn't an issue without claims
+ok   and nothing is posted
+ok   a later page that fails with HTTP 409 isn't an issue without claims
+ok   and nothing is posted
+ok   a later page that fails with HTTP 502 isn't an issue without claims
+ok   and nothing is posted
+ok   a later page that fails with HTTP 502 isn't an issue without claims
+ok   and nothing is posted
+ok   a repository without commits has no claims
+ok   a session adds notes right after claiming (old list: once)
+ok   to its claim (once)
+ok   a release right after a claim (once, ouro)
+ok   is made (once, ouro)
+ok   so nobody has it (once, ouro)
+ok   a hand-on right after a claim (once, ouro)
+ok   is made (once, ouro)
+ok   a hand-on right after a renewal (once, ouro)
+ok   isn't stopped by that renewal (once, ouro)
+ok   a takeover right after a claim (once, ouro)
+ok   is made (once, ouro)
+ok   a holder takes it back right after a takeover (once, ouro)
+ok   and has it (once, ouro)
+ok   a session that has just lost it is refused (once, ouro)
+ok   with the holder's name (once, ouro)
+ok   a release right after a claim (once, later_nogit)
+ok   is made (once, later_nogit)
+ok   so nobody has it (once, later_nogit)
+ok   a hand-on right after a claim (once, later_nogit)
+ok   is made (once, later_nogit)
+ok   a hand-on right after a renewal (once, later_nogit)
+ok   isn't stopped by that renewal (once, later_nogit)
+ok   a takeover right after a claim (once, later_nogit)
+ok   is made (once, later_nogit)
+ok   a holder takes it back right after a takeover (once, later_nogit)
+ok   and has it (once, later_nogit)
+ok   a session that has just lost it is refused (once, later_nogit)
+ok   with the holder's name (once, later_nogit)
+ok   a session adds notes right after claiming (old list: stays)
+ok   to its claim (stays)
+ok   a release right after a claim (stays, ouro)
+ok   is made (stays, ouro)
+ok   so nobody has it (stays, ouro)
+ok   a hand-on right after a claim (stays, ouro)
+ok   is made (stays, ouro)
+ok   a hand-on right after a renewal (stays, ouro)
+ok   isn't stopped by that renewal (stays, ouro)
+ok   a takeover right after a claim (stays, ouro)
+ok   is made (stays, ouro)
+ok   a holder takes it back right after a takeover (stays, ouro)
+ok   and has it (stays, ouro)
+ok   a session that has just lost it is refused (stays, ouro)
+ok   with the holder's name (stays, ouro)
+ok   a release right after a claim (stays, later_nogit)
+ok   is made (stays, later_nogit)
+ok   so nobody has it (stays, later_nogit)
+ok   a hand-on right after a claim (stays, later_nogit)
+ok   is made (stays, later_nogit)
+ok   a hand-on right after a renewal (stays, later_nogit)
+ok   isn't stopped by that renewal (stays, later_nogit)
+ok   a takeover right after a claim (stays, later_nogit)
+ok   is made (stays, later_nogit)
+ok   a holder takes it back right after a takeover (stays, later_nogit)
+ok   and has it (stays, later_nogit)
+ok   a session that has just lost it is refused (stays, later_nogit)
+ok   with the holder's name (stays, later_nogit)
+ok   when what git has can't be told, status fails ()
+ok   and says so
+ok   when what git has can't be told, claim fails ()
+ok   and says so
+ok   when what git has can't be told, release fails ()
+ok   and says so
+ok   when what git has can't be told, release fails ( --to b x)
+ok   and says so
+ok   when what git has can't be told, claim fails ( --says x)
+ok   and says so
+ok   a claim is made
+ok   it's kept in git, with no comment
+ok   the issue is assigned
+ok   claiming it again
+ok   adds nothing
+ok   another session is refused it
+ok   and adds nothing
+ok   a dry run
+ok   writes nothing
+ok   a claim on a pull request
+ok   is in git too
+ok   a claim (in_ref) is renewed
+ok   in git
+ok   a claim (in_comment) is renewed
+ok   in git
+ok   a session whose push came second to another's doesn't get the issue
+ok   it's told who does
+ok   and that it wrote nothing
+ok   so only theirs is there
+ok   so it doesn't have the issue once the first is released
+ok   a session whose push came second to something else tries again, and gets it
+ok   after what was written
+ok   a session that claims in git as another does in a comment gives way
+ok   it's told why
+ok   and the other has the issue
+ok   any other comment at that moment changes nothing
+ok   when both give way, the one that finishes last claims it again
+ok   so somebody has it
+ok   when two takeovers give way to each other, the one that finishes last takes it over again
+ok   so it isn't left with who had stopped
+ok   a hand-on and a takeover that give way to each other
+ok   leave it with a new holder too
+ok   a takeover gives way to one that stays
+ok   and is told whose it is
+ok   which has the issue
+ok   a takeover that its holder answers stops
+ok   and is told who has the issue
+ok   which is the holder, and it's taken over once
+ok   when two sessions give way and GitHub still lists both claims, one of them gets the issue
+ok   and the other is told which
+ok   after giving way
+ok   a session that gives way to a claim already withdrawn looks again, and gets the issue
+ok   so somebody has it
+ok   a lapsed claim that is renewed as another session claims in a comment gives way
+ok   to the other
+ok   a claim that is still live doesn't, when it's renewed
+ok   because the other came second, and the renewal stands
+ok   a session gives way to another account's (in_ref)
+ok   and leaves its own account on the issue, which it can't tell from somebody else's (#1547)
+ok   a session whose account was on the issue before gives way (in_ref)
+ok   and leaves it there
+ok   a session gives way to another account's (in_comment)
+ok   and leaves its own account on the issue, which it can't tell from somebody else's (#1547)
+ok   a session whose account was on the issue before gives way (in_comment)
+ok   and leaves it there
+ok   a session gives way to one of the same account
+ok   which stays on the issue
+ok   a claim after a commit whose date is later than now
+ok   is dated no earlier
+ok   a claim's date is GitHub's, whatever this machine's clock says
+ok   a claim that's in git but can't be read back isn't called made
+ok   in words boxes read
+ok   claiming again doesn't get what another session was given meanwhile
+ok   it's told who has it
+ok   in words boxes read
+ok   and that one has it
+ok   one look isn't enough
+ok   and it says so
+ok   after a run that was killed, claiming again
+ok   leaves it with the one that was told yes
+ok   after a run that was killed, a renewal
+ok   leaves it with the one that was told yes
+ok   after a run that was killed, a takeover
+ok   leaves it with the one that was told yes
+ok   after a run that was killed, a hand-on
+ok   leaves it with the one that was told yes
+ok   after a run that was killed, a note
+ok   leaves it with the one that was told yes
+ok   after a run that was killed, claiming again where another account was told yes
+ok   leaves the account on the issue
+ok   and says why
+ok   after a takeover that was killed, the same takeover
+ok   leaves it with the other taker
+ok   a claim nobody else made meanwhile is still its own
+ok   a claim in a comment that can't be removed waits for the one in git to go (method (DELETE|PATCH) repos/ourostack/example/issues/comments)
+ok   and then has it
+ok   a claim in a comment that can't be removed waits for the one in git to go (issues/comments/)
+ok   and then has it
+ok   one that can't be removed while the other stays
+ok   is told so, in words boxes read
+ok   and that its claim is still there
+ok   and isn't told that it's gone
+ok   what it's told to run leaves the other with it
+ok   a claim in a comment that was edited gives way
+ok   it loses its claim and keeps its notes
+ok   a claim in git that git won't take back
+ok   goes to the other by a comment
+ok   when GitHub refuses that too
+ok   it's told whose it is, in words boxes read
+ok   and that its claim is still there
+ok   what it's told to run hands the claim on
+ok   to the other
+ok   a takeover whose holder answers just before it lands (in_ref)
+ok   is told that the holder is still on it (a takeover whose holder answers just before it lands (in_ref))
+ok   who has it (a takeover whose holder answers just before it lands (in_ref))
+ok   a second takeover whose holder answers just before it lands (in_ref)
+ok   is told that the holder is still on it (a second takeover whose holder answers just before it lands (in_ref))
+ok   who has it (a second takeover whose holder answers just before it lands (in_ref))
+ok   a takeover whose holder answers just before it lands (in_comment)
+ok   is told that the holder is still on it (a takeover whose holder answers just before it lands (in_comment))
+ok   who has it (a takeover whose holder answers just before it lands (in_comment))
+ok   a second takeover whose holder answers just before it lands (in_comment)
+ok   is told that the holder is still on it (a second takeover whose holder answers just before it lands (in_comment))
+ok   who has it (a second takeover whose holder answers just before it lands (in_comment))
+ok   a takeover whose holder's answer is missing from later lists
+ok   is told that the holder is still on it (a takeover whose holder's answer is missing from later lists)
+ok   who has it (a takeover whose holder's answer is missing from later lists)
+ok   a takeover whose read fails once isn't answered by the claim it replaces
+ok   so it has the issue
+ok   a takeover whose holder takes it back as the guide says
+ok   is told that the holder is still on it (a takeover whose holder takes it back as the guide says)
+ok   who has it (a takeover whose holder takes it back as the guide says)
+ok   and the holder is told yes
+ok   a holder who only claims after a takeover
+ok   is told to hand over finished work first
+ok   which works
+ok   so it has the issue
+ok   a claim from a folder where gh has another account
+ok   is in the name of the account that makes it
+ok   and assigns that one
+ok   a release from there
+ok   takes it off again
+ok   the folder it asked in is there for the next time
+ok   and nothing else is
+ok   a claim with a half-made folder
+ok   asks in another one
+ok   and leaves the home folder's origin alone
+ok   a claim with no home folder to write in
+ok   asks in another one too
+ok   a claim from a Git hook, which names the caller's repository
+ok   leaves that repository's origin alone
+ok   and is made
+ok   a claim by an account that may not use git there
+ok   is a comment, after one read and one write by git
+ok   a claim that fills the first page is found
+ok   and so is its release on the second
+ok   a second page that comes back empty is no answer
+ok   nor is one that's refused
+ok   a claim on a quiet issue
+ok   asks for no list of comments in a way that is never free
+ok   and asks GitHub each time, not a copy
+ok   a claim another session's comment is missing from the first look of gives way
+ok   to the other
+ok   a comment that's listed but gone sends nobody away
+ok   so the issue is taken
+ok   a push without an answer gives way
+ok   and can't land any more
+ok   when nothing can stop it
+ok   it's told that it may still appear
+ok   in words boxes read
+ok   with what they look for
+ok   a claim GitHub doesn't assign
+ok   says so in words boxes read
+ok   and is made
+ok   a release that got no answer
+ok   says so in words boxes read
+ok   a box adds its start note to the claim it just made
+ok   in git
+ok   on a pull request a claim in git gives way to a comment too
+ok   a claim on a pull request in a repository it can't push to
+ok   is a comment
+ok   two that keep giving way stop
+ok   in words boxes read
+ok   and it's true
+ok   a claim git can't keep is made
+ok   as a comment
+ok   a claim doesn't wait for a git server that doesn't answer
+ok   it's a comment too
+ok   a claim that got no answer from git, and no comment, isn't called made
+ok   nor refused
+ok   a claim git took is made, though the answer got lost
+ok   and needs no comment
+ok   and it still gives way to a comment of the same moment
+ok   which has the issue
+ok   notes git took are added, though the answer got lost
+ok   notes that got no answer aren't called added
+ok   nor refused
+ok   a comment GitHub took is found, though the answer got lost
+ok   and isn't posted again
+ok   a claim that neither takes isn't made
+ok   nor is the issue assigned
+ok   a release that neither takes
+ok   says that it isn't done
+ok   and leaves the claim and its assignee
+ok   a release again, once git takes it
+ok   is done
+ok   a hand-on that neither takes
+ok   says that it isn't done
+ok   and leaves the claim and its assignee
+ok   a hand-on again, once git takes it
+ok   is done
+ok   a takeover that neither takes
+ok   says that it isn't done
+ok   and leaves the claim and its assignee
+ok   a takeover again, once git takes it
+ok   is done
+ok   a release GitHub takes, but not the assignee off
+ok   says so
+ok   and stands
+ok   running it again
+ok   takes it off
+ok   and nobody else
+ok   while GitHub refuses comments, a claim is made
+ok   and taken over
+ok   by the other
+ok   and released
+ok   with no comment at all
+ok   a takeover
+ok   is in git, and a comment tells the holder
+ok   a release too
+ok   is in git, for whoever looks next
+ok   a claim is handed on
+ok   in git
+ok   a claim on a pull request is handed on
+ok   in git
+ok   it is released while GitHub refuses comments
+ok   in git too
+ok   a pull request is claimed while GitHub refuses comments
+ok   its status says who has it
+ok   which refuses it to others
+ok   it is handed on
+ok   and taken over
+ok   all in git
+ok   a release
+ok   is in git, without a comment
+ok   and gives its link
+ok   status on what it freed
+ok   links it
+ok   says where the work is
+ok   to its last line
+ok   with the finished commit
+ok   and its answer for programs is still one line
+ok   the next session's claim
+ok   says where the work is too
+ok   and the finished commit
+ok   a claim after an older version's release, in a comment
+ok   says what that left
+ok   a claim when what the release says can't be read
+ok   links it instead
+ok   a release that says nothing isn't shown
+ok   a release of a pull request
+ok   shows in its status
+ok   with what it left
+ok   and needs no comment
+ok   a release git can't take
+ok   is a comment
+ok   a release git took is done, though the answer got lost
+ok   and frees the issue
+ok   one git may take later is a comment too
+ok   so the issue is free now
+ok   somebody else claims it
+ok   and the release that lands late takes nothing from them
+ok   a release neither takes
+ok   isn't called done
+ok   a claim on a pull request that a push keeps live is live to status
+ok   and to claim
+ok   which names the holder too
+ok   one whose last push is too old has lapsed to status
+ok   and to claim
+ok   when the pushes can't be read, status doesn't call it lapsed
+ok   nor does claim
+ok   a pull request nobody claimed has no claim to status
+ok   nor to claim
+ok   a closed pull request isn't called claimed
+ok   nor can it be claimed
+ok   because it's closed
+ok   a claim that got no answer when nothing can be read (from: )
+ok   isn't called made or refused
+ok   so nothing says it wasn't made
+ok   and it did appear
+ok   and claiming again says it's its own
+ok   a claim that got no answer when nothing can be read (from: b)
+ok   isn't called made or refused
+ok   so nothing says it wasn't made
+ok   and it did appear
+ok   and claiming again says it's its own
+ok   a takeover that was cut off before it told the holder is run again
+ok   which tells them
+ok   and again
+ok   and claimed
+ok   which adds none
+ok   a claim after a takeover that was cut off
+ok   tells the holder
+ok   so do notes
+ok   once, whatever the claim says since
+ok   and is renewed
+ok   publishing tells them too
+ok   a takeover whose comment is refused
+ok   says that the holder doesn't know
+ok   until it's claimed again
+ok   a takeover that isn't cut off tells them once
+ok   a session that handed it on needs none
+ok   a repeat isn't taken for a takeover from somebody else
+ok   notes are added to a claim
+ok   which doesn't renew it
+ok   notes are added while it stands
+ok   and replaced
+ok   a wait in them keeps the claim, and a claim's marks in them do nothing
+ok   the notes before are gone
+ok   another session can't add any
+ok   and nothing is written
+ok   notes copied from a claim whose worker had yet to start are added
+ok   and don't let somebody else take the issue
+ok   a takeover whose reason has those words
+ok   still says that somebody is building
+ok   notes copied from a claim that was handed on are added
+ok   and change neither who has it nor since when
+ok   a claim says what it waits for
+ok   is renewed
+ok   and still waits
+ok   and then says something else
+ok   so it no longer waits
+ok   a claim in a comment that waits is renewed
+ok   and still waits
+ok   and then says something else
+ok   so the comment's wait is struck
+ok   when GitHub refuses that edit
+ok   it says where the wait still is
+ok   notes for a claim in a comment go there
+ok   and it gives the comment
+ok   a run claims an issue to hand it out
+ok   which says that nobody has started
+ok   it can add notes
+ok   and its worker claims it
+ok   which says that it's being built
+ok   the run asks again
+ok   which changes nothing
+ok   a worker whose run's claim lands just before its own
+ok   ends with the issue being built (after hand_out)
+ok   a run whose worker's claim lands just before its own
+ok   ends with the issue being built (after claimed)
+ok   a worker whose run just let the issue go doesn't claim it again
+ok   and hears that it's free
+ok   which it is
+ok   nor when somebody else just took it over
+ok   who keeps it
+ok   an issue is handed on
+ok   to somebody who has yet to start
+ok   who then claims it
+ok   and has started
+ok   an issue is handed to one that has started
+ok   so nothing says otherwise
+ok   a run takes an issue over to hand it out
+ok   for somebody yet to start, and tells the holder
+ok   and its worker is told to take it over too
+ok   which only says that it has started
+ok   a run renews for a worker yet to start
+ok   and still says so
+ok   an issue nobody has started on for half an hour goes to whoever can start
+ok   in git, and the holder is told
+ok   so the worker who comes after that is refused it
+ok   but one whose worker starts in that very moment stays
+ok   and it says who has it
+ok   with nothing written
+ok   a run claims an issue for a worker to come
+ok   in a commit with the words a comment has
+ok   it adds notes
+ok   below that offer
+ok   it renews
+ok   with the offer in the renewal
+ok   it hands the issue to a worker by name
+ok   who hasn't started either, so it's still offered
+ok   half an hour later whoever can start takes it
+ok   and no longer offers it
+ok   an issue is handed to a worker that's building
+ok   so it isn't offered
+ok   a run claims a pull request for a worker to come
+ok   which nobody may take like that
+ok   a session that has looked at the issue twice can claim it
+ok   and the claim is there
+ok   and release it
+ok   with the issue unassigned
+ok   a worker claims
+ok   and can ask straight away whether it has the issue
+ok   which it has
+ok   also without --claim
+ok   a run claims for a worker to come after two looks
+ok   and still says who may take it
+ok   and whoever can start takes it after two looks
+ok   a run claims an issue and starts its worker
+ok   which finds the claim there, and nobody started
+ok   the worker claims it
+ok   and only then is it being built
+ok   a start that fails (exit 3) fails the run
+ok   and the issue is free at once, with nobody assigned
+ok   a start that fails (exit 1) fails the run
+ok   and the issue is free at once, with nobody assigned
+ok   a start that fails (kill -TERM $$) fails the run
+ok   and the issue is free at once, with nobody assigned
+ok   a start that fails (no-such-program) fails the run
+ok   and the issue is free at once, with nobody assigned
+ok   a start that succeeds without a worker claiming fails the run
+ok   and the issue is free
+ok   and it says so
+ok   a worker that comes up after that claims the free issue
+ok   a start whose worker claims at once succeeds
+ok   and the claim is the worker's
+ok   so does one whose worker claims while the run waits
+ok   and that claim stays
+ok   when GitHub can't be read after a start, nothing is let go
+ok   and it says what to check
+ok   so the claim stays
+ok   a run that is stopped while it waits
+ok   lets go
+ok   and says that it was stopped
+ok   so does one whose worker has claimed and is done already
+ok   a worker that lets go without claiming ends the wait
+ok   with the issue free, released once
+ok   a start that fails (a branch it can't continue) ends as the command did
+ok   and the release says why
+ok   a start that fails (names in many shapes) ends as the command did
+ok   and the release says why
+ok   a start that fails (an error code) ends as the command did
+ok   and the release says why
+ok   a start that fails (advice on a line of its own, and a code in pieces) ends as the command did
+ok   and the release says why
+ok   a start that fails (nothing but names) ends as the command did
+ok   and the release says why
+ok   a start that fails without a word
+ok   has only its exit code in the release
+ok   a start that leaves something running on its stderr doesn't keep the run waiting
+ok   and still says why
+ok   and the caller sees it
+ok   when the second claim is refused, the first one's release says nothing of it
+ok   when the launcher behind both fails, the first one's release says why too
+ok   as the second one's does
+ok   a brief that speaks of handing out changes nothing
+ok   a run that never got to the start doesn't say the start failed
+ok   a claim's own notes are still kept as written
+ok   the same name isn't used for a second start
+ok   and it says why
+ok   so nothing is claimed
+ok   a new one is
+ok   the first start's worker, turning up late, is refused
+ok   the second one's claims
+ok   and the late one is still refused
+ok   so one of them has it
+ok   nobody is started on an issue somebody has
+ok   and theirs stays
+ok   nor when somebody else claims just before the run
+ok   and theirs stays too
+ok   of two runs that use one name at once, the second starts nobody
+ok   and leaves the first its claim
+ok   when GitHub refuses to assign the issue, nobody is started
+ok   and it's free
+ok   a run that is stopped while its start succeeds doesn't wait for a worker
+ok   lets go
+ok   and says that it was stopped
+ok   a run that is stopped while its worker starts waits for how that ends
+ok   and lets go too
+ok   a start that fails though its worker is up
+ok   leaves the worker its claim
+ok   a worker that claimed and let go before its start failed
+ok   leaves the issue free, released once
+ok   a start that fails just as its worker claims
+ok   leaves the worker its claim, and writes nothing
+ok   and when that claim is a comment
+ok   it stays as well
+ok   a run that can't reach git
+ok   lets go in a comment
+ok   a worker that isn't told to claim this with its name is never started (You are a-1.)
+ok   and it says what to tell it
+ok   a worker that isn't told to claim this with its name is never started (gh ouro-pr claim https://github.com/ourostack/example/issues/7 --as a-10)
+ok   and it says what to tell it
+ok   a worker that isn't told to claim this with its name is never started (gh ouro-pr claim https://github.com/ourostack/example/issues/17 --as a-1)
+ok   and it says what to tell it
+ok   a worker that isn't told to claim this with its name is never started (gh ouro-pr claim https://github.com/ourostack/example/issues/7 --as=a-1)
+ok   and it says what to tell it
+ok   a worker that isn't told to claim this with its name is never started (gh ouro-pr claim https://github.com/ourostack/example/pull/7 --as a-1)
+ok   and it says what to tell it
+ok   a worker that isn't told to claim this with its name is never started (gh ouro-pr claim https://github.com/ourostack/other/issues/7 --as a-1)
+ok   and it says what to tell it
+ok   nor one with no command
+ok   a command needs --handing-out
+ok   and it says so
+ok   and nothing is claimed
+ok   what it's told can be in a file
+ok   a run stopped while GitHub takes its claim starts nobody and lets go
+ok   a claim that shows only after the run was stopped is let go too
+ok   a run that takes an issue over and can't start anybody
+ok   lets go as well
+ok   a failed start
+ok   leaves no files behind
+ok   when nothing can be released
+ok   it says what to run
+ok   waiting for a release keeps a claim until its time
+ok   to the second
+ok   but no longer
+ok   moved with nothing new, it doesn't
+ok   moved with what was checked, it does again
+ok   but the same words don't move it twice
+ok   waiting for a person keeps a claim until its time
+ok   to the second
+ok   but no longer
+ok   moved with nothing new, it doesn't
+ok   moved with what was checked, it does again
+ok   but the same words don't move it twice
+ok   waiting for a date keeps a claim until its time
+ok   to the second
+ok   but no longer
+ok   moved with nothing new, it doesn't
+ok   moved with what was checked, it does again
+ok   but the same words don't move it twice
+ok   waiting for something outside GitHub keeps a claim until its time
+ok   to the second
+ok   but no longer
+ok   moved with nothing new, it doesn't
+ok   moved with what was checked, it does again
+ok   but the same words don't move it twice
+ok   waiting for #12 keeps a claim while that is open
+ok   and for two hours after it ends
+ok   but no longer, however late its time
+ok   one that had ended before counts no longer than that either
+ok   when it can't be read, status doesn't say the claim lapsed
+ok   but that it's unknown
+ok   waiting for https://github.com/ourostack/example/pull/12 to merge keeps a claim while that is open
+ok   and for two hours after it ends
+ok   but no longer, however late its time
+ok   one that had ended before counts no longer than that either
+ok   when it can't be read, status doesn't say the claim lapsed
+ok   but that it's unknown
+ok   waiting for [#12](https://github.com/ourostack/example/pull/12) to merge keeps a claim while that is open
+ok   and for two hours after it ends
+ok   but no longer, however late its time
+ok   one that had ended before counts no longer than that either
+ok   when it can't be read, status doesn't say the claim lapsed
+ok   but that it's unknown
+ok   waiting for https://github.com/ourostack/example/actions/runs/77 keeps a claim while that is open
+ok   and for two hours after it ends
+ok   but no longer, however late its time
+ok   one that had ended before counts no longer than that either
+ok   when it can't be read, status doesn't say the claim lapsed
+ok   but that it's unknown
+ok   "Waiting for the original author’s integrated revision." keeps nobody's claim
+ok   "Waiting for [the original worker’s result](https://github.com/ourostack/example/issues/12#issuecomment-5)." keeps nobody's claim
+ok   "Blocked: the queue replays the old commit." keeps nobody's claim
+ok   "Waiting for: a push." keeps nobody's claim
+ok   "Waiting for a release" keeps nobody's claim
+ok   "Waiting for #7" keeps nobody's claim
+ok   "Waiting for https://github.com/ourostack/example/issues/12#issuecomment-5" keeps nobody's claim
+ok   a renewal keeps the claim, whatever its wait says
+ok   a wait taken out no longer counts
+ok   a comment's wait counts by the same words
+ok   and only by them
+ok   a wait with no one thing in it is written
+ok   and says how to write one that counts
+ok   an example of a wait in a code fence is written
+ok   and hears nothing of a wait
+ok   a wait with a time nobody can read is written
+ok   and says that the time can't be read
+ok   one that names a pull request is written
+ok   and hears nothing of that
+ok   its time is moved
+ok   and hears what a later time needs
+ok   with what was checked
+ok   it hears nothing
+ok   a date in the past is written
+ok   and says so
+ok   a time with no wait is written
+ok   and says what's missing
+ok   a wait for the issue itself is written
+ok   and says it's the issue itself
+ok   a wait for something that has ended
+FAIL is told so
+     ouro-pr: your claim on #7 now says it: https://github.com/ourostack/example/commit/5e999b57420e21bb75bc498d3cad06845b51dbd3. It lapses when it would have.
+     ouro-pr: what that wait names can't be read, so nobody can tell whether it keeps your claim. Check its number or link.
+ok   one for something that can't be read
+ok   is told that too
+ok   a time that has passed is moved
+ok   and hears that it takes a new line, not that #12 has ended
+ok   a time made earlier isn't made later again with nothing new
+ok   a wait that never counted holds nothing against a real one
+ok   "Waiting on a release: the next one" counts too
+ok   "Waiting on #12" counts too
+ok   "Waiting for #12 to merge, because this needs its change" counts too
+ok   "Waiting for a person: a reader, because nobody else has read it" counts too
+ok   but not for one's own worker
+ok   what was checked doesn't help without a later time
+ok   work keeps its own two hours when a wait ends before them
+ok   a wait from before the issue was lost holds nothing against the next one
+ok   nor does one that can't be read, when another has the issue
+ok   capitals in a run's link make no issue of it
+ok   an older wait keeps its time
+ok   and the two hours it had after it
+ok   but no more
+ok   moving it needs the new words
+ok   a push to the claimed pull request itself keeps the claim
+ok   and another session is refused it
+ok   an old push doesn't
+ok   so another session gets it
+ok   nor when b pushes while it claims
+ok   which keeps nothing in git
+ok   and says why
+ok   so b's push stays its last sign of life
+ok   a push by the merge keeper keeps nobody's claim
+ok   one by anybody else still does, before the keeper's
+ok   nor does one that is all there is
+ok   or after it
+ok   when the keeper made every push that was read, status doesn't say the claim lapsed
+ok   but that it's unknown
+ok   and a claim with only the keeper's push since goes to another session
+ok   a push after a claim ran out doesn't bring it back
+ok   so another session gets it
+ok   nor do several, a day later
+ok   a claim does, and then pushes count again
+ok   a push to the second while it stands counts, and so does what follows
+ok   as does one a minute before
+ok   but not one a minute late
+ok   when older pushes that weren't listed may have kept it, status doesn't say it lapsed
+ok   but it has when the newest is too old anyway
+ok   a push to a pull request that has closed since still counts, and so does what follows
+ok   by itself too
+ok   but not what came to its branch after it closed
+ok   but not one for something else
+ok   a holder whose pushes keep the claim adds notes
+ok   the same while it stands
+ok   and isn't told that it has run out
+ok   a late wait counts once its worker claims again
+ok   a wait moved after the claim ran out doesn't bring it back, in a git
+ok   nor does a first one
+ok   one moved while it still stood keeps it
+ok   and so do pushes, when the first came while an earlier wait kept it
+ok   but not when it came after that wait was taken out
+ok   a wait moved after the claim ran out doesn't bring it back, in a comment
+ok   nor does a first one
+ok   one moved while it still stood keeps it
+ok   and so do pushes, when the first came while an earlier wait kept it
+ok   but not when it came after that wait was taken out
+ok   what a wait named ended long before the next one, so that one brings nothing back, in a git
+ok   nor does a push, once its own time is over too
+ok   but it counts when that was still open
+ok   a time moved with nothing new within two hours doesn't count either, in a git
+ok   what a wait named ended long before the next one, so that one brings nothing back, in a comment
+ok   nor does a push, once its own time is over too
+ok   but it counts when that was still open
+ok   a time moved with nothing new within two hours doesn't count either, in a comment
+ok   a renewal's later wait isn't undone by an earlier text of the comment
+ok   a page whose oldest push is over two hours old leaves nothing open
+ok   texts that are missing matter no longer than the last edit
+ok   when GitHub doesn't give the earlier texts, status doesn't say it lapsed
+ok   a later Checked line doesn't make an earlier time count
+ok   a wait from before the rule, written after the claim ran out, until 07:00
+ok   a wait from before the rule, written after the claim ran out, until 05:00
+tools/ouro-pr/test/claims.sh: line 1285: named_pull: command not found
+rm: /tmp/ouro-waits-gxTw/runs/eaa4fb8c/claims-src/tools/ouro-pr/test/.scratch-8374/stub/activity-by-ref: No such file or directory
+ok   a run-out claim that names its issue beside its pull request is taken
+rm: /tmp/ouro-waits-gxTw/runs/eaa4fb8c/claims-src/tools/ouro-pr/test/.scratch-8374/stub/named-pull: No such file or directory
+ok   a claim that was handed on is its new holder's
+ok   and runs out like any other
+ok   so somebody else gets it
+ok   a hand-out in a comment whose time was moved (nothing new)
+ok   a hand-out in a comment whose time was moved (Checked: not yet.)
+ok   an old wait keeps its time beside a shorter new one
+ok   until it's released
+ok   a wait in other words: Blocked by #12
+ok   a wait in other words: Waiting for PR #12
+ok   a wait in other words: Waiting for issue #12
+ok   a wait in other words: - Waiting for #12
+ok   a wait in other words: Waiting for #12's merge
+ok   a wait in other words: Waiting for https://github.com/ourostack/example/pull/12/changes
+FAIL a wait in other words: Waiting for #12\u00a0now: got 'lapsed a', wanted 'claimed a'
+ok   a wait in other words: Blocked: see below.
+Waiting for #12
+ok   what it waited for ended 119 minutes ago
+ok   what it waited for ended 121 minutes ago
+ok   a later wait for something else doesn't count by itself
+ok   but what was written once it had run out brings nothing back
+ok   with what was checked it does
+ok   a claim says what it waits for
+ok   a later wait for something else is written
+ok   and its writer hears at once that it doesn't count
+ok   and which line to add
+ok   with that line
+ok   its writer hears nothing
+ok   an old wait until 07:00, changed since
+ok   an old wait until 07:00, changed since
+ok   an old wait until 05:00, changed since
+ok   an old wait until 05:00, changed since
+ok   an old wait that moved, with its first text unread, is never called over
+ok   a wait until 2027-01-15 12:00Z keeps its claim
+ok   a wait until 2027-01-15 12:00 UTC keeps its claim
+ok   a push to a branch the claim named before counts, in git
+ok   and in a comment (https://github.com/ourostack/example/tree/new)
+ok   and in a comment (Halfway.)
+ok   and when an ordinary comment had the link
+ok   but not for another branch
+ok   when GitHub doesn't give what it said before, status doesn't say it lapsed
+ok   a push to a pull request the claim names counts
+ok   named by its number too
+ok   and one that has closed since
+ok   but not what came after it closed
+ok   nor a fork's
+ok   nor one it only mentions
+ok   a number that is no pull request's keeps nothing
+ok   when it can't be read, status doesn't say the claim lapsed
+ok   nor does one that only another comment names
+ok   a push to a pull request that named the issue then counts
+ok   but not one after it stopped
+ok   nor one that never named it
+ok   one GitHub doesn't give may have named it, so status doesn't say the claim lapsed
+ok   an answer with no list in it is no answer
+ok   nor is an empty one
+ok   nor one without the edits
+ok   nor one without the words of an edit
+ok   nor one with only some of them
+ok   the whole one is
+ok   when its texts can't be read, status doesn't say the claim lapsed
+ok   an empty answer about the closed pull requests is none
+ok   nor is one about a pull request the claim names
+ok   a lapsed claim beside an edited comment is taken
+ok   with its texts asked for once
+ok   a lapsed claim with no push on its pull is still taken, in a git
+ok   and stays taken
+ok   but not when its pull gets a push GitHub shows just before it keeps the claim in a git
+ok   and says why
+ok   b keeps it
+ok   with a's claim taken back
+ok   a lapsed claim with no push on its pull is still taken, in a comment
+ok   and stays taken
+ok   but not when its pull gets a push GitHub shows just before it keeps the claim in a comment
+ok   and says why
+ok   b keeps it
+ok   with a's claim taken back
+ok   a lapsed claim with no push on its branch is still taken, in a git
+ok   and stays taken
+ok   but not when its branch gets a push GitHub shows just before it keeps the claim in a git
+ok   and says why
+ok   b keeps it
+ok   with a's claim taken back
+ok   a lapsed claim with no push on its branch is still taken, in a comment
+ok   and stays taken
+ok   but not when its branch gets a push GitHub shows just before it keeps the claim in a comment
+ok   and says why
+ok   b keeps it
+ok   with a's claim taken back
+ok   a claim in a git over one whose pull gets a push as it's kept, and which GitHub didn't assign, is taken back
+ok   and says so
+ok   and leaves the assignment somebody else made meanwhile
+ok   a claim in a git over one whose pull can't be read as it's kept, and which GitHub didn't assign, is taken back
+ok   and says so
+ok   and leaves the assignment somebody else made meanwhile
+ok   a claim in a comment over one whose pull gets a push as it's kept, and which GitHub didn't assign, is taken back
+ok   and says so
+ok   and leaves the assignment somebody else made meanwhile
+ok   a claim in a comment over one whose pull can't be read as it's kept, and which GitHub didn't assign, is taken back
+ok   and says so
+ok   and leaves the assignment somebody else made meanwhile
+ok   a claim in a git over one whose branch gets a push as it's kept, and which GitHub didn't assign, is taken back
+ok   and says so
+ok   and leaves the assignment somebody else made meanwhile
+ok   a claim in a git over one whose branch can't be read as it's kept, and which GitHub didn't assign, is taken back
+ok   and says so
+ok   and leaves the assignment somebody else made meanwhile
+ok   a claim in a comment over one whose branch gets a push as it's kept, and which GitHub didn't assign, is taken back
+ok   and says so
+ok   and leaves the assignment somebody else made meanwhile
+ok   a claim in a comment over one whose branch can't be read as it's kept, and which GitHub didn't assign, is taken back
+ok   and says so
+ok   and leaves the assignment somebody else made meanwhile
+ok   a takeover in a git of alice's claim, whose pull gets a push as it's kept, is taken back
+ok   and says so
+ok   having neither assigned nor taken anybody off, so a maintainer's assignment stays
+ok   a takeover in a git of bob's claim, whose pull gets a push as it's kept, is taken back
+ok   and says so
+ok   having neither assigned nor taken anybody off, so a maintainer's assignment stays
+ok   a takeover in a git of alice's claim, whose pull can't be read as it's kept, is taken back
+ok   and says so
+ok   having neither assigned nor taken anybody off, so a maintainer's assignment stays
+ok   a takeover in a git of bob's claim, whose pull can't be read as it's kept, is taken back
+ok   and says so
+ok   having neither assigned nor taken anybody off, so a maintainer's assignment stays
+ok   a takeover in a comment of alice's claim, whose pull gets a push as it's kept, is taken back
+ok   and says so
+ok   having neither assigned nor taken anybody off, so a maintainer's assignment stays
+ok   a takeover in a comment of bob's claim, whose pull gets a push as it's kept, is taken back
+ok   and says so
+ok   having neither assigned nor taken anybody off, so a maintainer's assignment stays
+ok   a takeover in a comment of alice's claim, whose pull can't be read as it's kept, is taken back
+ok   and says so
+ok   having neither assigned nor taken anybody off, so a maintainer's assignment stays
+ok   a takeover in a comment of bob's claim, whose pull can't be read as it's kept, is taken back
+ok   and says so
+ok   having neither assigned nor taken anybody off, so a maintainer's assignment stays
+ok   a takeover in a git of alice's claim, whose branch gets a push as it's kept, is taken back
+ok   and says so
+ok   having neither assigned nor taken anybody off, so a maintainer's assignment stays
+ok   a takeover in a git of bob's claim, whose branch gets a push as it's kept, is taken back
+ok   and says so
+ok   having neither assigned nor taken anybody off, so a maintainer's assignment stays
+ok   a takeover in a git of alice's claim, whose branch can't be read as it's kept, is taken back
+ok   and says so
+ok   having neither assigned nor taken anybody off, so a maintainer's assignment stays
+ok   a takeover in a git of bob's claim, whose branch can't be read as it's kept, is taken back
+ok   and says so
+ok   having neither assigned nor taken anybody off, so a maintainer's assignment stays
+ok   a takeover in a comment of alice's claim, whose branch gets a push as it's kept, is taken back
+ok   and says so
+ok   having neither assigned nor taken anybody off, so a maintainer's assignment stays
+ok   a takeover in a comment of bob's claim, whose branch gets a push as it's kept, is taken back
+ok   and says so
+ok   having neither assigned nor taken anybody off, so a maintainer's assignment stays
+ok   a takeover in a comment of alice's claim, whose branch can't be read as it's kept, is taken back
+ok   and says so
+ok   having neither assigned nor taken anybody off, so a maintainer's assignment stays
+ok   a takeover in a comment of bob's claim, whose branch can't be read as it's kept, is taken back
+ok   and says so
+ok   having neither assigned nor taken anybody off, so a maintainer's assignment stays
+ok   a takeover in a git, taken back as b claims again on the same account,
+ok   neither assigns nor takes that account off
+ok   a takeover in a comment, taken back as b claims again on the same account,
+ok   neither assigns nor takes that account off
+ok   a takeover in a git of a claim whose pull has no push since
+ok   is assigned once, and nobody is taken off
+ok   after its last look at b's pushes
+ok   and says so
+ok   a takeover in a git of a claim whose branch has no push since
+ok   is assigned once, and nobody is taken off
+ok   after its last look at b's pushes
+ok   and says so
+ok   a takeover in a git that stands, where GitHub refuses the assignment,
+ok   stays claimed
+ok   and says it isn't assigned
+ok   a takeover in a comment of a claim whose pull has no push since
+ok   is assigned once, and nobody is taken off
+ok   after its last look at b's pushes
+ok   and says so
+ok   a takeover in a comment of a claim whose branch has no push since
+ok   is assigned once, and nobody is taken off
+ok   after its last look at b's pushes
+ok   and says so
+ok   a takeover in a comment that stands, where GitHub refuses the assignment,
+ok   stays claimed
+ok   and says it isn't assigned
+ok   a claim in a git that gives way to another account's in a comment
+ok   which has the issue
+ok   asked for its assignment, and takes nobody off, so a maintainer's assignment stays
+ok   and says why, and how to take it off
+ok   a claim in a comment that gives way to another account's in a git
+ok   which has the issue
+ok   asked for its assignment, and takes nobody off, so a maintainer's assignment stays
+ok   and says why, and how to take it off
+ok   a claim in a comment that gives way to another account's in a comment
+ok   which has the issue
+ok   asked for its assignment, and takes nobody off, so a maintainer's assignment stays
+ok   and says why, and how to take it off
+ok   a claim that keeps giving way until nobody has it
+ok   takes nobody off
+ok   and says why
+ok   a renewal in a git, as its session releases the issue
+ok   is undone
+ok   having neither assigned nor taken anybody off, so a maintainer's assignment stays
+ok   a renewal in a git that stands
+ok   is assigned once, and nobody is taken off
+ok   after it has read its renewal back
+ok   a renewal in a comment, as its session releases the issue
+ok   is undone
+ok   having neither assigned nor taken anybody off, so a maintainer's assignment stays
+ok   a renewal in a comment that stands
+ok   is assigned once, and nobody is taken off
+ok   after it has read its renewal back
+ok   when that push can't be read, status doesn't say the claim lapsed
+ok   but that it's unknown
+ok   and another session is refused it then too
+ok   because b may still be on it
+ok   a pull request without a description is no different
+ok   a pull request that isn't open keeps nothing
+ok   and can't be claimed
+ok   a push to a pull request whose number only ends in the same digit doesn't count
+ok   and isn't read
+ok   a claimed pull request with saved work
+ok   isn't called another pull request for itself
+ok   a push to the pull request itself is live to its status
+ok   which succeeds
+ok   and to claim
+ok   an old push to it has lapsed to its status
+ok   its status fails when that push can't be read
+ok   without saying that the claim lapsed
+ok   and still says how it merges
+ok   claim refuses it then
+ok   its status fails when its claims can't be read
+ok   and says so
+ok   and how it merges
+ok   a closed pull request's claims don't matter
+ok   so nothing is said about them
+ok   a lapsed claim on a pull request, with its own push as the last sign of life
+ok   is the line the same claim gets on an issue
+ok   from its pull request link too
+ok   and with --claim first
+ok   a live one
+ok   without --claim, status on it still says how it merges
+ok   and no line for programs
+ok   when its push can't be read, it fails
+ok   and prints nothing for programs
+ok   when its claims can't be read, it fails
+ok   a closed one is closed
+ok   one nobody claimed is free
+ok   --claim needs an issue or pull request
+ok   a claim that git took is done, though its answer got lost and git can't be read
+ok   and nothing more is written (a claim)
+ok   a renewal that git took is done, though its answer got lost and git can't be read
+ok   and nothing more is written (a renewal)
+ok   a note that git took is done, though its answer got lost and git can't be read
+ok   and nothing more is written (a note)
+ok   a takeover that git took is done, though its answer got lost and git can't be read
+ok   and nothing more is written (a takeover)
+ok   but for telling the holder
+ok   a hand-on that git took is done, though its answer got lost and git can't be read
+ok   and nothing more is written (a hand-on)
+ok   a release that git took is done, though its answer got lost and git can't be read
+ok   and nothing more is written (a release)
+ok   taking a claim back that git took is done, though its answer got lost and git can't be read
+ok   and nothing more is written (taking a claim back)
+ok   in words boxes read
+ok   a claim that git takes at once
+ok   leaves nothing running
+mkdir: /tmp/ouro-waits-gxTw/runs/eaa4fb8c/claims-src/tools/ouro-pr/test/.scratch-8374/tmp: File exists
+ok   a claim when git never answers
+ok   leaves nothing running
+ok   nor any file
+ok   and asks git once to read and once to write, at most
+ok   a first claim, SIGINT at git's call 1: ends there
+ok   and leaves nothing
+ok   with the claim as it was
+ok   a renewal, SIGINT at git's call 1: ends there
+ok   and leaves nothing
+ok   with the claim as it was
+ok   a note, SIGINT at git's call 1: ends there
+ok   and leaves nothing
+ok   with the claim as it was
+ok   a takeover, SIGINT at git's call 1: ends there
+ok   and leaves nothing
+ok   with the claim as it was
+ok   a hand-on, SIGINT at git's call 1: ends there
+ok   and leaves nothing
+ok   with the claim as it was
+ok   a release, SIGINT at git's call 1: ends there
+ok   and leaves nothing
+ok   with the claim as it was
+ok   a worker's first claim, SIGINT at git's call 1: ends there
+ok   and leaves nothing
+ok   with the claim as it was
+ok   a first claim, SIGINT at git's call 2: ends there
+ok   and leaves nothing
+ok   with the claim as it was
+ok   a renewal, SIGINT at git's call 2: ends there
+ok   and leaves nothing
+ok   with the claim as it was
+ok   a note, SIGINT at git's call 2: ends there
+ok   and leaves nothing
+ok   with the claim as it was
+ok   a takeover, SIGINT at git's call 2: ends there
+ok   and leaves nothing
+ok   with the claim as it was
+ok   a hand-on, SIGINT at git's call 2: ends there
+ok   and leaves nothing
+ok   with the claim as it was
+ok   a release, SIGINT at git's call 2: ends there
+ok   and leaves nothing
+ok   with the claim as it was
+ok   a worker's first claim, SIGINT at git's call 2: ends there
+ok   and leaves nothing
+ok   with the claim as it was
+ok   a status, SIGTERM at git's call 1: ends there
+ok   and leaves nothing
+ok   with the claim as it was
+ok   a takeover, SIGHUP at git's call 2: ends there
+ok   and leaves nothing
+ok   with the claim as it was
+ok   a slow read of git gives the answer
+ok   which is right
+ok   and leaves nothing running
+ok   a claim that another push beats once whose steps are all slow
+ok   is kept in git (a claim that another push beats once)
+ok   a renewal whose steps are all slow
+ok   is kept in git (a renewal)
+ok   a takeover whose steps are all slow
+ok   is kept in git (a takeover)
+ok   and its one comment tells the holder
+ok   a hand-on whose steps are all slow
+ok   is kept in git (a hand-on)
+ok   a release whose steps are all slow
+ok   is kept in git (a release)
