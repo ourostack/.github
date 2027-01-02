@@ -1007,7 +1007,6 @@ still_waits() {
 
 # The gh user whose newest claim or takeover is session $1's, from claim_events lines ($2), and the link to it.
 claimant_user() { awk -F'|' -v who="$1" '($1 == "claim" || $1 == "by") && $2 == who { user = $3 } END { print user }' <<<"$2"; }
-last_claim() { awk -F'|' -v who="$1" '($1 == "claim" || $1 == "by") && $2 == who { url = $6 } END { print url }' <<<"$2"; }
 
 # Takes back session $3's claims on issue $2 that came second, given the issue's comments as claim_events lines ($4), so the page shows one owner.
 drop_second_claims() {
@@ -1021,9 +1020,8 @@ drop_second_claims() {
 
 # Takes this run's gh user off issue $2 for session $3. Sessions share GitHub accounts, so this may take off the user of a
 # session that has just claimed the issue. A claim assigns after it's posted, so one posted after the read below assigns
-# itself. One posted before it is seen here, and put back, unless it's the holder in restoring with no claim since judged_claims: it had no assignment.
+# itself. One posted before it is seen here, and put back.
 # A holder that runs claim again in the seconds before the removal assigns without claiming anew, and the same account can't tell that apart.
-restoring=""
 unassign_user() {
   local name=$1 n=$2 session=$3 got events who
   if [ "$dry" = 1 ]; then run gh api --method DELETE "repos/$name/issues/$n/assignees" -f "assignees[]=@me"; return 0; fi
@@ -1033,8 +1031,7 @@ unassign_user() {
   fi
   events=$(claim_events "$name" "$n") || events=""
   IFS='|' read -r _ who _ <<<"$(printf '%s\n' "$events" | claim_status "$(now_epoch)" "$claim_lapse_seconds")"
-  if [ -n "$who" ] && [ "$who" != "$session" ] && [ "$(claimant_user "$who" "$events")" = "$user_login" ] \
-    && { [ "$who" != "$restoring" ] || [ "$(last_claim "$who" "$events")" != "$(last_claim "$who" "$judged_claims")" ]; }; then
+  if [ -n "$who" ] && [ "$who" != "$session" ] && [ "$(claimant_user "$who" "$events")" = "$user_login" ]; then
     say "$who has claimed #$n, so it stays assigned to $user_login."
     gh api --method POST "repos/$name/issues/$n/assignees" -f "assignees[]=$user_login" --silent || say "GitHub didn't assign it again. $who can run gh ouro-pr claim again to finish."
   else
@@ -1650,6 +1647,10 @@ say_assigned() {
 #
 # The assignment is the very next call after the claim. Reading the claim back can take a minute on a busy machine, and a
 # run cut off in it left an issue claimed that looked free to everyone who searches for one (ourostack/desk#3843).
+# A claim over another session's (judged) assigns only once it has stood its last look at that session's pushes (recheck_holder). One taken
+# back then has assigned nothing, so it takes nobody off. Once GitHub lists the account, this run can't tell its own assignment from one
+# somebody else made just before, such as a maintainer's, and taking the account off would delete that one (#1538). A run cut off before it
+# assigns leaves the takeover unassigned, and claiming again assigns it.
 already=""
 post_claim() {
   local name=$1 n=$2 session=$3 round got holder
@@ -1686,14 +1687,18 @@ post_claim() {
             exit 1
           fi
         fi
-        still_theirs "$name" "$n" "$session" "$5" "$6" ;;
+        still_theirs "$name" "$n" "$session" "$5" ;;
       *) late="$late $unsure" ;;
     esac
     mine="$mine $posted $unsure"
     [ "$round" = 1 ] || say "another session claimed #$n too, and both gave way, so this claims it again."
-    assign_user "$name" "$n"
+    [ -n "$judged" ] || assign_user "$name" "$n"
     got=0; confirm_claim "$name" "$n" "$session" "$6" || got=$?
-    if [ "$got" = 0 ]; then recheck_holder "$name" "$n" "$session" "$6"; return 0; fi
+    if [ "$got" = 0 ]; then
+      recheck_holder "$name" "$n" "$session"
+      [ -z "$judged" ] || assign_user "$name" "$n"
+      return 0
+    fi
   done
   say_who_is_left "$name" "$n" "$session" "$6"
 }
@@ -1701,7 +1706,7 @@ post_claim() {
 # Once this run's claim over the session in judged stands on issue $2, reads that session's pushes once more, by the same rules as just
 # before the claim went up, against the claims read then. GitHub can show a push only after that read and before it stores the claim, and
 # later nobody could tell that takeover from one of a quiet claim (#1458). When there is such a push, or the pushes can't be read, session
-# $3's claim is taken back, as release does, and the holder keeps the issue. $4 is who was assigned before.
+# $3's claim is taken back, as release does, and the holder keeps the issue. This run hasn't assigned anybody yet, so the assignees stay as they are.
 recheck_holder() {
   local name=$1 n=$2 session=$3 got=0
   [ -n "$judged" ] && [ -n "$judged_claims" ] && [ -z "$already" ] || return 0
@@ -1713,31 +1718,15 @@ recheck_holder() {
   fi
   if [ "$got" = 5 ]; then
     say "could not read ${judged#*|}'s pushes to #$n again after claiming it, so your claim was taken back, and ${judged#*|} still has it. Run the same command again."
-    unassign_for "$name" "$n" "$session" "$4" stood
     exit 1
   fi
-  still_theirs "$name" "$n" "$session" "your claim was taken back, and ${judged#*|} still has it" "$4" stood
-}
-
-# Takes this run's user off issue $2 after session $3's claim was taken back, unless it was assigned before ($4) or is the holder's in judged too,
-# or GitHub never assigned it for this run (assigned_here).
-# With $5, the claim stood before it was taken back, and the holder had no assignment from it then, so the assignees go back to just what
-# they were: this run's user comes off even when the holder's is the same, or the issue would look taken by nobody who claims it (#1487).
-unassign_for() {
-  local holder_user
-  if [ -n "${5:-}" ]; then
-    if [ -n "$mine" ] && [ -n "$assigned_here" ] && [ -n "$user_login" ] && [[ ",$4," != *",$user_login,"* ]]; then restoring=${judged#*|}; unassign_user "$1" "$2" "$3"; restoring=""; fi
-    return 0
-  fi
-  holder_user=$(claimant_user "${judged#*|}" "$looked")
-  if [ -n "$mine" ] && [ -n "$assigned_here" ] && [ -n "$user_login" ] && [ -n "$holder_user" ] && [ "$holder_user" != "$user_login" ] && [[ ",$4," != *",$user_login,"* ]]; then unassign_user "$1" "$2" "$3"; fi
+  still_theirs "$name" "$n" "$session" "your claim was taken back, and ${judged#*|} still has it"
 }
 
 # Says that the session in judged has been active on issue $2 since this run judged it, so $4, and how session $3 can take it over, and stops this run.
-# $5 is who was assigned before, and $6 is set when this run's claim stood before it was taken back.
+# A claim over the one in judged hasn't assigned anybody by then (post_claim), so there is nobody to take off.
 still_theirs() {
   local name=$1 n=$2 session=$3 holder=${judged#*|}
-  unassign_for "$name" "$n" "$session" "$5" "${6:-}"
   if [ "${judged%%|*}" = lapsed ]; then say "$holder's claim on #$n is live again: it has been active since this run found it lapsed, so $4."
   else say "$holder's worker may have started on #$n since this run looked, so $4."; fi
   say "Coordinate with that session, or, once you know it has stopped, take the issue over: gh ouro-pr claim https://github.com/$name/issues/$n --as $session${handing_out:+ --handing-out} --take-over \"<reason>\" --from $holder"

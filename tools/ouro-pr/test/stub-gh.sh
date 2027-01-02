@@ -160,7 +160,11 @@ case "$*" in
     else jq -Rs '{created_at: "now", updated_at: "now", body: sub("^body="; "")}' "$STUB_DIR/posted" | gh_jq "${@: -1}"; fi ;;
   "api --method DELETE repos/ourostack/example/issues/comments/"*)
     id=${4##*/}; grep -v "#issuecomment-$id\$" "$STUB_DIR/events" >"$STUB_DIR/kept"; mv "$STUB_DIR/kept" "$STUB_DIR/events" ;;
-  "api --method POST repos/ourostack/example/issues/"*"/assignees "*) [ -f "$STUB_DIR/ignore-assignee" ] || echo "bob,alice" ;;
+  # An "on-assign" file is run once inside an assignment, just before GitHub applies it: what somebody else, such as a maintainer, does then.
+  "api --method POST repos/ourostack/example/issues/"*"/assignees "*)
+    # shellcheck disable=SC1091 # a test writes it
+    if [ -f "$STUB_DIR/on-assign" ]; then mv "$STUB_DIR/on-assign" "$STUB_DIR/on-assign-now"; . "$STUB_DIR/on-assign-now"; fi
+    [ -f "$STUB_DIR/ignore-assignee" ] || echo "bob,alice" ;;
   "api --method POST "*) ;;
   "api --method DELETE repos/ourostack/example/issues/"*"/assignees "*)
     [ ! -f "$STUB_DIR/after-unassign" ] || cat "$STUB_DIR/after-unassign" >"$STUB_DIR/events"
