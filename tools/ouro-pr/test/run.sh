@@ -68,7 +68,7 @@ same "a release by a different session does not release" "live|session-a|C1|u1|C
 same "of two claims made together the first stands" "live|session-a|C1|u1|C1" "$({ ev claim session-a alice $B C1 u1; ev claim session-b alice $B C2 u2; } | status $((B+6)) $LAPSE)"
 same "the second claimant releasing leaves the first claim standing" "live|session-a|C1|u1|C1" "$({ ev claim session-a alice $B C1 u1; ev claim session-b bob $((B+5)) C2 u2; ev release session-b bob $((B+6)) R3 u3; } | status $((B+7)) $LAPSE)"
 same "a claim made after the first is two hours old stands, whatever a push says later" "live|session-b|C2|u2|C2" "$({ ev claim session-a alice $B C1 u1; ev claim session-b bob $((B+7800)) C2 u2; ev push "" "" $((B+6600)) P5 pr5; } | status $((B+7801)) $LAPSE)"
-same "a claim that lost never comes back" "live|session-a|C1|u1|P9" "$({ ev claim session-a alice $B C1 u1; ev claim session-b bob $((B+5)) C2 u2; ev push "" "" $((B+9000)) P9 pr9; } | status $((B+9001)) $LAPSE)"
+same "a claim that lost never comes back" "live|session-a|C1|u1|P9" "$({ ev claim session-a alice $B C1 u1; ev claim session-b bob $((B+5)) C2 u2; ev push "" "" $((B+7000)) P9 pr9; } | status $((B+9001)) $LAPSE)"
 same "of two sessions replacing a lapsed claim the first stands" "live|session-b|C2|u2|C2" "$({ ev claim session-a alice $B C1 u1; ev claim session-b bob $((B+7300)) C2 u2; ev claim session-c bob $((B+7301)) C3 u3; } | status $((B+7302)) $LAPSE)"
 same "a takeover replaces a live claim" "live|session-b|C2|u2|C2" "$({ ev claim session-a alice $B C1 u1; ev takeover session-b session-a $((B+5)) C2 u2; ev release session-a alice $((B+6)) R3 u3; } | status $((B+7)) $LAPSE)"
 same "of two takeovers from the same session the first stands" "live|session-b|C2|u2|C2" "$({ ev claim session-a alice $B C1 u1; ev takeover session-b session-a $((B+5)) C2 u2; ev takeover session-c session-a $((B+6)) C3 u3; } | status $((B+7)) $LAPSE)"
@@ -89,7 +89,7 @@ same "a wait written after the claim was replaced takes nothing back" "live|sess
 same "a takeover ends the wait" "live|session-b|C2|u2|C2" "$({ ev claim session-a alice $B C1 u1; ev takeover session-b session-a $((B+90000)) C2 u2; ev waits session-a $B $((B+172800)) W9 u1; } | status $((B+90001)) $LAPSE)"
 same "a release ends it" "" "$({ ev claim session-a alice $B C1 u1; ev release session-a alice $((B+90000)) R2 u2; ev waits session-a $B $((B+172800)) W9 u1; } | status $((B+90001)) $LAPSE)"
 same "a wait in another comment doesn't count" "lapsed|session-a|C1|u1|C1" "$({ ev claim session-a alice $B C1 u1; ev waits session-a $B $((B+172800)) W9 u2; } | status $((B+7201)) $LAPSE)"
-same "a push after the time still counts" "live|session-a|C1|u1|P9" "$({ ev claim session-a alice $B C1 u1; ev waits session-a $B $((B+8000)) W9 u1; ev push "" "" $((B+20000)) P9 pr9; } | status $((B+20001)) $LAPSE)"
+same "a push after the time still counts" "live|session-a|C1|u1|P9" "$({ ev claim session-a alice $B C1 u1; ev waits session-a $B $((B+8000)) W9 u1; ev push "" "" $((B+15200)) P9 pr9; } | status $((B+20001)) $LAPSE)"
 
 # What it suggests to an agent that is about to wait.
 check "it says how to watch" grep -qF 'gh ouro-pr watch o/r#1' <(COPILOT_CLI=1 lib say_watch o/r#1 2>&1)
