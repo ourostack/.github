@@ -103,13 +103,16 @@ The command writes "Waiting for" in front of your words, turns auto-merge off an
 - **The change is right as it is and may merge with any green build behind it,** such as when a test it doesn't touch failed: `gh ouro-pr wait <pr> "#12 to merge, because #12 fixes the test that failed here" --stay-for 12` leaves it in.
 - **It's wrong, needs something merged first, or waits for anything else too:** `--take-out` takes it out.
 
-Say who starts what it needs, the command, and when somebody should look, as `Look again by: 2026-12-26T22:00Z`; without a time it's an hour from now. To change any of that, run it again with `--which <the comment's link>`, which leaves one in the queue there unless you add `--take-out`. Each time you move the time, add a line `Checked: <what you looked at, and why it still isn't there>`. The wait stands through later pushes, and `gh ouro-pr merge` refuses while it does. When it's settled, whoever has the answer ends it, which also merges:
+Say who starts what it needs, the command, and when somebody should look, as `Look again by: 2026-12-26T22:00Z`; without a time it's an hour from now. To change any of that, run it again with `--which <the comment's link>`, which leaves one in the queue there unless you add `--take-out`. Each time you move the time, add a line `Checked: <what you looked at, and why it still isn't there>`. The wait stands through later pushes, and `gh ouro-pr merge` refuses while it does. When nothing is in the way any more, whoever has the answer ends it. If the answer is no, rewrite the wait with `--which` to say what is in the way now. The second of these merges nothing, such as on a draft:
 
 ```bash
 gh ouro-pr merge <pr> --done-waiting "<what came of it>"
+gh ouro-pr end-wait <pr> "<what came of it>"
 ```
 
-That works while GitHub refuses new comments from our account, unless somebody typed or changed the wait by hand. If somebody changes it meanwhile, nothing merges: read it, then run the command again if that has ended too. With several waits, `gh ouro-pr merge <pr>` lists the command for each.
+On an issue, give `end-wait` the link of the waiting comment, if that opens with "Blocked" or "Waiting for" and is from your account. A later comment that says it's over leaves the issue held.
+
+Both work while GitHub refuses new comments, unless somebody typed the wait by hand. If somebody changes it meanwhile, it stands: read it, then run the command again if that has ended too. With several waits, `gh ouro-pr merge <pr>` lists the command for each.
 
 Only wait for what can happen before this pull request merges. A wait for a release made after the merge can never end. Put that test on the issue, and start a sentence of the description with `Relates to #n`, not `Fixes #n`, so the issue doesn't close before anyone has tried the change. Then end the wait. Where [`see-it-working`](../tools/see-it-working/README.md) runs, somebody is asked to try it. Elsewhere, say on the issue who will.
 

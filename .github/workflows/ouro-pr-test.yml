@@ -51,7 +51,7 @@ jobs:
       - run: bash tools/ouro-pr/test/${{ matrix.script }}.sh
         shell: bash
       - if: matrix.script == 'claims' # the shorter of the two Mac jobs
-        run: bash tools/ouro-pr/test/wait.sh
+        run: bash tools/ouro-pr/test/wait.sh && bash tools/ouro-pr/test/end-wait.sh
 
   # Agents run these on Macs, with their bash 3.2 and BSD tools. Everyone's merges wait for the same few Macs
   # (#922), so a Mac is asked for only once Linux has passed, and on main only the newest waiting push gets one.
