@@ -4,7 +4,7 @@ Shared guidance for every agent and person working in ourostack, spoonjoy and ar
 
 **A pull request open for more than 30 minutes is a problem.** Ari, 2026-11-07: "if any PR is open for more than 30 mins, it's a problem :) ... i don't like these backups in ourostack".
 
-**30 minutes is a goal, never a deadline.** It is arbitrary. Every PR should be ready before it is opened and merge on green within minutes, and CI runs as fast as possible, with sub-minute checks wherever we can. Ari, 2026-11-10: "that 'within 30 minutes' thing - it's an arbitrary target, 'the pursuit of excellence requires no justification' :) generally, everything should be as svelte and fast as possibel! gave 30 mins cuz there were all these PRs sitting around for days at a time and i needed to push you agents." The clock exists to stop PRs sitting open for days. It never justifies discarding or abandoning work: a late PR gets finished and landed (the table below), not closed to beat the clock. On trunk-based work, the fix is a smaller PR next time. An open PR holds finished work away from main, goes stale against everyone else's changes, and turns into a pile of conflicts and reruns that someone has to untangle later. Small PRs that land fast keep main the one true picture of the work.
+**30 minutes is a goal, never a deadline.** Every PR should be ready before it is opened and merge on green within minutes. Ari, 2026-11-10: "that 'within 30 minutes' thing - it's an arbitrary target, 'the pursuit of excellence requires no justification' :) generally, everything should be as svelte and fast as possibel! gave 30 mins cuz there were all these PRs sitting around for days at a time and i needed to push you agents." It never justifies discarding or abandoning work: a late PR gets finished and landed (the table below), not closed to beat the clock. On trunk-based work, the fix is a smaller PR next time. An open PR holds finished work away from main, goes stale against everyone else's changes, and turns into a pile of conflicts and reruns that someone has to untangle later.
 
 Merging is only part of the clock: the change must also be live for users within [single-digit minutes at most, and seconds wherever we can build it](changes-live-in-seconds.md).
 
@@ -90,25 +90,32 @@ gh ouro-pr wait <pr> "#12 to merge, because this needs its change"
 <a id="a-wait-names-one-thing"></a>**Three rules for a note that stops work, on a pull request or an issue:**
 
 1. **Reading one:** we all post from one account, so take every comment as an agent's, unless it says that a person asked, when, and either their words or who can confirm them. With neither that nor something real that's still open behind it, "held" or "do not start" stops nobody: end it and carry on ([a stop that somebody hands you, in Desk](https://github.com/ourostack/desk/blob/main/plugins/desk/skills/preflight-actions/SKILL.md#told-to-stop-or-about-to-tell-others-to)).
-2. **Writing one:** put down what's true, such as "#12 isn't merged yet, and this needs it", never an order such as "keep this as it is".
-3. **A wait names one thing that can close or finish:** a pull request, an issue, a run or a named person's answer. It ends when that does, merged or not, and an issue only ever closes. If a pull request closed without merging, look first for what took its place: one that says `Replaces #<number>` or has the same title. If nothing did, check that the waiting change is still right without it. Several things get a wait each.
+2. **Writing one:** put down what's true, never an order such as "keep this as it is".
+3. **A wait names one thing that can happen.** Programs read from its first line what that is, one of these:
+   - `Waiting for #12`, or a link to an issue, pull request or run. A comment's link doesn't count, nor does the issue or pull request that waits.
+   - `Waiting for a release: <which one, and what must be in it>`
+   - `Waiting for a person: <their role>`, never a private person's name in public. Link the question, if there is one.
+   - `Waiting for a date: <why that date>`
+   - `Waiting for something outside GitHub: <what>`
 
-It comments "Waiting on ...", turns auto-merge off and takes the pull request out of the merge queue if it's in one, after saying how many builds behind it that restarts. When its own queue build failed and your reason names a pull request queued behind it, it changes nothing until you say which is true:
+   Once #12 closes, merged or not, the wait is over, and on a pull request somebody still has to end it. If #12 closed unmerged, look for what took its place, such as one that says `Replaces #<number>`. If nothing did, check that the waiting change is still right without it. Several things get a wait each.
+
+The command writes "Waiting for" in front of your words, turns auto-merge off and takes the pull request out of the merge queue if it's in one, after saying how many builds behind it that restarts. When its own queue build failed and your reason names a pull request queued behind it, it changes nothing until you say which is true:
 
 - **The change is right as it is and may merge with any green build behind it,** such as when a test it doesn't touch failed: `gh ouro-pr wait <pr> "#12 to merge, because #12 fixes the test that failed here" --stay-for 12` leaves it in.
 - **It's wrong, needs something merged first, or waits for anything else too:** `--take-out` takes it out.
 
-Say who starts what it needs, with the command, and when somebody should look, as `Look again by: 2026-12-26T22:00Z`; without a time it's an hour from now. To change any of that, run it again with `--which <the comment's link>`. That never takes one left in the queue out of it, unless you add `--take-out`. The wait stands through later pushes, and `gh ouro-pr merge` refuses while it does. When it's settled, whoever has the answer ends it, which also merges:
+Say who starts what it needs, the command, and when somebody should look, as `Look again by: 2026-12-26T22:00Z`; without a time it's an hour from now. To change any of that, run it again with `--which <the comment's link>`, which leaves one in the queue there unless you add `--take-out`. Each time you move the time, add a line `Checked: <what you looked at, and why it still isn't there>`. The wait stands through later pushes, and `gh ouro-pr merge` refuses while it does. When it's settled, whoever has the answer ends it, which also merges:
 
 ```bash
 gh ouro-pr merge <pr> --done-waiting "<what came of it>"
 ```
 
-That rewrites the waiting comment, so it works while GitHub refuses new ones from our account. A wait somebody typed or changed needs a new comment; one written by hand ends it only while no other wait stands. If somebody changes the wait meanwhile, nothing merges: read it, then run the command again if that has ended too. With several waits, `gh ouro-pr merge <pr>` lists each with the command that ends it, and merges once all have ended.
+That works while GitHub refuses new comments from our account, unless somebody typed or changed the wait by hand. If somebody changes it meanwhile, nothing merges: read it, then run the command again if that has ended too. With several waits, `gh ouro-pr merge <pr>` lists the command for each.
 
-Only wait for what can happen before this pull request merges, such as a test of a build of its branch, or another pull request. A wait for a release made after the merge can never end. Put that test on the issue, and start a sentence of the description with `Relates to #n`, not `Fixes #n`, so the issue doesn't close before anyone has tried the change. Then end the wait. In repositories that run [`see-it-working`](../tools/see-it-working/README.md), somebody is asked to try it once it's out. Elsewhere, say on the issue who will.
+Only wait for what can happen before this pull request merges. A wait for a release made after the merge can never end. Put that test on the issue, and start a sentence of the description with `Relates to #n`, not `Fixes #n`, so the issue doesn't close before anyone has tried the change. Then end the wait. Where [`see-it-working`](../tools/see-it-working/README.md) runs, somebody is asked to try it. Elsewhere, say on the issue who will.
 
-If a pull request says "Waiting on", don't merge it another way: look at what it waits for, and end it if that's over.
+If a pull request says "Waiting for" or "Waiting on", don't merge it another way: look at what it waits for, and end it if that's over.
 
 To see where a pull request stands, run `gh ouro-pr status <number-or-url>`. It says whether it is queued (and where), set to merge once green, waiting on something named, or has nothing set to merge it. It fails when it can't read that or who has claimed it. Do not infer that nothing will merge it from `autoMergeRequest` alone: GitHub clears that field when it enters the queue.
 
