@@ -2,8 +2,8 @@
 // Live claims that a reader could call free: runs the whole claim tool, the PR clock and Desk's issue poll on a pretend GitHub, and compares each with
 // what was agreed for ouro-gone-workers-1. Reads and writes nothing on GitHub.
 //   node live-claims.mjs <checkout of ourostack/.github> <checkout of ourostack/desk>
-// PASS, and exit 0, only when all 74 are right in all three: the 25 agreed cases, x1 to x5, y1 to y3, z1, w1 to w6, u1 to u4, t1, r1, r2, s1 to s5, k1 to k5, m1 to m4 and e1 to e13, each with its claim in a comment
-// and in git, so 148 lines. PASS also requires every answer-with-a-gap case below: comments, comment edits, pushes, open and closed pull requests,
+// PASS, and exit 0, only when all 76 are right in all three: the 25 agreed cases, x1 to x5, y1 to y3, z1, w1 to w6, u1 to u4, t1, r1, r2, s1 to s5, k1 to k5, m1 to m4, e1 to e13 and v1/v2, each with its claim in a comment
+// and in git, so 152 lines. PASS also requires every answer-with-a-gap case below: comments, comment edits, pushes, open and closed pull requests,
 // a named pull request, the timeline, a pull request's earlier texts, a named issue's state, the default branch and a claim's commits. Seven forms of
 // gap per case: an error, no answer, null, missing fields, a cut-off list, no dates, and empty entries. A reader that never makes that read proves nothing about its gap.
 // It runs `status --claim`, not `claim` itself: what only a claim or a takeover asks GitHub isn't covered. Other new shapes are printed apart. "the pretend gh wasn't ready for" is a gap in this script. WHY=1 says what Desk couldn't tell.
@@ -115,11 +115,11 @@ const trial=[
  {name:"u3: the same, over two hours after its time",base:OLD,now:421,noteEdits:[[200,old("the author.",300)]],want:"lapsed"},
  {name:"u4: the same wait first written after the start brings nothing back",base:OLD,now:400,noteEdits:[[365,old("a date: the offer opens then",600)+"\nChecked: not open yet"]],want:"lapsed"},
  {name:"t1: u2 and w1 together: written after it ran out, then an unrelated edit after the start",base:OLD,now:415,noteEdits:[[200,old("the author.",300)],[370,old("the author.",300)+"\n\nBranch: x"]],want:"live"},
- {name:"v1: claimed again after it ran out, then a wait for something else without Checked, which is a new wait and needs none",base:NEW,now:400,note:fresh("a date: the offer opens then",100),comments:[{at:200,body:claim,edits:[{at:210,body:claim+fresh("a release: the next one",600)}]}],want:"live"},
+ {name:"v1: claimed again after it ran out, then a wait for something else without Checked, which needs a new Checked line and does not count without it",base:NEW,now:400,note:fresh("a date: the offer opens then",100),comments:[{at:200,body:claim,edits:[{at:210,body:claim+fresh("a release: the next one",600)}]}],want:"lapsed"},
  {name:"v2: the same with Checked, which does",base:NEW,now:400,note:fresh("a date: the offer opens then",100),comments:[{at:200,body:claim,edits:[{at:210,body:claim+fresh("a release: the next one",600)+"\nChecked: the offer opened, the release isn't out"}]}],want:"live"},
  {name:"y4: the link is put in only after the claim ran out, to a branch pushed while it stood",now:200,noteEdits:[[130,link("a")]],pushes:{a:[90]},want:"live"},
  {name:"y5: a link that stood before the claim was made, edited out since",now:200,comments:[{at:-30,body:"On"+link("a"),edits:[{at:115,body:"Gone."}]}],pushes:{a:[110]},want:"lapsed"},
-].map((k)=>({...k,trial:/^(y[45]|v[12]):/.test(k.name)}));
+].map((k)=>({...k,trial:/^y[45]:/.test(k.name)}));
 // A time is read by all three in each way that Desk read it before: a T or a space, and after a space also " UTC" for the Z.
 const letGo={at:20,body:"Released by peer\n\n<!-- ouro-claim-release: peer -->"},due=/(\d{4}-\d\d-\d\d)T(\d\d:\d\d)Z/g,spaced=(text)=>text.replace(due,"$1 $2Z"),utc=(text)=>text.replace(due,"$1 $2 UTC"),offer="a date: the offer opens then";
 const settled=[
@@ -198,7 +198,7 @@ for(const [i,k] of cases.entries()){const w=worldsOf[i],g={tool:toolSaid[i],cloc
   if(k.gap)for(const r of Object.keys(g))if(!["live","lapsed","free","offered"].includes(g[r])&&!g[r].startsWith("ERROR"))g[r]="unknown";
  const bad=Object.keys(g).filter((r)=>g[r]!==e[r]),c=count[k.trial?"trial":"gate"];c[0]++;c[1]+=bad.length>0;c[2]+=bad.some((r)=>["live","held","unknown"].includes(e[r])&&["lapsed","free","offered"].includes(g[r]));
  console.log((bad.length?"WRONG ":"ok    ")+k.name+" -> "+k.want+(bad.length?"   "+bad.map((r)=>`${r}: ${g[r]}`).join(", "):""))}
-for(const [n,[all,wrong,free]] of Object.entries(count))console.log(`${n==="gate"?"THE 74, twice each":n==="broke"?"answers with a gap":"new shapes, apart"}: ${all-wrong} of ${all} right, ${free} live claims called free`);
+for(const [n,[all,wrong,free]] of Object.entries(count))console.log(`${n==="gate"?"THE 76, twice each":n==="broke"?"answers with a gap":"new shapes, apart"}: ${all-wrong} of ${all} right, ${free} live claims called free`);
 console.log(`seconds: the claim tool ${Math.round(toolTook/1000)}, the other two ${Math.round((Date.now()-began-toolTook)/1000)}`);// The start stands in three places, and they have to agree. The page says it in words.
 const read=(at)=>readFileSync(at,"utf8"),epoch=/^waits_strict_from=(\d+)/m.exec(read(join(tools,"tools/ouro-pr/ouro-pr.sh")))?.[1],iso3=(text)=>/STRICT_FROM = Date\.parse\("([^"]+)"\)/.exec(text)?.[1];
 const starts={"ouro-pr.sh":epoch?new Date(epoch*1e3).toISOString():"none","red-owner.mjs":iso3(read(join(tools,"tools/pr-clock/red-owner.mjs")))??"none","Desk's issue-claims.js":iso3(read(join(deskAt,"plugins/desk/mcp/src/runtime/issue-claims.js")))??"none"};
