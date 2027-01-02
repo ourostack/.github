@@ -124,6 +124,33 @@ test("a dropped pull request nobody has is claimed, tried, pushed on its own bra
   assert.ok(wrote[0].includes(`<!-- ouro-settled: ${settled} -->`), "and what the script made");
 });
 
+test("one the script settled that conflicts again is free at once, because nobody is behind that push", () => {
+  const made = "c".repeat(40), keeper = { login: "ouro-merge-keeper" };
+  const note = { author: keeper, createdAt: ago(0.5), body: `Settled.\n\n<!-- ouro-settled: ${made} -->` };
+  const free = (more, head = made) => mayTryToSettle(pull(head, { comments: { totalCount: 1, nodes: [note] }, commits: { nodes: [{ commit: { oid: head, committedDate: ago(0.6) } }] }, forcePushed: { nodes: [{ createdAt: ago(0.5) }] }, ...more }), now);
+  assert.equal(free(), true);
+  assert.equal(free({}, "d".repeat(40)), false, "somebody pushed since");
+  assert.equal(free({ comments: { totalCount: 0, nodes: [] } }), false, "the push wasn't the script's");
+  assert.equal(free({ lastArmed: { nodes: [{ createdAt: ago(0.3), actor: { login: "somebody" } }] } }), false, "somebody turned auto-merge on since");
+  // A worker who turned it on and left is still gone after the script's push.
+  const said = (body, hours) => ({ author: { login: "somebody" }, authorAssociation: "MEMBER", body, createdAt: ago(hours) });
+  const left = [said("Claimed by lane-a: building this now.\n\n<!-- ouro-claim: lane-a -->", 0.9), said("Released by lane-a: pushed.\n\n<!-- ouro-claim-release: lane-a -->", 0.7)];
+  assert.equal(free({ comments: { totalCount: 3, nodes: [...left, note] }, lastArmed: { nodes: [{ createdAt: ago(0.8), actor: { login: "somebody" } }] } }), true);
+});
+
+test("one that GitHub isn't sure of is tried when git finds a conflict, and left when it doesn't", () => {
+  const unknown = { mergeable: "UNKNOWN" };
+  const at = setUp(apart);
+  const { picked, said } = look(at, pull(at.head, unknown));
+  assert.deepEqual(picked.map((pr) => pr.head), [at.head]);
+  assert.match(said, /^1 are out .*, if the 1 that GitHub isn't sure of do conflict$/m);
+  const clean = setUp({ start: { "engine/a.rs": "1\n", "engine/b.rs": "1\n" }, main: { "engine/a.rs": "2\n" }, pr: { "engine/b.rs": "2\n" } });
+  const left = look(clean, pull(clean.head, unknown));
+  assert.deepEqual(left.picked, []);
+  assert.match(left.said, /#7: it has no conflict/);
+  assert.match(look(at, pull(at.head, { ...unknown, isInMergeQueue: true })).said, /^0 are out/m, "a queued one is left alone");
+});
+
 test("one that main has moved against while it was tested isn't pushed, and is tried once more", () => {
   const after = (path, text) => {
     const at = setUp(apart);
@@ -173,13 +200,14 @@ test("one the queue can't replay, though it merges, becomes one commit, and is o
   const told = { mergeable: "MERGEABLE", comments: { totalCount: 1, nodes: [{ author: { login: "ouro-merge-keeper" }, createdAt: ago(0.1), body: `It can't.\n\n<!-- ourostack:rearm-merges:replay:${at.head} -->` }] } };
   const { picked } = look(at, pull(at.head, told));
   assert.equal(picked.length, 1);
+  assert.equal(look(at, pull(at.head, { ...told, mergeable: "UNKNOWN" })).picked.length, 1, "also while GitHub isn't sure of it");
   const settled = make(at.repo, picked[0], { settle });
   assert.equal(at.repo.must(["show", `${settled}:engine/a.rs`, `${settled}:engine/b.rs`]), "2\n2");
   assert.equal(at.repo.must(["rev-list", "--count", `${at.base}..${settled}`]), "1");
 
   const fits = setUp({ start: { "engine/a.rs": "1\n", "engine/b.rs": "1\n" }, main: { "engine/c.rs": "2\n" }, pr: [{ "engine/a.rs": "3\n" }, { "engine/b.rs": "2\n" }] });
   const was = (head) => ({ ...told, comments: { totalCount: 1, nodes: [{ ...told.comments.nodes[0], body: `<!-- ourostack:rearm-merges:replay:${head} -->` }] } });
-  assert.match(look(fits, pull(fits.head, was(fits.head))).said, /the queue can replay it now/);
+  for (const mergeable of ["MERGEABLE", "UNKNOWN"]) assert.match(look(fits, pull(fits.head, { ...was(fits.head), mergeable })).said, /the queue can replay it now/);
 
   const offer = (more) => {
     const wrote = [];
@@ -283,7 +311,7 @@ test("one just pushed is tried once its worker has released it, and not again af
   assert.equal(tried().picked.length, 1);
   say(releaseText(at.head, "no 2", "it doesn't compile."));
   assert.match(tried().said, /a script tried it and couldn't/);
-  // The script's own push is a touch too, and only its own release follows that.
+  // A push after that is somebody's, and the script's own release doesn't say they left.
   const pushed = { ...pr, forcePushed: { nodes: [{ createdAt: new Date(Date.now() + 2_000).toISOString() }] } };
   assert.match(look(at, pushed, { now: Date.now() + 5_000 }).said, /^0 are out/);
 });

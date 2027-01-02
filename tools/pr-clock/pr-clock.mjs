@@ -225,8 +225,8 @@ export function late(prs, now) {
 // merged 01:47Z next day), so the commit date alone reported a merging queue as stalled for 8h 20m.
 const landedAt = (commit) => (commit.associatedPullRequests?.nodes ?? []).map((p) => p.mergedAt).filter(Boolean).sort()[0] ?? commit.committedDate;
 
-// Default branches red now, by tools/red-main's rule: a workflow failed on a push to it and hasn't passed on it since,
-// whatever started the pass. `red` is what redNow gives for the branch.
+// Default branches red now, by tools/red-main's rule: a job failed on a push to it, its retry included, and hasn't passed on
+// it since, however those runs ended and whatever started the pass. `red` is what redNow gives for the branch.
 export function redMains(mains, now) {
   return mains
     .filter((main) => main.red?.length)
@@ -561,7 +561,7 @@ export async function readRestOfChecks(full, commit, run) {
   }
 }
 
-export async function fetchState(repoList, run = async (query) => (await gh("/graphql", { method: "POST", body: { query } })).data, rules = gh, now = new Date().toISOString()) {
+export async function fetchState(repoList, run = async (query) => (await gh("/graphql", { method: "POST", body: { query } })).data, rules = gh, now = new Date().toISOString(), jobs = async (query, variables) => (await gh("/graphql", { method: "POST", body: { query, variables } })).data) {
   const repos = repoList ?? (await listRepos());
   // An empty list means the token could not read the owners, never that all is clear.
   if (!repos.length) throw new Error(`no repositories readable under ${OWNERS.join(", ")}`);
@@ -621,7 +621,7 @@ export async function fetchState(repoList, run = async (query) => (await gh("/gr
   // A repository it cannot read could hold a late PR: fail loudly rather than say all clear.
   if (unread.length) throw new Error(`could not read ${unread.length} of ${repos.length} repositories: ${unread.join(", ")}`);
   for (const pr of prs.filter((p) => minutesBetween(p.createdAt, now) >= LIMIT_MIN)) await readRestOfChecks(pr.repository.nameWithOwner, pr.commits?.nodes?.[0]?.commit, run);
-  await Promise.all(mains.map(async (main) => { main.red = await redNow(main.repository.nameWithOwner, main.name, rules); }));
+  await Promise.all(mains.map(async (main) => { main.red = await redNow(main.repository.nameWithOwner, main.name, rules, jobs); }));
   await explainRemovals(prs, stalls, now, run, rules);
   await findOwners(redMains(mains.filter((m) => !m.repository.isPrivate), now).map((r) => r.main), prs, now, run, rules);
   console.error(`read ${repos.length} repositories, ${prs.length} open PRs, ${mains.length} default branches`);
