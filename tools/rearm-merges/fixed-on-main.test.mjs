@@ -22,6 +22,8 @@ const landed = (at, runs, headRuns = []) => ({ oid: `${++oid}`, committedDate: a
 const FIXED = [landed(ago(60), [["SUCCESS", ago(55)]]), landed(ago(200), [["FAILURE", ago(195)]])];
 // Main never failed it where anybody can see.
 const STEADY = [landed(ago(60), [["SUCCESS", ago(55)]])];
+// Main doesn't run it itself, so nobody can see whether main failed it.
+const UNSEEN = [landed(ago(60), [], [["SUCCESS", ago(65)]])];
 const note = (tries, minutes, { login = "ouro-merge-keeper", ...rest } = {}) => {
   const all = typeof tries === "number" ? { Tests: tries } : tries;
   return { id: "note", author: { login }, body: `Text.\n\n${retryMarker({ outcome: "updated", commit: AUTHOR, from: AUTHOR, at: NOW - minutes * 60_000, checks: Object.keys(all), tries: all, before: {}, ...rest })}` };
@@ -35,7 +37,7 @@ const pageOf = (commits, after) => {
 };
 
 // A pull request that failed "Tests" three hours ago; main was fixed an hour ago and passes it.
-function world({ prs = [{}], main = FIXED, beforeUpdate = () => {}, others = {}, going = [], onCommit = {}, files = [], versions = {}, now = NOW, fail = () => {}, readLog = () => "", diff = "" } = {}) {
+function world({ prs = [{}], main = FIXED, beforeUpdate = () => {}, others = {}, going = [], onCommit = {}, files = [], versions = {}, now = NOW, fail = () => {}, unread = Infinity, readLog = () => "", diff = "" } = {}) {
   const calls = [];
   const lines = [];
   const make = ({ checks = [["Tests", "FAILURE", ago(180), ago(170)]], comments = [], commits = [authors(AUTHOR)], pushed = ago(180), ...rest }, i) => ({
@@ -77,6 +79,7 @@ function world({ prs = [{}], main = FIXED, beforeUpdate = () => {}, others = {},
       return { search: { pageInfo: { hasNextPage: false }, nodes: open.map((it) => ({ ...it, commits: { nodes: [{ commit: { ...it.commits_.at(-1), statusCheckRollup: { state: state(it) } } }] } })) } };
     }
     if (query.includes("history(")) clock += 6_000;
+    if (query.includes("history(") && Number(vars.after ?? 0) >= unread) return { repository: { ref: null } };
     if (query.includes("history(")) return { repository: { ref: { target: { history: pageOf(others[vars.check] ?? main, vars.after) } } } };
     if (query.includes("object(oid")) return { repository: { object: suites(onCommit[vars.oid]?.[vars.check] ?? []) } };
     if (query.includes("commits(last:5)")) return { node: { commits: { nodes: nodes(pr) } } };
@@ -261,7 +264,7 @@ test("a required check that's still running gets to finish, unless it never will
 });
 
 test("one that keeps failing waits 3 hours for its second run and 12 for its third, and a push starts the count again", () => {
-  const tried = (tries, minutes, commits = UPDATED) => world({ prs: [{ commits, comments: [note(tries, minutes)] }], main: STEADY });
+  const tried = (tries, minutes, commits = UPDATED) => world({ prs: [{ commits, comments: [note(tries, minutes)] }], main: UNSEEN });
   assert.deepEqual(tried(1, 175).names, []);
   const second = tried(1, 185);
   assert.deepEqual(second.names, RAN_AGAIN);
@@ -272,6 +275,63 @@ test("one that keeps failing waits 3 hours for its second run and 12 for its thi
   assert.deepEqual(world({ prs: [{ commits: UPDATED, comments: [note(1, 10, { login: "somebody" })] }] }).names, RAN, "anybody can write the marker");
 });
 
+test("a check that failed again in its new run gets no more while main never failed it, and somebody is asked once to read it (ouro-ui#7803, #1461)", () => {
+  const PUSHED = sha("c");
+  const pushed = [...UPDATED, authors(PUSHED)];
+  const red = ({ main = STEADY, commits = UPDATED, tries = 1, minutes = 60, pr = {}, ...rest } = {}) => world({ prs: [{ commits, comments: [note(tries, minutes)], ...pr }], main, ...rest });
+  const ASKED = ["addComment"];
+  const stopped = red();
+  assert.deepEqual(stopped.names, ASKED);
+  assert.ok(stopped.calls[0][1].b.includes(`so the cause is probably in this change:** [\`Tests\`](${FAILED_JOB})`), stopped.calls[0][1].b);
+  assert.equal(retryNote(stopped.open[0]).tries.Tests, 1, "it isn't taken for a run");
+  assert.deepEqual(stopped.again(NOW + 10 * 60_000).names, []);
+  assert.deepEqual(stopped.again(NOW + 72 * 3_600_000).names, [], "however long it stands");
+  assert.deepEqual(red({ commits: pushed }).names, ASKED, "a push that fails it too");
+
+  const other = red({ commits: pushed, pr: { comments: [note(1, 300), note(1, 200, { outcome: "failed", why: "x" })] } });
+  assert.deepEqual(other.names, ASKED, "a later try that GitHub refused doesn't hide that run");
+  const passedOne = red({ commits: pushed, tries: { Tests: 1, Lint: 1 }, pr: { checks: [["Tests", "FAILURE", ago(180), ago(170)], ["Lint", "FAILURE", ago(180), ago(170)]] }, onCommit: { [MERGE]: { Lint: [["SUCCESS", ago(190)]] } } });
+  assert.deepEqual(passedOne.names, ASKED);
+  assert.doesNotMatch(passedOne.calls[0][1].b, /Lint/, "it names only what failed again");
+
+  // A failure by chance gets the first new run, and so does one that passed since.
+  assert.deepEqual(world({ main: STEADY }).names, RAN);
+  assert.deepEqual(red({ commits: pushed, onCommit: { [MERGE]: { Tests: [["SUCCESS", ago(190)]] } } }).names, RAN_AGAIN);
+  assert.deepEqual(red({ commits: [...pushed, authors(sha("e"))], onCommit: { [PUSHED]: { Tests: [["SUCCESS", ago(190)]] } } }).names, RAN_AGAIN);
+  assert.deepEqual(red({ tries: { Lint: 1 } }).names, RAN_AGAIN, "another check failed again, not this one");
+
+  // No run that came back is on the branch.
+  assert.deepEqual(red({ commits: [authors(PUSHED)] }).names, RAN_AGAIN, "it was rebased");
+  assert.deepEqual(red({ commits: [authors(AUTHOR), authors(PUSHED)] }).names, RAN_AGAIN, "the update never went through");
+  let refuse = true;
+  const refused = world({ main: STEADY, fail: (name) => { if (refuse && name === "updatePullRequestBranch") throw new Error("refusing to allow a GitHub App to create or update workflow `.github/workflows/ci.yml` without `workflows` permission"); } });
+  refuse = false;
+  assert.ok(refused.again(NOW + 200 * 60_000).names.includes("updatePullRequestBranch"), "GitHub refused it");
+
+  // Main failed it.
+  assert.deepEqual(red({ main: FIXED, minutes: 185 }).names, RAN_AGAIN);
+  assert.deepEqual(red({ main: FIXED, commits: pushed }).names, RAN_AGAIN);
+  const two = { checks: [["Tests", "FAILURE", ago(180), ago(170)], ["Lint", "FAILURE", ago(180), ago(170)]] };
+  assert.deepEqual(red({ pr: two, others: { Lint: FIXED }, minutes: 185 }).names, RAN_AGAIN, "or the other one");
+  assert.deepEqual(red({ pr: two }).names, ASKED);
+  const meanwhile = [landed(ago(60), [["SUCCESS", ago(55)]]), landed(ago(175), [["SUCCESS", ago(174)]]), landed(ago(190), [["FAILURE", ago(185)]])];
+  assert.deepEqual(red({ main: meanwhile, minutes: 185, pr: { checks: [["Tests", "FAILURE", ago(150), ago(145)]] } }).names, RAN_AGAIN, "it says only when it ended, after main's fix (a status)");
+  const before = [landed(ago(60), [["SUCCESS", ago(55)]]), landed(ago(190), [["SUCCESS", ago(185)]]), landed(ago(400), [["FAILURE", ago(395)]])];
+  assert.deepEqual(red({ main: before }).names, ASKED, "its last run already had that fix");
+
+  // Nobody can tell whether main failed it.
+  assert.deepEqual(red({ main: UNSEEN, minutes: 185 }).names, RAN_AGAIN);
+  const long = Array.from({ length: 30 }, (_, i) => landed(ago(20 + i), [["SUCCESS", ago(15 + i)]]));
+  assert.deepEqual(red({ main: long }).names, ASKED);
+  assert.deepEqual(red({ main: long, unread: 20, minutes: 185 }).names, RAN_AGAIN, "GitHub gave only a part of main's history");
+
+  // A failing test that the push adds is named, as on a first failure.
+  const readLog = logs([xctest("testOld", "passed"), xctest("testNew", "failed")].join("\n"), xctest("testOld", "passed"));
+  const added = red({ commits: pushed, readLog, diff: NEW });
+  assert.match(added.calls[0][1].b, /failed a test that it adds itself/);
+  assert.deepEqual([added.names, added.again(NOW + 10 * 60_000).names], [ASKED, []]);
+});
+
 test("the next run doesn't wait when main broke and was fixed since the last one", () => {
   const tried = (tries, main) => world({ prs: [{ commits: UPDATED, comments: [note(tries, 60)], checks: [["Tests", "FAILURE", ago(60), ago(50)]] }], main });
   const fixed = [landed(ago(20), [["SUCCESS", ago(15)]]), landed(ago(70), [["FAILURE", ago(65)]])];
@@ -280,7 +340,7 @@ test("the next run doesn't wait when main broke and was fixed since the last one
     assert.deepEqual(it.names, RAN_AGAIN);
     assert.deepEqual(retryNote(it.open[0]).tries, { Tests: tries + 1 });
   }
-  assert.deepEqual(tried(1, [landed(ago(20), [["SUCCESS", ago(15)]]), landed(ago(70), [["SUCCESS", ago(65)]])]).names, [], "main never failed it");
+  assert.deepEqual(tried(1, [landed(ago(20), [["SUCCESS", ago(15)]]), landed(ago(70), [["SUCCESS", ago(65)]])]).names, ["addComment"], "main never failed it, so somebody is asked instead");
 });
 
 test("a check that was only skipped in a run keeps its count", () => {
@@ -303,7 +363,7 @@ test("one that changed after it was read is left alone, and the keeper's own mer
 test("an update GitHub keeps refusing is reported once, truthfully, and counted once it's accepted", () => {
   for (const comments of [[], [note(1, 200)]]) {
     let says = "Repository rule violations found";
-    const it = world({ prs: [{ commits: UPDATED, comments }], main: STEADY, fail: (name) => { if (says && name === "updatePullRequestBranch") throw new Error(says); } });
+    const it = world({ prs: [{ commits: UPDATED, comments }], main: UNSEEN, fail: (name) => { if (says && name === "updatePullRequestBranch") throw new Error(says); } });
     const about = () => it.open[0].comments.nodes.filter((c) => c.body.includes(says));
     assert.deepEqual([it.names.filter((name) => name === "addComment").length, it.failed], [comments.length ? 1 : 2, 1]);
     assert.equal(about().length, 1);
@@ -326,7 +386,7 @@ test("an update GitHub keeps refusing is reported once, truthfully, and counted 
   for (const comments of [[], [note(1, 200)]]) {
     const refusal = "Repository rule violations found";
     let says = "HTTP 502";
-    const it = world({ prs: [{ commits: UPDATED, comments }], main: STEADY, fail: (name) => { if (says && name === "updatePullRequestBranch") throw new Error(says); } });
+    const it = world({ prs: [{ commits: UPDATED, comments }], main: UNSEEN, fail: (name) => { if (says && name === "updatePullRequestBranch") throw new Error(says); } });
     const count = (text) => it.open[0].comments.nodes.filter((c) => c.body.includes(text)).length;
     let failed = it.failed;
     [refusal, "HTTP 502", refusal, "HTTP 502", "HTTP 502", refusal].forEach((next, i) => {
@@ -362,7 +422,7 @@ test("an update GitHub keeps refusing is reported once, truthfully, and counted 
     const slow = world({ main: STEADY, fail: (name, vars, done) => { if (name === "updatePullRequestBranch") { late = done; throw new Error("HTTP 502"); } } });
     assert.deepEqual([slow.names, slow.failed], [RAN, 0]);
     if (merged) late();
-    assert.deepEqual(slow.again(NOW + 10 * 60_000).names, merged ? [] : RAN_AGAIN);
+    assert.deepEqual(slow.again(NOW + 10 * 60_000).names, merged ? ["addComment"] : RAN_AGAIN);
     assert.deepEqual(retryNote(slow.open[0]).tries, { Tests: 1 });
   }
 });
@@ -375,7 +435,7 @@ test("a new failure doesn't wait for runs that cured an earlier one", () => {
   // The keeper has merged main in again since, and Tests failed there.
   const later = { commits: [...UPDATED, merge(sha("c"), MERGE)], comments: [note(2, 100)] };
   assert.deepEqual(world({ prs: [later], main: STEADY, onCommit: { [MERGE]: { Tests: [["SUCCESS", ago(90)]] } } }).names, RAN_AGAIN, "it passed on the new run");
-  assert.deepEqual(world({ prs: [later], main: STEADY, onCommit: { [MERGE]: { Tests: [["FAILURE", ago(90)]] } } }).names, [], "it never passed");
+  assert.deepEqual(world({ prs: [later], main: STEADY, onCommit: { [MERGE]: { Tests: [["FAILURE", ago(90)]] } } }).names, ["addComment"], "it never passed");
 });
 
 test("every update is counted once and explained, whatever fails on the way", () => {

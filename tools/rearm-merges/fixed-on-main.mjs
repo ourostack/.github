@@ -4,9 +4,13 @@
 // main in when every required check that failed has since passed on a main the pull request wasn't tested with.
 //
 // A pass on a newer main doesn't prove the fault is fixed: a test that fails by chance passes there too, and so does one that this
-// pull request breaks. So a failed check gets one new run at first, and another only after 3 hours, then 12, then 48 and so on,
-// counted again from the start once it passes or the author pushes. A real failure costs one extra run in its first hours and few
-// after that. When main itself fails the check and is fixed again, the next run doesn't wait.
+// pull request breaks. So a failed check gets one new run at first. If it fails again there, and main itself hasn't failed it since the
+// main it was tested with, there are no more, also after a push, and a comment on each commit that fails asks somebody to read it: a run
+// hides the failure behind checks that are still going, so nobody comes. Of the runs from 31 December 2026 to 2 January 2027 for a check main hadn't failed, 32 of
+// the 87 first ones passed, and 7 of the 64 that came after one had failed (#1461).
+//
+// Where main did fail it, or doesn't run it, the next run comes after 3 hours, then 12, then 48 and so on, counted again from the start
+// once it passes or the author pushes. When main fails the check and is fixed again after the last run, the next doesn't wait.
 //
 // A failed test that the pull request adds and main's passing job doesn't have can't be fixed by main. Its check gets no run, because
 // an unreliable test could pass by luck and then fail on main (#1321), and its owner is told which test it is. That's known only when
@@ -30,7 +34,7 @@ import {
   ALREADY_CURRENT, HEAD_MOVED, HOLD_LABEL, NO_WORKFLOW_SCOPE, ORG, QUOTA_OUT, TRANSIENT,
   errorText, failedRuns, gql, isUnfinished, isUpdate, isUrgent, label, main, passedRuns, rest, unfinishedRuns, withRequiredContexts,
 } from "./rearm-merges.mjs";
-import { RETRIERS, isExtraRun, isOurMerge, isRetryCommit, retryMarker, retryNote } from "./retry-note.mjs";
+import { RETRIERS, isExtraRun, isOurMerge, isRetryCommit, retryMarker, retryNote, retryNotes } from "./retry-note.mjs";
 
 const MINUTE = 60 * 1000;
 const HOUR = 60 * MINUTE;
@@ -143,6 +147,7 @@ function mainReader(now, look) {
     const key = `${repo} ${base} ${check}`;
     if (!known.has(key)) known.set(key, { pages: [], merged: new Map() });
     const { pages, merged } = known.get(key);
+    let unread = false;
     const [owner, name] = repo.split("/");
     const ask = (query, after) => {
       if (look.clock() > look.until) throw new NeedsLongerLook();
@@ -153,7 +158,8 @@ function mainReader(now, look) {
       if (pages.length >= PAGES || last?.hasNextPage === false) return false;
       if (pages.length >= look.pages) throw new NeedsLongerLook();
       const page = ask(ON_BASE, last?.endCursor);
-      if (!page) return false;
+      unread = !page;
+      if (unread) return false;
       pages.push({ ...page, after: last?.endCursor });
       return true;
     };
@@ -162,7 +168,7 @@ function mainReader(now, look) {
       for (;;) {
         const line = ownLine(pages.flatMap(({ nodes }) => nodes)).map((commit) => ({ oid: commit.oid, landed: landedAt(commit), ...verdict(commit) }));
         const end = line.findIndex(enough);
-        if (end >= 0 || !more()) return { line, end };
+        if (end >= 0 || !more()) return { line, end, unread };
       }
     };
     // When main broke: the oldest of its failures since it last passed.
@@ -200,6 +206,13 @@ function mainReader(now, look) {
       }
       return null;
     },
+    // Whether main itself failed the check on a commit newer than this, or was failing it then. Null when main doesn't run it or
+    // couldn't be read.
+    failedSince(repo, base, check, time) {
+      const { line, end, unread } = reader(repo, base, check).readTo((it) => it.failed || (it.passed && it.landed < time));
+      if (end >= 0) return line[end].failed;
+      return !unread && line.some((it) => it.passed) ? false : null;
+    },
     // Whether main itself failed the check, and a fix came after this.
     fixedSince(repo, base, check, time) {
       const { readTo, brokeAt, passedBefore } = reader(repo, base, check);
@@ -233,6 +246,30 @@ export function triesSoFar(pr) {
   const passed = passedRuns(pr);
   const tries = Object.fromEntries(Object.entries(note.tries).filter(([name]) => !passed.includes(name) && !earlier.some(({ oid }) => passedOn(pr, oid, name))));
   return { tries, at: note.outcome === "failed" || (note.outcome === "refused" && !note.github) ? null : note.at };
+}
+
+// Our last run that's still on the branch: where its commit is, and what it was for. None after a rebase. A later try that GitHub refused
+// has a note of its own.
+function lastRun(pr) {
+  const commits = branch(pr);
+  return retryNotes(pr).map((note) => ({ note, first: commits.findIndex((commit) => isRetryCommit(commit, note)) })).filter(({ first }) => first >= 0).at(-1);
+}
+// Which of these it was for and haven't passed since, in that run or after a later push.
+function failedAgain(pr, names, { note, first }) {
+  const since = branch(pr).slice(first, -1);
+  return names.filter((name) => note.tries[name] > 0 && !since.some(({ oid }) => passedOn(pr, oid, name)));
+}
+
+const READ_IT = "<!-- ourostack:fixed-on-main-read-it";
+// Once for each commit that failed.
+const wasAsked = (pr) => (pr.comments?.nodes ?? []).some((c) => RETRIERS.includes(c.author?.login) && c.body?.includes(`${READ_IT} ${pr.headRefOid} -->`));
+
+function askToRead(pr, { dryRun, log }) {
+  const checks = failedRuns(pr).filter(({ name }) => pr.again.includes(name)).map(({ name, url }) => (url ? `[\`${name}\`](${url})` : `\`${name}\``)).join(", ");
+  if (dryRun) return log(`would ask somebody to read ${label(pr)}: ${checks}`);
+  const base = `\`${pr.baseRefName}\``;
+  gql(ADD, { id: pr.id, b: `**This failed again after a new run with a newer ${base}, so the cause is probably in this change:** ${checks}.\n\n${base} itself hasn't failed since the one this was tested with, so merging it in again wouldn't help. Somebody has to read the failure and push a fix. If it looks like chance, run only the job that failed again.\n\n${READ_IT} ${pr.headRefOid} -->` });
+  log(`asked somebody to read ${label(pr)}`);
 }
 
 // Every workflow file it changes, moved ones by both names.
@@ -300,18 +337,33 @@ export function whyNot(pr, main, now, { testsIn, readDiff, log }) {
   const unfixed = find(names, (name) => !(passed[name] = main.passesSince(...where, name, testedAt[name])));
   if (unfixed) return `${unfixed} hasn't passed on a newer ${pr.baseRefName}`;
   pr.soFar ??= triesSoFar(pr);
+  let diff;
+  const reading = { testsIn, readDiff: () => (diff ??= readDiff(pr)), log };
+  const broughtTests = () => failed.flatMap((it) => notOnMain(it.url, passed[it.name].url, reading).map((test) => ({ ...it, test })));
+  const ownTest = "it failed a test of its own, and its owner was told";
+  const ran = lastRun(pr);
+  // A status doesn't say when its run started, so this goes by the push where that's earlier.
+  if (ran && !find(names, (name) => main.failedSince(...where, name, Math.min(testedAt[name], pushed)) !== false)) {
+    const red = "it failed again in a new run, and not because of main, so somebody has to read it";
+    if (wasAsked(pr)) return red;
+    if (failed.some((it) => wasTold(pr, it))) return ownTest;
+    pr.again = failedAgain(pr, names, ran);
+    if (pr.again.length) {
+      pr.brought = broughtTests();
+      pr.unread = !pr.brought.length;
+      return red;
+    }
+  }
   const { tries, at } = pr.soFar;
   const most = Math.max(...names.map((name) => tries[name] ?? 0));
   const next = at + waitAfter(most);
   if (at && most && now < next && !find(names.filter((name) => tries[name]), (name) => main.fixedSince(...where, name, at))) return `it failed again after ${most} new run(s), so the next one is due at ${new Date(next).toISOString().slice(0, 16)}Z`;
-  if (failed.some((it) => wasTold(pr, it))) return "it failed a test of its own, and its owner was told";
+  if (failed.some((it) => wasTold(pr, it))) return ownTest;
   const { told } = lastNote(pr);
   pr.told = told && names.every((name) => told.checks.includes(name)) && !find(names, (name) => main.fixedSince(...where, name, told.at)) ? told : undefined;
   pr.obstacle = obstacle(pr);
   if (pr.obstacle && pr.told) return "this app can't update it, and its owner was told";
-  let diff;
-  const reading = { testsIn, readDiff: () => (diff ??= readDiff(pr)), log };
-  pr.brought = failed.flatMap((it) => notOnMain(it.url, passed[it.name].url, reading).map((test) => ({ ...it, test })));
+  pr.brought = broughtTests();
   return pr.brought.length ? `it failed a test that it adds itself: ${plain(pr.brought[0].test)}` : null;
 }
 
@@ -325,7 +377,7 @@ function noteText(pr, note, why) {
   const said = {
     refused: `**This failed ${checks}, which now passes on ${base}. Merge ${base} into it to run its checks again**, and once that's pushed, run \`gh ouro-pr merge ${pr.url}\`. ${why}`,
     failed: `**This failed ${checks}, which now passes on ${base}, but the merge keeper couldn't merge ${base} in.** It tries again every ten minutes. Merge it in yourself if you don't want to wait. GitHub said: \`${why}\``,
-    updated: `**This failed ${checks}, which now passes on ${base}, so the merge keeper merges ${base} in to run its checks again.** Pull before you push here.\n\nIf it still fails, the cause may be in this change, so look at the failure. It gets another run ${waitAfter(most) / HOUR} hours after this one, or sooner if ${base} breaks and is fixed again, as long as it's still red and nobody has pushed.`,
+    updated: `**This failed ${checks}, which now passes on ${base}, so the merge keeper merges ${base} in to run its checks again.** Pull before you push here.\n\nIf it still fails, the cause is probably in this change, so read the failure. Another run comes only once ${base} fails the check itself and is fixed again, or, if ${base} doesn't run that check, ${waitAfter(most) / HOUR} hours after this one, as long as it's still red and nobody has pushed.`,
   }[note.outcome];
   return `${said}\n\n${retryMarker(note)}`;
 }
@@ -488,6 +540,7 @@ export function run({ dryRun = process.argv.includes("--dry-run"), now = Date.no
           const why = pr ? whyNot(pr, passing, now, { testsIn, readDiff, log }) : "it's gone";
           if (why) log(`left ${label(it)} alone: ${why}`);
           if (pr?.brought?.length) tellBrought(pr, { dryRun, log });
+          if (pr?.unread) askToRead(pr, { dryRun, log });
           if (!why) ready.push(pr);
         });
         return false;
