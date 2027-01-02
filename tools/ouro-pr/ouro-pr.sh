@@ -375,6 +375,7 @@ end_queue_clashes() {
 }
 leave() {
   end_queue_clashes
+  if [ -n "${watch_pid:-}" ]; then { kill -- "-$watch_pid" || true; wait "$watch_pid" || true; rm -f "$watch_at" || true; } 2>/dev/null; watch_pid=""; fi
   [ -n "$claims_tmp" ] || return 0
   rm -rf "$claims_tmp" 2>/dev/null || { sleep 0.2; rm -rf "$claims_tmp"; } # a Git that is just ending may have added to it
 }
@@ -1674,7 +1675,7 @@ post_claim() {
   fi
   read_user "$name"
   for round in 1 2 3; do
-    got=0; guard=$session claim_tried=1
+    got=0; guard=$session claim_tried=1; tell_watch tried
     keep_claim "$name" "$n" "$4" "$5" || got=$?
     guard=""
     case $got in
@@ -2857,6 +2858,7 @@ start_worker() {
   trap "$(printf 'let_go_unless_started $? %q %q %q' "$1" "$2" "$3")" EXIT
   # shellcheck disable=SC2064 # as above
   for signal in INT:130 TERM:143 HUP:129; do trap "exit ${signal#*:}" "${signal%:*}"; done
+  let_go_if_killed "$1" "$2" "$3"
   do_claim "$1" "$2" "$3"
   # Another run made the same claim at the same moment, and starts the worker. Of two in comments the first does.
   [ -n "$already" ] || [[ "$mine " == *" $(awk -F'|' -v who="$3" '($1 == "claim" || $1 == "takeover") && $2 == who { print $6; exit }' <<<"$looked") "* ]] || already=1
@@ -2867,6 +2869,7 @@ start_worker() {
   # Its stderr is shown once it ends, and the last line is kept for the release. A pipe would last as long as a worker that still holds it.
   said=$(mktemp "${TMPDIR:-/tmp}/ouro-pr-said.XXXXXX") || said=/dev/null
   start_ran=1
+  tell_watch ran "$said"
   if [ "$said" = /dev/null ]; then env -u GH_DEBUG "${start_command[@]}" || got=$?
   else
     env -u GH_DEBUG "${start_command[@]}" 2>"$said" || got=$?
@@ -2876,6 +2879,7 @@ start_worker() {
   fi
   if [ "$got" = 0 ]; then
     start_silent="but the run was stopped before a worker had claimed"
+    tell_watch succeeded
     for signal in INT:130 TERM:143 HUP:129; do trap "exit ${signal#*:}" "${signal%:*}"; done
     local soon=0
     claimed_soon "$1" "$2" "$3" || soon=$?
@@ -2888,6 +2892,36 @@ start_worker() {
     esac
   elif [ -n "$start_said" ]; then say "the start said last: $start_said"; fi # a claim in front of this one looks for this line
   exit "$got"
+}
+# Lets go of issue $2 of $1 as $3 when this run is killed. Copilot's stop_bash does that 5 seconds after it asks a run to stop, which is then still
+# waiting for its start command, so three issues stayed taken with nobody on them. It has a process group of its own, which that doesn't reach, and
+# acts only once the run has tried to claim: before that, a claim in this name isn't the run's.
+let_go_if_killed() {
+  watch_at=$(mktemp "${TMPDIR:-/tmp}/ouro-pr-watch.XXXXXX") || { watch_at=""; return 0; }
+  set -m
+  (
+    set +m; trap '' HUP
+    while kill -0 "$$" 2>/dev/null; do sleep 1; done
+    got_to="" said=""
+    { IFS= read -r got_to; IFS= read -r said; } <"$watch_at" || true
+    rm -f "$watch_at" ${said:+"$said"} || true
+    if [ -n "$claims_tmp" ]; then rm -rf "$claims_tmp" || true; fi
+    claims_tmp="" watch_pid="" claim_tried=1
+    case $got_to in
+      tried) run_killed="before it started one" ;;
+      ran) run_killed="while the command that starts one ran" ;;
+      succeeded) run_killed="after the command that starts one had succeeded, before a worker had claimed" ;;
+      *) exit 0 ;;
+    esac
+    let_go_unless_started 137 "$1" "$2" "$3"
+  ) </dev/null >/dev/null 2>&1 &
+  watch_pid=$!
+  set +m
+}
+# tell_watch <how far the run is> [file to remove]
+tell_watch() {
+  [ -n "${watch_at:-}" ] || return 0
+  { echo "$1"; [ -z "${2:-}" ] || [ "$2" = /dev/null ] || echo "$2"; } >"$watch_at" 2>/dev/null || true
 }
 let_go_unless_started() {
   local ended=$1 name=$2 n=$3 session=$4 try got
@@ -2918,7 +2952,8 @@ worker_claimed() {
 free_unstarted() {
   local name=$1 n=$2 session=$3 events who got=0 released words ended
   # Some launchers stop waiting while their worker may still come up, so this says what is known: nobody has claimed.
-  if [ -n "$start_silent" ]; then ended="The command that starts one succeeded, $start_silent"
+  if [ -n "${run_killed:-}" ]; then ended="The run was killed $run_killed"
+  elif [ -n "$start_silent" ]; then ended="The command that starts one succeeded, $start_silent"
   elif [ -n "$start_ran" ]; then ended="The command that starts one ended with exit $4${start_said:+ and said last: \"$start_said\"}"
   else ended="The run ended with exit $4 before it started one"; fi
   words=$(printf 'Released by %s: no worker has claimed this. %s. A worker that still turns up has to claim it first, as anybody else does.\n\n<!-- ouro-claim-release: %s -->' "$session" "$ended" "$session")
@@ -3186,7 +3221,7 @@ little_allowance() {
 
 main() {
 title="" body_file="" base="" dry=0 merge_pr="" wait_pr="" stay_for="" take_out=0 wait_for="" done_waiting="" hold="" as="" probe=0 claim_cmd="" claim_issue="" claim_repo="" left="" to="" takes="" take_over="" take_over_from="" take_over_set=0 renew_claim=0 says_set=0 claim_says="" handing_out="" starts=0 building="" selected_repo="" command=""
-start_command=() already="" worker_started="" claim_tried="" start_ran="" start_said="" start_silent="" stopped=""
+start_command=() already="" worker_started="" claim_tried="" start_ran="" start_said="" start_silent="" stopped="" watch_pid="" watch_at=""
 extra=()
 repo_args=()
 # `gh ouro-pr <command> --help`: that command's own help.
