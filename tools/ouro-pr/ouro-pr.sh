@@ -2664,16 +2664,14 @@ post_wait() {
     say "The wait for ${first%.} is written on $url, but GITHUB CAN STILL MERGE IT, as said above."
   fi
   # An answer given on another page ended no wait: whoever gave it never saw one. So the question carries the wait, and the commands.
-  # No backticks, quotes, dollars or angle brackets in them: pasted into a quoted --body, those made the shell run the command.
+  # No backticks, double quotes, dollars or angle brackets in them: pasted into a quoted --body, backticks made the shell run the command.
+  # One plain sentence: with each command on a line of its own, more of those who answered left the wait standing.
   if [ "$dry" = 0 ] && [[ $id =~ ^[0-9]+$ ]] && asks_somebody "$first"; then
     held="This holds $url: $url#issuecomment-$id." now=""
     if [ -n "$stays" ]; then held="$url waits for this, but it is still in the merge queue and can merge at any time: $url#issuecomment-$id." now=" --take-out"
     elif [ "$stopped" != 0 ]; then held="$url waits for this, but GitHub can still merge it: $url#issuecomment-$id."; fi
     say "If you ask somebody for this, put these lines in your question, word for word, wherever you ask it:"
-    printf '%s\n' "$held Whoever answers settles that too, in the same turn. If nothing in the answer still stops it from merging, run this, with what came of it in quotes for OUTCOME. With no wait left, the pull request can merge, so leave the wait if it should not:" "" \
-      "    gh ouro-pr end-wait $url#issuecomment-$id OUTCOME" "" \
-      "If part is still open, or something has to change first, run this instead, with what is still missing and why in quotes for MISSING:" "" \
-      "    gh ouro-pr wait $url MISSING --which $id$now"
+    printf '%s\n' "$held Whoever answers settles that too, in the same turn. If nothing in the answer still stops it from merging, run gh ouro-pr end-wait $url#issuecomment-$id 'what came of it'. With no wait left, the pull request can merge, so leave it if it should not. If part is still open, or something has to change first, run gh ouro-pr wait $url 'what is still missing, because why' --which $id$now instead."
   fi
   # Programs end a wait by what it starts with. The reason after "because" may name a person without waiting for them.
   if [[ $first =~ ^(a release|a person|a date|something outside GitHub):[[:space:]]+([^[:space:]]*[^[:space:][:punct:]][^[:space:]]*) ]] && [[ ! ${BASH_REMATCH[2]} =~ ^[Bb]ecause[,.:\;]?$ ]]; then kind=${first%%:*}
