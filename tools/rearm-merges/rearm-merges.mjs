@@ -24,7 +24,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { standingWaits } from "../pr-clock/pr-clock.mjs";
-import { COMMITS_PAGE, UNSTARTED_MS, aboutRedMain, claimOn, claimsPath, inOrder, keptClaims, mayDecide, waitOn } from "../pr-clock/red-owner.mjs";
+import { COMMITS_PAGE, UNSTARTED_MS, aboutRedMain, claimOn, claimsPath, inOrder, keptClaims, mayDecide, releasedClaims, waitOn } from "../pr-clock/red-owner.mjs";
 import { BUILDING, baseConflictChecker, isKnownClean } from "./base-conflicts.mjs";
 import { queueClashes } from "./queue-clashes.mjs";
 import { MARKER as OWN_TESTS_MARKER, UNSAY, onlyRanOutOfTime, removeOwnFailures } from "./own-tests.mjs";
@@ -1413,7 +1413,8 @@ export function sayClashes(prs, clashes, { dryRun = false, log = console.log, du
 // ---- A PR dropped over a conflict: by then its writer has mostly gone, so somebody else is asked to finish it (#1155). ----
 
 // One that nobody has is offered at once: most drops come hours after the last push, when the writer has gone. A push, a comment or
-// turning auto-merge on in the last hour shows somebody who may still be there, so then it's left with them until the hour is up.
+// turning auto-merge on in the last hour shows somebody who may still be there, so then it's left with them until the hour is up, or until
+// they release their claim on it: see leftBy.
 export const QUIET_MS = 60 * 60 * 1000;
 // A sign of somebody counts for as long as a claim does (agents/claim-before-building.md).
 const SIGN_MS = 2 * 60 * 60 * 1000;
@@ -1423,6 +1424,8 @@ const SIGN_MS = 2 * 60 * 60 * 1000;
 // and the newest first, ones in the middle waited for ever: ourostack/ouroboros#5776 had 16 older and 10 newer on 1 January 2027.
 const OFFER_AT_ONCE = 10;
 const BOX_LABEL = "dev-box";
+// The name settle.mjs claims under.
+export const SETTLER = "conflict-script";
 const SETTLED_MARK = /<!-- ouro-settled: ([0-9a-f]+) -->/;
 const SETTLED_FAILED_MARKER = "<!-- ourostack:rearm-merges:settled-failed -->";
 const OFFERED_MARKER = "<!-- ourostack:rearm-merges:offered -->";
@@ -1469,6 +1472,22 @@ function touchedAt(pr) {
   return Math.max(pushedAt(pr), Date.parse(armed?.createdAt) || 0);
 }
 
+// The last claim on the PR itself that a worker released, if nobody has claimed it, pushed or turned auto-merge on since: that worker is gone.
+// settle.mjs's own claim says nothing about its writer, nor does one that was only looking for a worker and found none. `kept` are the
+// claims kept as commits, which take a read of their own, so they're asked for only when the answer matters.
+function leftBy(pr, kept = () => []) {
+  const said = inOrder([...comments(pr), ...kept()]);
+  if (claimOn(said)) return null;
+  const last = releasedClaims(said).findLast((claim) => claim.session !== SETTLER && !claim.unstarted);
+  return last?.at > touchedAt(pr) ? last : null;
+}
+
+// What was said while that worker had it came from them or reached them before they left. Our agents share one account, so another account
+// is how somebody else shows.
+const isTheirs = (comment, left) => Boolean(left.login) && comment.author?.login === left.login && Date.parse(comment.createdAt) >= left.since && Date.parse(comment.createdAt) <= left.at;
+
+const isQuiet = (pr, now, kept) => now - touchedAt(pr) >= QUIET_MS || Boolean(leftBy(pr, kept));
+
 // When the queue dropped it, unless it has been back since.
 function droppedAt(pr) {
   const out = Date.parse(pr.timelineItems?.nodes?.at(-1)?.createdAt);
@@ -1495,35 +1514,35 @@ const isLeft = (pr, now) => now - Math.max(touchedAt(pr), Date.parse(pr.lastMove
   && !isTalkedOf(comments(pr), now - SIGN_MS, now);
 
 // Why one that is out with a conflict isn't even looked at for an offer, for the log: else nobody can tell it from one that was missed (#1411).
-function whyPassedOver(pr, now) {
+function whyPassedOver(pr, now, kept) {
   if (failedAndConflicts(pr) && !isLeft(pr, now)) return "it failed its own tests, and its writer may still be there";
-  if (now - touchedAt(pr) < QUIET_MS) return "it was touched in the last hour";
+  if (settlesItself(pr) ? now - touchedAt(pr) < QUIET_MS : !isQuiet(pr, now, kept)) return "it was touched in the last hour";
   if (settlesItself(pr) && now - Date.parse(pr.lastMove?.nodes?.[0]?.createdAt) < QUIET_MS) return "it left the queue in the last hour, and whoever opened it settles its own conflicts";
   if (pr.isCrossRepository) return "it comes from a fork";
   if (pr.comments?.totalCount > 100) return "it has more than 100 comments";
   if ((pr.labels?.nodes ?? []).some((l) => HOLD_LABEL.test(l?.name))) return "it's labelled as on hold";
   if (pr.assignees?.totalCount) return "it's assigned";
   if (isPutOff(comments(pr), now)) return "it's to be looked at later";
-  if (isTalkedOf(comments(pr), signsFrom(pr, now), now)) return "somebody wrote on it in the last hour";
+  if (isTalkedOver(pr, comments(pr), signsFrom(pr, now), now, kept)) return "somebody wrote on it in the last hour";
   return "it was offered before, and nothing changed since";
 }
 
-// Whether settle.mjs may try it: out with a conflict, and nobody touched it in the last hour or is on it. An offer to a Dev Box stops nothing,
-// because a box that has begun shows in its claim. settle.mjs reads the claims on the PR itself, from git, just before it makes its own.
-export function mayTryToSettle(pr, now = Date.now()) {
+// Whether settle.mjs may try it: out with a conflict, nobody is on it, and nobody touched it in the last hour who hasn't released it since.
+// An offer to a Dev Box stops nothing, because a box that has begun shows in its claim. settle.mjs reads the claims on the PR itself, from git, just before it makes its own.
+export function mayTryToSettle(pr, now = Date.now(), kept = () => []) {
   // One the keeper can't queue again would lie there without its conflict, and without a box.
   if (!pr.autoMergeRequest && (pr.files?.totalCount > 100 || !["MERGE", "REBASE"].includes(pr.mergeQueue?.configuration?.mergeMethod))) return false;
-  return isOutWithConflict(pr, now) && !settlesItself(pr) && now - touchedAt(pr) >= QUIET_MS && !showsSomebody(pr, signsFrom(pr, now), now);
+  return isOutWithConflict(pr, now) && !settlesItself(pr) && isQuiet(pr, now, kept) && !showsSomebody(pr, signsFrom(pr, now), now, kept);
 }
 
-// Out of the queue with a conflict: the keeper dropped it, GitHub did for one of QUEUE_DROP, or it can't get in. Nobody has touched it for an hour, or said anything on it
-// that stops an offer. takenHere looks for a claim, because one may be kept as a commit, which takes a read of its own.
-function lies(pr, now) {
+// Out of the queue with a conflict: the keeper dropped it, GitHub did for one of QUEUE_DROP, or it can't get in. Nobody has touched it for an hour, or whoever did has
+// released it, and nobody said anything on it that stops an offer. takenHere looks for a claim, because one may be kept as a commit, which takes a read of its own.
+function lies(pr, now, kept) {
   if (!isOutWithConflict(pr, now) && !(failedAndConflicts(pr) && isLeft(pr, now))) return false;
   const touched = touchedAt(pr), moved = Date.parse(pr.lastMove?.nodes?.[0]?.createdAt) || 0;
-  if (now - (settlesItself(pr) ? Math.max(touched, moved) : touched) < QUIET_MS) return false;
+  if (settlesItself(pr) && now - Math.max(touched, moved) < QUIET_MS) return false;
   // What makes it news since the last offer: a push, a drop, auto-merge turned on, or the keeper ending that offer because the conflict was gone.
-  return isFree(pr, signsFrom(pr, now), Math.max(touched, moved, endedAt(pr)), now);
+  return isFree(pr, signsFrom(pr, now), Math.max(touched, moved, endedAt(pr)), now, kept) && isQuiet(pr, now, kept);
 }
 
 // How one is doing whose conflict settle.mjs settled, for as long as nobody else has pushed to it: "failed" when a required check did, or the
@@ -1574,13 +1593,13 @@ export function dueNow(prs, entries, clashes) {
 }
 
 // Told of a conflict with one ahead of it in the queue. It's offered at once: whoever is still there shows in the claim on its issue.
-function clashesNow(pr, told, due, now) {
+function clashesNow(pr, told, due, now, kept) {
   if (!pr.isInMergeQueue || !told || !due.has(pr.id)) return false;
-  return isFree(pr, signsFrom(pr, now), told, now);
+  return isFree(pr, signsFrom(pr, now), told, now, kept);
 }
 
 // Whether nothing on the PR stops an offer: no sign of somebody since `from`, and no offer since `news`.
-function isFree(pr, from, news, now) {
+function isFree(pr, from, news, now, kept) {
   if (labelled(pr, [BOX_LABEL])) return false;
   const offered = keeperSaid(pr, OFFERED_MARKER).findLast((c) => Date.parse(c.createdAt) > news);
   // Only an offer the keeper paused for a blocker, and then took its label off, may be made again for the same conflict.
@@ -1588,18 +1607,25 @@ function isFree(pr, from, news, now) {
   const paused = ended?.actor?.login === KEEPER && keeperSaid(pr, PAUSED_MARKER).some((comment) =>
     Date.parse(comment.createdAt) > Date.parse(offered?.createdAt) && Date.parse(comment.createdAt) <= Date.parse(ended.createdAt));
   if (offered && !paused) return false;
-  return !showsSomebody(pr, from, now);
+  return !showsSomebody(pr, from, now, kept);
 }
 
 // Whether the PR shows that somebody has it since `from` or put it off, or may show it where this can't see. A box's release that
 // waits for another pull request is no such sign.
-function showsSomebody(pr, from, now) {
+function showsSomebody(pr, from, now, kept) {
   if (pr.isCrossRepository || pr.comments?.totalCount > 100) return true;
   if ((pr.labels?.nodes ?? []).some((l) => HOLD_LABEL.test(l?.name))) return true;
   const said = comments(pr);
   const dependencyNote = dependencyRelease(pr, said)?.released;
   const available = dependencyNote ? said.filter((comment) => comment !== dependencyNote) : said;
-  return Boolean(pr.assignees?.totalCount) || isPutOff(available, now) || isTalkedOf(available, from, now);
+  return Boolean(pr.assignees?.totalCount) || isPutOff(available, now) || isTalkedOver(pr, available, from, now, kept);
+}
+
+// Whether somebody wrote on it since `from` who may still be there.
+function isTalkedOver(pr, said, from, now, kept) {
+  if (!isTalkedOf(said, from, now)) return false;
+  const left = leftBy(pr, kept);
+  return !left || isTalkedOf(said.filter((comment) => !isTheirs(comment, left)), from, now);
 }
 
 const ISSUE_COMMENTS = `query($owner:String!,$name:String!,$n:Int!){repository(owner:$owner,name:$name){issue(number:$n){comments(last:100){nodes{body createdAt updatedAt authorAssociation author{login}}}}}}`;
@@ -1638,7 +1664,7 @@ function issueComments(repo, n, read = gql, claims = commitClaims) {
 // Whether somebody has the PR itself. A box takes no PR with a claim nobody released, however old.
 export function takenHere(pr, now, kept = commitClaims(pr.repository.nameWithOwner, pr.number)) {
   if (claimOn(inOrder([...comments(pr), ...kept]))) return "it has a claim nobody released";
-  return isPutOff(kept, now) || isTalkedOf(kept, signsFrom(pr, now), now) ? "somebody was on it since" : null;
+  return isPutOff(kept, now) || (isTalkedOf(kept, signsFrom(pr, now), now) && !leftBy(pr, () => kept)) ? "somebody was on it since" : null;
 }
 
 // "Replaces #8", "which replaced #8": the reference has to follow, or "replaces the lock that #8 adds" and "replaced by #8" count too, as would "Superseded: #8".
@@ -1810,6 +1836,24 @@ export function offerDropped(prs, { now = Date.now(), dryRun = false, log = cons
     }
     return blockers.get(pr);
   };
+  // Those kept on the PR itself, for whether its worker has released it. One that can't be read counts as not released, and keeps no other PR from
+  // its offer. Each failure has waited out its retries, so after two no more are read for this. takenHere still needs them before an offer.
+  const kept = new Map();
+  let unread = 0;
+  const keptOn = (pr) => () => {
+    if (!kept.has(pr)) {
+      kept.set(pr, []);
+      if (unread < 2) {
+        try {
+          kept.set(pr, claims(pr.repository.nameWithOwner, pr.number));
+        } catch (err) {
+          unread++;
+          log(`couldn't read whether ${label(pr)} was released: ${errorText(err).trim().split("\n")[0]}`);
+        }
+      }
+    }
+    return kept.get(pr);
+  };
   // Whether somebody claimed it since it was offered, or undefined when its claims can't be read: then the offer stays.
   const isClaimed = (pr) => {
     const since = (said) => said.some((c) => Date.parse(c.createdAt) > offeredAt(pr) && /<!-- ouro-claim: /.test(c.body) && !(SCRIPT_NOTE.test(c.body) && keeperSaid(pr, SETTLED_MARK).length));
@@ -1836,7 +1880,7 @@ export function offerDropped(prs, { now = Date.now(), dryRun = false, log = cons
     const news = settledNews(pr);
     if (!news || now - Math.max(touchedAt(pr), droppedAt(pr) || 0) < QUIET_MS) return false;
     const stale = offeredAt(pr) && labelled(pr, [BOX_LABEL]) && !keeperSaid(pr, SETTLED_FAILED_MARKER).some((c) => Date.parse(c.createdAt) > Date.parse(keeperSaid(pr, SETTLED_MARK).at(-1)?.createdAt));
-    return (stale ? !showsSomebody(pr, signsFrom(pr, now), now) : isFree(pr, signsFrom(pr, now), news, now)) && isBroken(pr);
+    return (stale ? !showsSomebody(pr, signsFrom(pr, now), now, keptOn(pr)) : isFree(pr, signsFrom(pr, now), news, now, keptOn(pr))) && isBroken(pr);
   };
   const settled = (pr) => pr.isInMergeQueue ? building.has(pr.id) || clear.has(pr.id) || !clashNotes(pr).length : (pr.mergeable === "MERGEABLE" && !cantReplay(pr, now) && !stillFails(pr) && isClaimed(pr) === false && [null, "fine"].includes(afterScript(pr)));
   const isOver = (pr) => settled(pr) || (pr.number % 6 === Math.floor(now / 600000) % 6 && Boolean(blockedBy(pr)));
@@ -1852,7 +1896,7 @@ export function offerDropped(prs, { now = Date.now(), dryRun = false, log = cons
   const toldAt = (pr) => told.has(pr.id) ? now : clashes.has(pr.id) ? Date.parse(clashNotes(pr).at(-1)?.createdAt) : NaN;
   // One whose auto-merge was turned on after the queue dropped it has waited since the drop.
   const since = (pr) => pr.isInMergeQueue ? toldAt(pr) : droppedAt(pr) || Date.parse(pr.lastMove?.nodes?.[0]?.createdAt);
-  const lying = prs.filter((pr) => !building.has(pr.id) && !clear.has(pr.id) && repos.includes(pr.repository?.nameWithOwner) && (lies(pr, now) || clashesNow(pr, toldAt(pr), due, now) || needsBox(pr))).sort((a, b) => isUrgent(b) - isUrgent(a) || since(a) - since(b));
+  const lying = prs.filter((pr) => !building.has(pr.id) && !clear.has(pr.id) && repos.includes(pr.repository?.nameWithOwner) && (lies(pr, now, keptOn(pr)) || clashesNow(pr, toldAt(pr), due, now, keptOn(pr)) || needsBox(pr))).sort((a, b) => isUrgent(b) - isUrgent(a) || since(a) - since(b));
   for (const pr of lying) {
     if (spent) break;
     if (offered.length >= OFFER_AT_ONCE) {
@@ -1881,7 +1925,7 @@ export function offerDropped(prs, { now = Date.now(), dryRun = false, log = cons
   }
   for (const pr of prs) {
     if (!repos.includes(pr.repository?.nameWithOwner) || labelled(pr, [BOX_LABEL]) || lying.includes(pr) || !(isOutWithConflict(pr, now) || failedAndConflicts(pr))) continue;
-    log(`didn't look at ${label(pr)}: ${whyPassedOver(pr, now)}`);
+    log(`didn't look at ${label(pr)}: ${whyPassedOver(pr, now, keptOn(pr))}`);
   }
   if (lying.length) log(`${lying.length} PR(s) conflict and had no offer; ${offered.length} got one now, beside ${offers.length - over.length} offered before.`);
   return { offered: offered.length, failed };
