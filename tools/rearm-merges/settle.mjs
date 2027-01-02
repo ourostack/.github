@@ -117,10 +117,12 @@ export function pick(repo, prs, { now = Date.now(), log = console.log, settle = 
   const until = now + LOOK_MS;
   const picked = [];
   const claims = freeLeftovers(repo, log);
-  const waiting = prs.filter((pr) => pr.repository.nameWithOwner === REPO && pr.baseRefName === "main" && mayTryToSettle(pr, now, () => claims.get(pr.number) ?? [])).sort((a, b) => outSince(b) - outSince(a));
-  log(`${waiting.length} are out with a conflict and show nobody on them`);
+  // For a while after main moves, GitHub doesn't know what conflicts. Git does, so such a one is looked at as if it did.
+  const waiting = prs.map((pr) => pr.mergeable === "UNKNOWN" ? { ...pr, mergeable: "CONFLICTING", unsure: true } : pr).filter((pr) => pr.repository.nameWithOwner === REPO && pr.baseRefName === "main" && mayTryToSettle(pr, now, () => claims.get(pr.number) ?? [])).sort((a, b) => outSince(b) - outSince(a));
+  const unsure = waiting.filter((pr) => pr.unsure).length;
+  log(`${waiting.length} are out with a conflict and show nobody on them${unsure ? `, if the ${unsure} that GitHub isn't sure of do conflict` : ""}`);
   const base = must(["rev-parse", "origin/main"]);
-  for (const pr of waiting) {
+  for (let pr of waiting) {
     if (picked.length === AT_ONCE || Date.now() > until) break;
     const { number } = pr;
     const head = headOf(pr);
@@ -133,6 +135,11 @@ export function pick(repo, prs, { now = Date.now(), log = console.log, settle = 
       if (!changed.some((path) => path.startsWith("engine/"))) { skip("it changes nothing that's tested here"); continue; }
       const made = settle(repo.dir, base, head);
       if (made.why) { skip(made.why); continue; }
+      if (pr.unsure && !made.paths.length) {
+        // It merges, so only a commit that the queue can't replay keeps it here.
+        pr = { ...pr, mergeable: "MERGEABLE" };
+        if (!mayTryToSettle(pr, now, () => claims.get(number) ?? [])) { skip("it has no conflict"); continue; }
+      }
       if (made.tree === must(["rev-parse", `${base}^{tree}`])) { skip("main has all of it already"); continue; }
       // The keeper found a commit the queue can't replay, and making the branch one commit settles that. If main has moved and it fits, the
       // keeper puts it back, unless the queue has dropped it twice.

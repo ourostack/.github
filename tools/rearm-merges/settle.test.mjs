@@ -138,6 +138,19 @@ test("one the script settled that conflicts again is free at once, because nobod
   assert.equal(free({ comments: { totalCount: 3, nodes: [...left, note] }, lastArmed: { nodes: [{ createdAt: ago(0.8), actor: { login: "somebody" } }] } }), true);
 });
 
+test("one that GitHub isn't sure of is tried when git finds a conflict, and left when it doesn't", () => {
+  const unknown = { mergeable: "UNKNOWN" };
+  const at = setUp(apart);
+  const { picked, said } = look(at, pull(at.head, unknown));
+  assert.deepEqual(picked.map((pr) => pr.head), [at.head]);
+  assert.match(said, /^1 are out .*, if the 1 that GitHub isn't sure of do conflict$/m);
+  const clean = setUp({ start: { "engine/a.rs": "1\n", "engine/b.rs": "1\n" }, main: { "engine/a.rs": "2\n" }, pr: { "engine/b.rs": "2\n" } });
+  const left = look(clean, pull(clean.head, unknown));
+  assert.deepEqual(left.picked, []);
+  assert.match(left.said, /#7: it has no conflict/);
+  assert.match(look(at, pull(at.head, { ...unknown, isInMergeQueue: true })).said, /^0 are out/m, "a queued one is left alone");
+});
+
 test("one that main has moved against while it was tested isn't pushed, and is tried once more", () => {
   const after = (path, text) => {
     const at = setUp(apart);
@@ -187,13 +200,14 @@ test("one the queue can't replay, though it merges, becomes one commit, and is o
   const told = { mergeable: "MERGEABLE", comments: { totalCount: 1, nodes: [{ author: { login: "ouro-merge-keeper" }, createdAt: ago(0.1), body: `It can't.\n\n<!-- ourostack:rearm-merges:replay:${at.head} -->` }] } };
   const { picked } = look(at, pull(at.head, told));
   assert.equal(picked.length, 1);
+  assert.equal(look(at, pull(at.head, { ...told, mergeable: "UNKNOWN" })).picked.length, 1, "also while GitHub isn't sure of it");
   const settled = make(at.repo, picked[0], { settle });
   assert.equal(at.repo.must(["show", `${settled}:engine/a.rs`, `${settled}:engine/b.rs`]), "2\n2");
   assert.equal(at.repo.must(["rev-list", "--count", `${at.base}..${settled}`]), "1");
 
   const fits = setUp({ start: { "engine/a.rs": "1\n", "engine/b.rs": "1\n" }, main: { "engine/c.rs": "2\n" }, pr: [{ "engine/a.rs": "3\n" }, { "engine/b.rs": "2\n" }] });
   const was = (head) => ({ ...told, comments: { totalCount: 1, nodes: [{ ...told.comments.nodes[0], body: `<!-- ourostack:rearm-merges:replay:${head} -->` }] } });
-  assert.match(look(fits, pull(fits.head, was(fits.head))).said, /the queue can replay it now/);
+  for (const mergeable of ["MERGEABLE", "UNKNOWN"]) assert.match(look(fits, pull(fits.head, { ...was(fits.head), mergeable })).said, /the queue can replay it now/);
 
   const offer = (more) => {
     const wrote = [];
