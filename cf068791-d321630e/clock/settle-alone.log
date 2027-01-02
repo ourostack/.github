@@ -1,0 +1,16 @@
+dg6 | # tests 1 # pass 1 # fail 0 | 309 s | one that main has moved against while it was tested
+githubmain | # tests 1 # pass 1 # fail 0 | 284 s | one that main has moved against while it was tested
+dg6 | # tests 1 # pass 1 # fail 0 | 8 s | one the queue can't replay, though it merges
+githubmain | # tests 1 # pass 1 # fail 0 | 11 s | one the queue can't replay, though it merges
+dg6 | # tests 1 # pass 1 # fail 0 | 6 s | one that fails its tests is left as it was
+githubmain | # tests 1 # pass 1 # fail 0 | 5 s | one that fails its tests is left as it was
+dg6 | # tests 1 # pass 1 # fail 0 | 6 s | a try that never finished is made once more
+githubmain | # tests 1 # pass 1 # fail 0 | 7 s | a try that never finished is made once more
+dg6 | # tests 1 # pass 1 # fail 0 | 5 s | a claim left by a pass that was cut off is released
+githubmain | # tests 1 # pass 1 # fail 0 | 6 s | a claim left by a pass that was cut off is released
+dg6 | # tests 1 # pass 1 # fail 0 | 11 s | nothing is pushed over somebody's push
+githubmain | # tests 1 # pass 1 # fail 0 | 13 s | nothing is pushed over somebody's push
+dg6 | # tests 1 # pass 1 # fail 0 | 14 s | one that somebody has, or that isn't tested here
+githubmain | # tests 1 # pass 1 # fail 0 | 10 s | one that somebody has, or that isn't tested here
+dg6 | # tests 1 # pass 1 # fail 0 | 7 s | one just pushed is tried once its worker has released it
+githubmain | # tests 1 # pass 1 # fail 0 | 89 s | one just pushed is tried once its worker has released it
