@@ -29,6 +29,8 @@ function github({ runs, jobs, logs = {}, compares = {}, issues = [], required = 
       }
       const run = /actions\/runs\/(\d+)\/jobs/.exec(path)?.[1];
       if (run) return { total_count: (jobs[run] ?? []).length, jobs: jobs[run] ?? [] };
+      const job = /actions\/jobs\/(\d+)$/.exec(path)?.[1];
+      if (job) return Object.values(jobs).flat().find((j) => j.id === Number(job));
       if (path.includes("/rules/branches/")) return [{ type: "required_status_checks", parameters: { required_status_checks: required.map((context) => ({ context })) } }];
       const range = /compare\/(\w+\.\.\.\w+)/.exec(path)[1];
       return compares[range] ?? { status: "diverged", files: [] };
@@ -87,6 +89,20 @@ test("#4921's Mac failure reaches #4821 as not known, with what else was in the 
   for (const part of [TEST, "actions/runs/52689683988/job/163068869873", "actions/runs/52689690201/job/163069297927", "building #4921", "#4942", "**not known**", "cargo-off-host.yml", "and "])
     assert.ok(body.includes(part), part);
   assert.doesNotMatch(body, /\*\*chance\*\*/);
+});
+
+test("a later build's job counts only if it ran the step that failed", () => {
+  const verdicts = (conclusion) => {
+    const data = macData();
+    data.jobs = clone(data.jobs);
+    for (const j of Object.values(data.jobs).flat()) {
+      if (j.name === "rust (macos-latest)") j.steps = [{ name: "See whether the engine changed", conclusion: "success" },
+        { name: "Test", conclusion: j.conclusion === "success" ? conclusion : j.conclusion }];
+    }
+    return look(github(data)).map((d) => d.verdict);
+  };
+  assert.deepEqual(verdicts("success"), ["not known"]);
+  assert.deepEqual(verdicts("skipped"), []);
 });
 
 test("a failed run that no later build could show passing is not read", () => {
@@ -317,7 +333,7 @@ test("the same pull request built again with the same lines is not known, but no
       // Main moving a line leaves the pull request's own lines as they were.
       [`${baseOf(later)}...${later.head_sha}`]: { files: files(repaired.failedChange).map((f) => ({ ...f, patch: f.patch.replace("-1 +1", moved) })) },
     };
-    const read = { jobs: (run) => repaired.jobs[run.id], compare: (a, b) => compares[`${a}...${b}`] ?? { status: "diverged" } };
+    const read = { jobs: (run) => repaired.jobs[run.id], steps: () => [], compare: (a, b) => compares[`${a}...${b}`] ?? { status: "diverged" } };
     return verdict(read, laterBuilds([repaired.failed, later])(repaired.failed), repaired.failed, job);
   };
   assert.deepEqual([of("ahead", "-9 +9").kind, of("ahead", "-9 +9").changed], ["not known", ["main.rs"]]);

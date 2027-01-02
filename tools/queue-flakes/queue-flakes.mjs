@@ -12,6 +12,8 @@
 //              have repaired it. Containing the failed commit proves nothing on its own, so they are listed.
 // A pull request's run gets neither, since its own change may be what makes the test fail sometimes. So it never counts as known to
 // fail by chance in tools/rearm-merges.
+// A job can pass without testing anything, when it starts by asking whether the build's change needs it. So a pass counts only if
+// the step that failed ran in it.
 // Nothing is recorded when no later build passed, or when the pull request's own change differs in the build that passed.
 //
 // Then it labels the open issues about tests known to come and go `priority`, so that somebody starts on them before they fail main:
@@ -92,7 +94,7 @@ export function runsFor(api, repo, event, from, to) {
 // What one look at a repository asks more than once.
 function reader(api, repo) {
   const once = (cache, key, read) => (cache.has(key) ? cache.get(key) : cache.set(key, read()).get(key));
-  const jobs = new Map(), compares = new Map(), rules = new Map();
+  const jobs = new Map(), steps = new Map(), compares = new Map(), rules = new Map();
   const required = (branch) => once(rules, branch, () => new Set(api.get(`repos/${repo}/rules/branches/${branch}?per_page=100`)
     .filter((r) => r.type === "required_status_checks").flatMap((r) => r.parameters.required_status_checks.map((c) => c.context))));
   return {
@@ -128,6 +130,7 @@ function reader(api, repo) {
         return !j.started_at || (!seen.has(key) && seen.add(key));
       });
     }),
+    steps: (job) => once(steps, job.id, () => api.get(`repos/${repo}/actions/jobs/${job.id}`).steps ?? []),
     compare: (base, head) => once(compares, `${base}...${head}`, () => api.get(`repos/${repo}/compare/${base}...${head}?per_page=1`)),
     required,
   };
@@ -177,7 +180,11 @@ export function laterBuilds(builds) {
 // Whether a failed job later passed with nothing repaired: { kind, url, pullRequest, changed }, or null. `later` is what
 // laterBuilds found for the run.
 export function verdict(read, later, run, job) {
-  const passed = (jobs) => jobs.find((j) => j.name === job.name && j.conclusion === "success");
+  const ranIt = (pass) => {
+    const failed = read.steps(job).filter((s) => FAILED.has(s.conclusion)).map((s) => s.name);
+    return !failed.length || read.steps(pass).some((s) => failed.includes(s.name) && s.conclusion === "success");
+  };
+  const passed = (jobs) => jobs.find((j) => j.name === job.name && j.conclusion === "success" && ranIt(j));
   const again = passed(read.jobs(run).filter((j) => j.run_attempt > job.run_attempt));
   if (again) return { kind: "chance", url: again.html_url, at: again.completed_at };
   for (const { build } of later.filter((l) => l.sameTree)) {
