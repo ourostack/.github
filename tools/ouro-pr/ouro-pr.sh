@@ -700,7 +700,7 @@ comment_jq='
           | "\(if (.k // "" | ascii_downcase) == "actions/runs" then "run" else "issue" end) \(.r // .o // "") \(.n)"] | first) as $thing
         | (if $thing then $thing elif $why | test("^waiting (for|on) (a (release|person|date)|something outside github): *\\S"; "i") then "time" else "" end) as $kind
         | [$l[] | select(test("^ {0,3}Checked: *\\S"))] as $checks | (if $why == "" then 0 else $until end) as $until
-        | select($until > 0 or $checks != [] or $n > 1) # a text that neither waits nor says what was checked changes nothing
+        | select($until > 0 or $checks != [] or $n > 1 or ($c.updated_at // $iso) != $iso) # a text that neither waits nor says what was checked changes nothing
         | ["said", $ms[0].s, $kind, ($v.at | fromdateiso8601), $until, $c.html_url, (if $i == $n - 1 then "now" else "" end), ($checks | tojson | @base64)] | join("|")
       else empty end)'
 
@@ -799,7 +799,8 @@ claim_waits() {
   links=$(claim_status "$now" "$claim_lapse_seconds" "" links <<<"$events")
   for url in $links; do
     [[ $url == *#issuecomment-* ]] && awk -F'|' -v url="$url" -v lapse="$claim_lapse_seconds" '$6 != url { next } $1 == "said" { said = $4 }
-      $1 ~ /^(claim|takeover)$/ { made = $4 } END { exit !(said - made > lapse) }' <<<"$events" || continue
+      $1 ~ /^(claim|takeover|handed)$/ { made = $4 } END { exit !(said - made > lapse) }' <<<"$events" || continue
+    [ $((now - $(claim_status "$now" "$claim_lapse_seconds" <<<"$events" | cut -d'|' -f3 | jq -Rr 'fromdateiso8601'))) -gt "$claim_lapse_seconds" ] || break # live by the claim alone
     if edited=$(claim_texts "$1" "$url"); then events=$(grep -vF "|$url|" <<<"$(grep '^said|' <<<"$events")" || true; grep -v '^said|' <<<"$events" || true; printf '%s\n' "$edited")
     else printf 'unread|||0||\n'; fi
   done
@@ -846,7 +847,7 @@ claim_texts() {
   # shellcheck disable=SC2016 # GraphQL variables, not shell ones
   got=$(gh api graphql -f id="$id" -f query='query($id:ID!){node(id:$id){... on IssueComment{body createdAt updatedAt authorAssociation author{login} claimEdits:userContentEdits(first:100){totalCount nodes{editedAt diff}}}}}' --jq .data.node 2>/dev/null </dev/null) || return 1
   # shellcheck disable=SC2016 # jq variables, not shell ones
-  got=$(jq -ce --arg url "$2" 'select(.claimEdits.totalCount == (.claimEdits.nodes | length) and all(.claimEdits.nodes[]; .diff != null)) | (.claimEdits.nodes | sort_by(.editedAt)) as $all
+  got=$(jq -ce --arg url "$2" 'select(.claimEdits.totalCount > 0 and .claimEdits.totalCount == (.claimEdits.nodes | length) and all(.claimEdits.nodes[]; .diff != null)) | (.claimEdits.nodes | sort_by(.editedAt)) as $all
     | [{body, created_at: .createdAt, updated_at: .updatedAt, author_association: .authorAssociation, user: {login: .author.login}, html_url: $url,
         was: [$all[:-1][] | {body: .diff, at: .editedAt}]}]' <<<"$got") || return 1
   jq -r "$comment_jq" <<<"$got" | grep '^said|' || true

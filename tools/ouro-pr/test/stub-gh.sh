@@ -48,9 +48,12 @@ if [ -f "$STUB_DIR/comments" ]; then
       exit ;;
     "api repos/ourostack/example/issues/comments/"*)
       jq -e --arg id "${2##*/}" 'any(.[]; .html_url | endswith("-" + $id))' "$STUB_DIR/comments" >/dev/null || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
-      jq --arg id "${2##*/}" '.[] | select(.html_url | endswith("-" + $id))' "$STUB_DIR/comments" | gh_jq "${@: -1}"; exit ;;
+      jq --arg id "${2##*/}" '.[] | select(.html_url | endswith("-" + $id)) | .node_id //= "C_\($id)"' "$STUB_DIR/comments" | gh_jq "${@: -1}"; exit ;;
+    "api graphql -f id=C_"*claimEdits*) # every text a comment has had
+      jq --arg id "${4#id=C_}" '{data: {node: (.[] | select(.html_url | endswith("-" + $id)) | {body, createdAt: .created_at, updatedAt: .updated_at, authorAssociation: .author_association,
+        author: {login: .user.login}, claimEdits: {totalCount: (.edits // [] | length), nodes: (.edits // [])}})}}' "$STUB_DIR/comments" | gh_jq "${@: -1}"; exit ;;
     "api --method PATCH repos/ourostack/example/issues/comments/"*)
-      save --arg id "${4##*/}" --arg at "$at" --arg body "${*: -1}" 'map(if .html_url | endswith("-" + $id) then .body = ($body | ltrimstr("body=")) | .updated_at = $at else . end)'
+      save --arg id "${4##*/}" --arg at "$at" --arg body "${*: -1}" 'map(if .html_url | endswith("-" + $id) then .edits = ((.edits // [{diff: .body, editedAt: .created_at}]) + [{diff: ($body | ltrimstr("body=")), editedAt: $at}]) | .body = .edits[-1].diff | .updated_at = $at else . end)'
       [ "$5" = --jq ] || exit 0
       jq --arg id "${4##*/}" '.[] | select(.html_url | endswith("-" + $id))' "$STUB_DIR/comments" | gh_jq "$6"; exit ;;
     "api --method POST repos/ourostack/example/issues/7/comments "*)

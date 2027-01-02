@@ -177,6 +177,20 @@ test("a wait keeps a claim only while it names one thing that can happen, and mo
   }
 });
 
+test("a wait written after a claim ran out doesn't bring it back", () => {
+  const at = (time) => `2026-12-${time}:00Z`, body = claim("drain-1").body;
+  const waits = (until) => `${body}\nBlocked: no report yet.\nLook again by: 2026-12-${until}Z`;
+  // The newest edit is the comment's body, and GitHub lists the first text too.
+  const edited = (...texts) => ({ ...said(texts.at(-1)[1], at(texts[0][0])), updatedAt: at(texts.at(-1)[0]), userContentEdits: { nodes: texts.map(([time, diff]) => ({ diff, editedAt: at(time) })).reverse() } });
+  const line = (...texts) => whoHas([issue([edited(...texts)])], NOW);
+  assert.match(line(["26T10:00", body], ["26T11:00", waits("26T12:00")], ["26T18:00", waits("27T08:00")]), /stopped/, "the shape of ourostack/ouroboros#5867");
+  assert.match(line(["26T10:00", body], ["26T11:00", waits("26T17:00")], ["26T18:00", waits("27T08:00")]), /has it/, "moved while the one before still kept it");
+  assert.match(line(["26T10:00", body], ["26T18:00", waits("27T08:00")]), /stopped/);
+  const hidden = { ...edited(["26T10:00", body], ["26T18:00", waits("27T08:00")]), userContentEdits: { nodes: [] } };
+  assert.equal(whoHas([issue([hidden])], NOW), "could not read its issues", "without its earlier texts nobody can tell");
+  assert.match(whoHas([issue([{ ...hidden, body }])], NOW), /stopped/, "but one that waits for nothing now has lapsed all the same");
+});
+
 test("a push by the merge keeper is no sign of life", async () => {
   const keeper = { timestamp: "2026-12-27T03:45:00Z", activity_type: "push", actor: { login: "ouro-merge-keeper[bot]" } };
   const worker = (timestamp) => ({ timestamp, activity_type: "push", actor: { login: "arimendelow" } });
@@ -210,9 +224,9 @@ const whoIn = async (rest) => {
 test("it reads the claim that is kept as a commit, however many commits came after it", async () => {
   const text = `${claim("drain-1").body}\n\nWaiting for: a token.\nLook again by: 2026-12-30T00:00Z`;
   for (const count of [1, 100, 101, 250]) {
-    const list = [["a", claim("drain-1").body, "2026-12-27T00:00:00Z"], ...Array.from({ length: count - 1 }, (_, i) => ["b", `ouro-claim says ${"a".repeat(40)}\n${i === count - 2 ? text : claim("drain-1").body}`, "2026-12-27T03:00:00Z"])];
+    const list = [["a", claim("drain-1").body, "2026-12-27T00:00:00Z"], ...Array.from({ length: count - 1 }, (_, i) => ["b", `ouro-claim says ${"a".repeat(40)}\n${i === count - 2 ? text : claim("drain-1").body}`, "2026-12-27T01:00:00Z"])];
     assert.equal(await whoIn(inRef(commits(...list))), count === 1 ? `**Nobody has it**. \`drain-1\` stopped: ${LINK}` : `\`drain-1\` has it, waiting until 2026-12-30 00:00 UTC: ${LINK}. Waiting for: a token.`, `${count}`);
-    assert.equal(await whoIn(inRef(commits(...list, ["c", `ouro-claim withdraws ${"a".repeat(40)}`, "2026-12-27T03:00:00Z"]))), `**Nobody has it**: ${LINK}`, `${count}, then withdrawn`);
+    assert.equal(await whoIn(inRef(commits(...list, ["c", `ouro-claim withdraws ${"a".repeat(40)}`, "2026-12-27T01:00:00Z"]))), `**Nobody has it**: ${LINK}`, `${count}, then withdrawn`);
   }
 });
 
@@ -336,7 +350,8 @@ test("a wait still counts when GitHub hides that its author is a member", () => 
 
 test("a claim that waits is its holder's until two hours after its time, however often that moved, and says why", () => {
   const waits = (until) => `Claimed by drain-1: building this now.\n\nWaiting for its coordinator to hand it on. It isn't free to take.\nLook again by: ${until}\n\n<!-- ouro-claim: drain-1 -->`;
-  const claimed = { ...said(waits("2026-12-30T19:00Z"), "2026-12-25T03:00:00Z"), updatedAt: "2026-12-28T00:00:00Z" };
+  const claimed = { ...said(waits("2026-12-30T19:00Z"), "2026-12-25T03:00:00Z"), updatedAt: "2026-12-28T00:00:00Z",
+    userContentEdits: { nodes: [{ diff: waits("2026-12-30T19:00Z"), editedAt: "2026-12-28T00:00:00Z" }, { diff: waits("2026-12-28T00:00Z"), editedAt: "2026-12-25T03:00:00Z" }] } };
   const at = (now) => whoHas([issue([claimed])], now);
   assert.match(at("2026-12-29T03:00:00Z"), /^`drain-1` has it, waiting until 2026-12-30 19:00 UTC: .*Waiting for its coordinator to hand it on\. It isn't free to take\.$/u);
   assert.match(at("2026-12-30T20:00:00Z"), /^`drain-1` has it, and was to look again by 2026-12-30 19:00 UTC: /u);
@@ -346,7 +361,9 @@ test("a claim that waits is its holder's until two hours after its time, however
 });
 
 test("a wait counts on any claim its holder made since it took the issue, and brings nothing back once another claim replaced a lapsed one", () => {
-  const waits = { ...said("Claimed by a: building this now.\n\nBlocked: Sam has to renew it.\nLook again by: 2026-12-30T19:00Z\n\n<!-- ouro-claim: a -->", "2026-12-25T03:00:00Z"), updatedAt: "2026-12-29T00:00:00Z" };
+  const text = (until) => `Claimed by a: building this now.\n\nBlocked: Sam has to renew it.\nLook again by: ${until}\n\n<!-- ouro-claim: a -->`;
+  const waits = { ...said(text("2026-12-30T19:00Z"), "2026-12-25T03:00:00Z"), updatedAt: "2026-12-29T00:00:00Z",
+    userContentEdits: { nodes: [{ diff: text("2026-12-30T19:00Z"), editedAt: "2026-12-29T00:00:00Z" }, { diff: text("2026-12-29T00:00Z"), editedAt: "2026-12-25T03:00:00Z" }] } };
   const at = (...comments) => whoHas([issue([waits, ...comments])], "2026-12-29T03:00:00Z");
   const post = (body, when) => said(`${body}\n\n<!-- ouro-${body.startsWith("Released") ? "claim-release" : "claim"}: ${/by (\w)/.exec(body)[1]} -->`, when);
   assert.match(at(post("Claim renewed by a: still working on this.", "2026-12-25T04:30:00Z")), /^`a` has it, waiting until/u);

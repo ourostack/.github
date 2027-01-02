@@ -1175,6 +1175,28 @@ expect 1 "when older pushes that weren't listed may have kept it, status doesn't
 # shellcheck disable=SC2046 # a word each
 new_issue; in_ref "$(claimed b)" 1620; echo '[{"body": "Fixes #7", "html_url": "https://github.com/ourostack/example/pull/8", "head": {"ref": "fix", "repo": {"full_name": "ourostack/example"}}}]' >"$work/stub/open-pulls"; pushes $(for i in $(seq 1 100); do echo "alice $((300 + i))"; done)
 same "but it has when the newest is too old anyway" "lapsed b" "$(standing)"
+# A wait written on a claim after it ran out doesn't bring it back either, in git or in a comment (ourostack/ouroboros#5867).
+edited() { # edited <minutes ago> <text>: the last comment gets new words then, as GitHub keeps them
+  jq --arg body "$2" --argjson at $((NOW - $1 * 60)) '.[-1] |= (($at | todateiso8601) as $t | .edits = ((.edits // [{diff: .body, editedAt: .created_at}]) + [{diff: $body, editedAt: $t}]) | .body = $body | .updated_at = $t)' "$work/stub/comments" >"$work/new" && mv "$work/new" "$work/stub/comments"
+}
+for kept in git comment; do
+  first_claim() { new_issue; if [ "$kept" = git ]; then in_ref "$(claimed a)" 600; first=$(tip); else in_comment "$(claimed a)" 600; fi; }
+  words() { if [ "$kept" = git ]; then says "$1" "$2"; else edited "$1" "$2"$'\n\n'"$(claimed a)"; fi; }
+  first_claim; words 590 "$(waiting "Waiting for a date: x" 2027-01-14T23:00Z)"; words 180 "$(waiting "Waiting for a date: x" 2027-01-15T12:00Z "Checked: not yet.")"
+  same "a wait moved after the claim ran out doesn't bring it back, in a $kept" "lapsed a since 2027-01-14T22:00:00Z last-activity 2027-01-14T22:00:00Z" "$(ouro "" status "$ISSUE" 2>/dev/null | cut -d' ' -f1-4,7-)"
+  first_claim; words 180 "$(waiting "Waiting for a date: x" 2027-01-15T12:00Z)"
+  same "nor does a first one" "lapsed a" "$(standing)"
+  first_claim; words 590 "$(waiting "Waiting for a date: x" 2027-01-15T05:30Z)"; words 180 "$(waiting "Waiting for a date: x" 2027-01-15T12:00Z "Checked: not yet.")"
+  same "one moved while it still stood keeps it" "claimed a" "$(standing)"
+  first_claim; words 590 "$(waiting "Waiting for a date: x" 2027-01-15T05:30Z)"; words 180 "On it again."
+  echo '[{"body": "Fixes #7", "html_url": "https://github.com/ourostack/example/pull/8", "head": {"ref": "fix", "repo": {"full_name": "ourostack/example"}}}]' >"$work/stub/open-pulls"; pushes alice 30 alice 100 alice 190
+  same "and so do pushes, when the first came while an earlier wait kept it" "claimed a" "$(standing)"
+  pushes alice 30 alice 100 alice 170
+  same "but not when it came after that wait was taken out" "lapsed a" "$(standing)"
+done
+rm "$work/stub/activity"; new_issue; in_comment "$(claimed a)" 600; edited 180 "$(waiting "Waiting for a date: x" 2027-01-15T12:00Z)"$'\n\n'"$(claimed a)"
+jq 'map(del(.edits))' "$work/stub/comments" >"$work/new" && mv "$work/new" "$work/stub/comments"
+expect 1 "when GitHub doesn't give the earlier texts, status doesn't say it lapsed" ouro "" status "$ISSUE"
 # GitHub can show such a push only after that last look, as it takes the claim. One more look after finds it, and the claim is taken back,
 # in git as in a comment, whether the push was to the pull request or to a branch linked on the issue (#1458).
 linked_branch() { # b claimed 7 three hours ago and linked a branch, last pushed to 170 minutes ago
