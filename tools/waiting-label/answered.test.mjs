@@ -59,6 +59,16 @@ test("a renewal, or a change beside the wait, hides no answer that came before i
   assert.match(heard([answer], undefined, { texts: [{ ...waits, body: claim("other", WAIT) }] }).why, /couldn't be found/, "another holder's wait");
 });
 
+test("each claim of a session is compared with what it said itself, and words GitHub no longer gives may have had the wait", () => {
+  const text = (id, notes, time) => ({ claim: id, body: notes === null ? null : claim(DRAIN, notes), at: at(time) }), other = WAIT.replace("the left-out files", "the log");
+  const since = (...texts) => waitWritten(texts, DRAIN, at("01:31"));
+  assert.equal(since(text("a", WAIT, "00:10"), text("b", other, "00:20"), text("a", `${WAIT}Saved: x\n`, "01:20")), at("00:20"));
+  assert.equal(since(text("a", WAIT, "00:10"), text("b", "", "01:20"), text("b", WAIT, "01:21")), at("00:10"), "notes that move to a newer claim are no new wait");
+  assert.equal(since(text("a", null, "00:10"), text("a", WAIT, "01:20")), at("00:10"));
+  const two = WAIT.replace("Look again", "Look again by: 2027-01-01T08:00Z\nLook again");
+  for (const same of [WAIT, WAIT.replace("Blocked:", "**Blocked:**"), WAIT.replace("are.", "are. ")]) assert.equal(since(text("a", two, "00:10"), text("a", same, "01:20")), at("00:10"));
+});
+
 test("a holder who answers each ask in a comment is asked twice a day at most, also when the claim is changed every time", () => {
   const ask = (time) => bot(`Time to look.\n\n${ANSWERED}`, at(time)), reply = (time) => said("Read it, it still waits.", at(time));
   const texts = [textOf(held), ...["01:40", "02:40"].map((time) => ({ body: claim(DRAIN, `${WAIT}Checked: at ${time}.\n`), at: at(time) }))];
@@ -87,7 +97,7 @@ test("a second request says something new, because Desk passes over a bot that o
 });
 
 // A small GitHub: one repository, its newest comments, and what one query says of the issues.
-const world = ({ comments = [held, answer], state = "OPEN", line = `claimed ${DRAIN} since x comment y last-activity 2027-01-02T08:00:00Z\n`, updated = at("01:02"), later = updated, git = [], where = "issues", errors } = {}) => {
+const world = ({ comments = [held, answer], state = "OPEN", line = `claimed ${DRAIN} since x comment y last-activity 2027-01-02T08:00:00Z\n`, updated = at("01:02"), later = updated, git = [], where = "issues", errors, lostEdits } = {}) => {
   const writes = [], asked = [];
   const read = async (path) => {
     if (path.startsWith("/orgs/")) return [{ full_name: REPO }];
@@ -96,7 +106,7 @@ const world = ({ comments = [held, answer], state = "OPEN", line = `claimed ${DR
     throw new Error(`404 ${path}`);
   };
   const ask = async (query) => {
-    if (query.startsWith("query{nodes(")) return { data: { nodes: comments.filter((c) => query.includes(`"${c.node_id}"`)).map((c) => ({ userContentEdits: { nodes: [{ editedAt: c.edited_at, diff: c.body }] } })) } };
+    if (query.startsWith("query{nodes(")) return { data: { nodes: comments.filter((c) => query.includes(`"${c.node_id}"`)).map((c) => ({ userContentEdits: { nodes: lostEdits ? [] : [{ editedAt: c.edited_at, diff: c.body }] } })) } };
     asked.push(query);
     const nodes = comments.map((c) => ({ id: c.node_id, body: c.body, createdAt: c.created_at, lastEditedAt: c.edited_at, url: c.html_url, authorAssociation: c.author_association, author: { __typename: c.user.type, login: c.user.login.replace("[bot]", "") } }));
     return { data: { repository: { i7: { number: 7, state, url: URL7, updatedAt: updated, comments: { totalCount: nodes.length, nodes } }, r7: git.length ? { history: { nodes: git } } : null } }, ...(errors && { errors }) };
@@ -129,9 +139,15 @@ test("only a claim that waits is asked about: not one being built, lapsed, relea
 test("it asks who has an issue only where a claim gives a time to come, in a comment or in git", async () => {
   const none = world({ comments: [said(claim(DRAIN), "2026-12-31T19:18:07Z"), answer] });
   assert.deepEqual([await none.go(), none.claims], [[], []]);
-  const git = world({ comments: [answer], git: [{ message: claim(DRAIN, WAIT), committedDate: "2027-01-01T21:57:48Z" }] });
+  const git = world({ comments: [answer], git: [{ oid: "a".repeat(40), message: claim(DRAIN, WAIT), committedDate: "2027-01-01T21:57:48Z" }] });
   assert.equal((await git.go())[0].act, LOOK);
   assert.match(git.asked[0], /object\(expression:"refs\/ouro-claims\/7"\)/, "by `ref` GitHub says there is none");
+});
+
+test("an answer isn't lost where GitHub gives none of the claim's earlier words", async () => {
+  const edited = { ...held, edited_at: at("01:20") };
+  assert.equal((await world({ comments: [edited, answer], lostEdits: true }).go())[0].act, LOOK);
+  assert.equal((await world({ comments: [edited, answer] }).go())[0].act, LEAVE);
 });
 
 test("a closed issue, a pull request, and an issue that changed meanwhile get nothing", async () => {

@@ -16,7 +16,7 @@ const HOUR_MS = 3_600_000, DAY_MS = 24 * HOUR_MS;
 const BACK_MS = 30 * HOUR_MS; // a comment that has to wait for tomorrow's ask is still found then, and so is one that came while runs failed
 const A_DAY = 2; // asks: the first comment often only says who to ask. More could go on for ever with a holder who answers each in a comment.
 const BATCH = 15; // issues in one query
-const COMMENTS = 100, CLAIMS = 50; // the newest of an issue that one query reads
+const COMMENTS = 100, CLAIMS = 100; // the newest of an issue that one query reads
 
 // A marker counts on a line of its own. One that is quoted or shown in code is somebody talking about it.
 const marker = (body, form) => unfenced(body).map((line) => line.match(form)?.[1]).find((found) => found !== undefined);
@@ -29,14 +29,23 @@ const isAsk = (c) => ours(c) && c.body?.includes(ANSWERED);
 const newest = (dates) => dates.filter(Boolean).sort().at(-1);
 const isAhead = (time, now) => Date.parse(time) > Date.parse(now);
 
-/** When the wait that `session`'s claim gives now was written: `texts` are all its claims have said, each with when. A renewal, or a change to
- * the rest of the text, isn't a new wait, so it can't hide an answer that nobody has read. A new time, reason or `Checked:` line is one. */
+/** What a text says it waits for, without what changes nothing: bold type, spaces, and times that have passed. */
+const waitIn = (body, now) => JSON.stringify([[...new Set(times(body).filter((time) => isAhead(time, now)))].sort(),
+  unfenced(body).map((line) => line.replace(/\*\*/g, "").trim()).filter((line) => /^(?:[-*+] )?(?:waiting (?:for|on)|blocked|blocker|checked)\b/i.test(line))]);
+/** When the wait that `session`'s claims give now was written. `texts` are all they have said, oldest first where the times are the same: which
+ * `claim`, `at` when, and the `body`, or null where GitHub no longer gives it. A renewal, or a change to the rest of the text, isn't a new wait, so
+ * it can't hide an answer that nobody has read. A new time, reason or `Checked:` line is one. */
 export function waitWritten(texts, session, now) {
-  let last, since;
-  for (const { body, at } of texts.filter((text) => claimOf(text.body) === session).sort((a, b) => a.at.localeCompare(b.at))) {
+  const last = new Map(), lost = new Map(); // by claim: its newest wait, and since when its words are missing
+  let since;
+  for (const { claim, body, at } of texts.filter((text) => text.body === null || claimOf(text.body) === session).sort((a, b) => a.at.localeCompare(b.at))) {
+    if (body === null) { if (!lost.has(claim)) lost.set(claim, at); continue; }
+    const from = lost.get(claim) ?? at; // the same wait may have stood in the missing words
+    lost.delete(claim);
     if (!times(body).some((time) => isAhead(time, now))) continue;
-    const wait = JSON.stringify([times(body), unfenced(body).filter((line) => /^\s*(?:[-*+] )?(?:\**)(?:waiting (?:for|on)|blocked|blocker|checked)\b/i.test(line))]);
-    if (wait !== last) [last, since] = [wait, at];
+    const wait = waitIn(body, now);
+    if (![...last.values()].includes(wait)) since = newest([since, from]);
+    last.set(claim, wait);
   }
   return since;
 }
@@ -76,7 +85,7 @@ const asRest = (c) => ({ node_id: c.id, body: c.body, created_at: c.createdAt, e
 /** Each issue with its comments and its claims kept in git. Asking for those by `ref` gives nothing, as if there were none: GitHub shows that only for branches and tags. */
 async function details(repo, numbers, ask) {
   const [owner, name] = repo.split("/").map((part) => JSON.stringify(part));
-  const query = `query{repository(owner:${owner},name:${name}){${numbers.map((n) => `i${n}:issue(number:${n}){number state url updatedAt comments(last:${COMMENTS}){totalCount nodes{id body createdAt lastEditedAt url authorAssociation author{__typename login}}}} r${n}:object(expression:"refs/ouro-claims/${n}"){... on Commit{history(first:${CLAIMS}){nodes{message committedDate}}}}`).join(" ")}}}`;
+  const query = `query{repository(owner:${owner},name:${name}){${numbers.map((n) => `i${n}:issue(number:${n}){number state url updatedAt comments(last:${COMMENTS}){totalCount nodes{id body createdAt lastEditedAt url authorAssociation author{__typename login}}}} r${n}:object(expression:"refs/ouro-claims/${n}"){... on Commit{history(first:${CLAIMS}){nodes{oid message committedDate}}}}`).join(" ")}}}`;
   const { data, errors = [] } = await ask(query);
   const got = data?.repository;
   // Without this, a claim that couldn't be read would look like none.
@@ -85,16 +94,20 @@ async function details(repo, numbers, ask) {
     const issue = got?.[`i${n}`];
     if (unread(n) || !Array.isArray(issue?.comments?.nodes)) return { repo, number: n, error: "GitHub didn't give all of it" };
     return { repo, number: n, state: issue.state, url: issue.url, updated_at: issue.updatedAt, more: issue.comments.totalCount > issue.comments.nodes.length,
-      comments: issue.comments.nodes.map(asRest), texts: (got[`r${n}`]?.history?.nodes ?? []).map(({ message, committedDate }) => ({ body: message, at: committedDate })) };
+      comments: issue.comments.nodes.map(asRest), texts: (got[`r${n}`]?.history?.nodes ?? []).toReversed().map(({ oid, message, committedDate }) => ({ claim: message.match(/^ouro-claim says ([0-9a-f]{40})\n/)?.[1] ?? oid, body: message, at: committedDate })) };
   });
 }
 
-/** All that the claims in comments have said, each with when. GitHub's list has the text a comment was made with and each later one. */
+/** All that the claims in comments have said, as waitWritten takes it. GitHub's list has the text a comment was made with and each later one, newest first. */
 async function said(claims, ask) {
   if (!claims.length) return [];
   const { data, errors } = await ask(`query{nodes(ids:${JSON.stringify(claims.map((c) => c.node_id))}){... on IssueComment{userContentEdits(first:100){nodes{editedAt diff}}}}}`);
   if (errors || data?.nodes?.length !== claims.length) throw new Error("transient: GitHub didn't say how its claim was edited");
-  return claims.flatMap((c, i) => [...(data.nodes[i]?.userContentEdits?.nodes ?? []).map(({ diff, editedAt }) => ({ body: diff ?? "", at: editedAt })), { body: c.body, at: c.edited_at }]);
+  return claims.flatMap((c, i) => {
+    const edits = data.nodes[i]?.userContentEdits?.nodes ?? [];
+    const before = !edits.length && c.edited_at > c.created_at ? [{ diff: null, editedAt: c.created_at }] : edits.toReversed();
+    return [...before.map(({ diff, editedAt }) => ({ claim: c.node_id, body: diff ?? null, at: editedAt })), { claim: c.node_id, body: c.body, at: c.edited_at }];
+  });
 }
 
 export async function sweep({ now = new Date().toISOString(), read = gh, ask = (query) => gh("/graphql", { method: "POST", body: { query } }), write = post, claimOf: whoHas = claimFrom, dry = false, log = console.log } = {}) {
