@@ -48,7 +48,7 @@ jq_ready; same "an installed jq older than 1.7 is passed over" "0 jq-$jq_version
 gh() {
   case "$*" in
     *"/pulls?state=open"*) printf 'last\n%s\n' '{"html_url":"https://github.com/o/r/pull/9","body":"Fixes #7","head":{"ref":"b","repo":{"full_name":"o/r"}}}' ;;
-    *"/activity"*) echo "1000|1970-01-01T00:16:40Z" ;;
+    *"/activity"*) printf 'read\n1000|1970-01-01T00:16:40Z\n' ;; # "read": it was a list
     *) return 1 ;;
   esac
 }
