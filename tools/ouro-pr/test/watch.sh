@@ -881,7 +881,7 @@ is "the next wait starts from GitHub's own time" 1 "--since 2026-12-28T08:09:10Z
 fresh; pull 1 1 open false blocked; checks aaa 1 "$red"; judged 1 BLOCKED auto false "$bad"
 run o/r#1 --since "$since"
 is "a failed one is only listened to from then on" 1 "to go on waiting: gh ouro-pr watch --hear https://github.com/o/r/pull/1 --since 20"
-is "until it's changed" 1 "once you've changed one that has --hear, name it without that"
+is "until it's changed, with the command that waits for its checks again" 1 "once you've changed one that has --hear, name it without that, and its checks count again: gh ouro-pr watch https://github.com/o/r/pull/1 --since 20"
 run o/r#1 --since "$since" --hear o/r#1 --for 0
 is "its first look says it again" 1 "failed"
 run --hear o/r#1 --since "$since" --for 0

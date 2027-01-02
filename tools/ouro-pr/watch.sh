@@ -960,7 +960,7 @@ start_hearing() {
 # go_on [all]: what's left unread, and the command for the next wait, which misses nothing said in between. One that's still open though
 # the wait on it has ended is only listened to from then on, or it would end every next wait at once. With "all", nothing is left to wait for.
 go_on() {
-  local i flags="" links="" listens="" since=""
+  local i flags="" links="" listens="" since="" mended="" others=""
   [ -n "$heard_until" ] || return 0
   for i in ${unread[@]+"${unread[@]}"}; do say "$(link "$i") couldn't be read for new comments ($deaf). Read those since $heard_until yourself."; done
   for i in "${!kinds[@]}"; do
@@ -968,6 +968,7 @@ go_on() {
     [ -z "${gone[$i]}" ] || continue
     [ -n "${finished[$i]}${hears[$i]}" ] || links+=" $(link "$i")"
     [ -z "${finished[$i]}${hears[$i]}${approves[$i]}" ] || listens+=" --hear $(link "$i")"
+    if [ -n "${finished[$i]}" ] && [ -z "${hears[$i]}" ]; then mended+=" $(link "$i")"; elif [ -n "${hears[$i]}${approves[$i]}" ]; then others+=" --hear $(link "$i")"; fi
     [ "${kinds[$i]}" = run ] || since=" --since $next_from$skips$ahead"
   done
   [ -n "$links$listens" ] || return 0
@@ -976,7 +977,7 @@ go_on() {
   [ -z "$minutes" ] || flags+=" --for $minutes"
   if [ "${1:-}" = all ]; then say "nothing is left to wait for. To only listen for more words: gh ouro-pr watch$listens$flags$since"
   else say "to go on waiting: gh ouro-pr watch$links$listens$flags$since"; fi
-  [ -z "$listens" ] || say "--hear only listens, and says nothing of the checks there: once you've changed one that has --hear, name it without that, and its checks count again"
+  [ -z "$listens" ] || say "--hear only listens, and says nothing of the checks there: once you've changed one that has --hear, name it without that, and its checks count again${mended:+: gh ouro-pr watch$links$mended$others$flags$since}"
   [ -z "$told_of" ] || say "if you answer first, add --skip <the link of your answer>, one for each, or it ends the wait"
   for i in $apps; do say "if all $i posts is a status on a timer, add --skip ${i%"[bot]"}"; done
 }
