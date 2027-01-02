@@ -2330,8 +2330,8 @@ only_a_wait() {
     say "$not_done: that comment says more than that it waits, and this would end that too:"
     sed 's/^/  /' <<<"$more" >&2
     if [[ $1 == */pull/* ]]; then
-      say "If that still counts, rewrite the wait to say only what is left: gh ouro-pr wait $1 \"<what is in the way now>, because <why>\" --which $2. If nothing is in the way, change the comment to only its wait first: $link"
-    else say "If only the wait has ended, end it by hand: take out its first line and its \"Look again by:\" line, and leave the rest: $link"; fi
+      say "If any of that still counts, rewrite the wait so that it says all of it: gh ouro-pr wait $1 \"<what is in the way now>, because <why>\" --which $2. Only what you have read and know to be over may go: $link"
+    else say "If the wait itself has ended, edit the comment by hand: take out only the wait, and keep everything else it says, all of the above included, also where that shares a line with the wait: $link"; fi
     return 1
   fi
   say "That wait says now:"

@@ -105,6 +105,7 @@ for more in "Do not merge before Ari has looked at it." "It also needs #4 first.
   expect 1 "and one that the tool wrote: $more" end-wait 5 "#9 merged"
   says "shows it too" "$more"
   says "and how to keep what is left" "gh ouro-pr wait $PULL"
+  never_says "without telling anybody to cut the comment down to its wait" "to only its wait"
   same "and holds as well" 90 "$(held)"
 done
 for plain in "#9 to merge, because this needs it" "a date: the offer opens then. Look again by: 2027-01-16T08:00Z" $'a reader, because nobody else has read it\nWho starts: the writer' \
@@ -182,6 +183,10 @@ refuses() { # refuses <what is left over> <the comment>
   says "and what is left over is shown" "$1"
 }
 refuses "Do not start this before Ari has looked at it himself." "Blocked on #3. Do not start this before Ari has looked at it himself."
+# The stop is in the first line here, so nobody may be told to take that line out.
+never_says "and nobody is told to take out a line that holds it" "its first line"
+says "but only the wait" "take out only the wait"
+says "and to keep the rest" "keep everything else it says"
 refuses "It also needs #4 first." $'Blocked on #3.\nIt also needs #4 first.'
 refuses "Ari looks at it himself first" $'Blocked on #3\n'"$TIME"$'\n\n- Ari looks at it himself first'
 refuses "and on Ari" "Blocked on #3 and on Ari's own look"
