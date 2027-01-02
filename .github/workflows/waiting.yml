@@ -3,6 +3,7 @@ name: Waiting too long
 # Keeps one issue current: what has waited over 8 hours for an answer in our public repositories, oldest first.
 # It only shows, and no check depends on it. tools/waiting/waiting.mjs says how it decides.
 # A second job brings somebody to issues whose `waiting` label would keep them from everybody: tools/waiting-label/waiting-label.mjs (#1350).
+# It also asks whoever holds an issue only to wait on it to look again, once somebody has answered there: tools/waiting-label/answered.mjs.
 # The tests of both run in brand-audit.yml's red-main-tests, before a merge. Here a failing one would stop the jobs (#1263).
 # Pull requests get no dry run: each read every repository, about 1,500 calls, on this repository's shared hourly allowance,
 # and on 1 January five in an hour helped use it up (#1364). For one, run node tools/waiting/waiting.mjs, which only prints.
@@ -79,3 +80,9 @@ jobs:
           GH_TOKEN: ${{ steps.app.outputs.token }}
         shell: bash
         run: node tools/waiting-label/waiting-label.mjs | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Ask the holder to look where an answer may have come
+        if: ${{ !cancelled() && steps.app.outcome == 'success' }}
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+        shell: bash
+        run: node tools/waiting-label/answered.mjs | tee -a "$GITHUB_STEP_SUMMARY"
