@@ -2,8 +2,8 @@
 // Live claims that a reader could call free: runs the whole claim tool, the PR clock and Desk's issue poll on a pretend GitHub, and compares each with
 // what was agreed for ouro-gone-workers-1. Reads and writes nothing on GitHub.
 //   node live-claims.mjs <checkout of ourostack/.github> <checkout of ourostack/desk>
-// PASS, and exit 0, only when all 45 are right in all three: the 25 agreed cases, x1 to x5, y1 to y3, z1, w1 to w6, u1 to u4 and t1, each with its claim in a comment
-// and in git, so 90 lines. It runs `status --claim`, not `claim` itself, so what only a claim or a takeover asks GitHub isn't covered. New shapes are printed apart and don't count until we agree they do. "the pretend gh wasn't ready for" is a gap in this script. WHY=1 says what Desk couldn't tell.
+// PASS, and exit 0, only when all 52 are right in all three: the 25 agreed cases, x1 to x5, y1 to y3, z1, w1 to w6, u1 to u4, t1, r1, r2 and s1 to s5, each with its claim in a comment
+// and in git, so 104 lines. It runs `status --claim`, not `claim` itself, so what only a claim or a takeover asks GitHub isn't covered. New shapes are printed apart and don't count until we agree they do. "the pretend gh wasn't ready for" is a gap in this script. WHY=1 says what Desk couldn't tell.
 // Times are minutes since the claim. It puts one file beside Desk's tests, whose pretend GitHub it uses, and takes it away again.
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { execFile } from "node:child_process";
@@ -42,11 +42,11 @@ async function clock(k,w){base=k.base??0;const gq=(c)=>({body:c.body,createdAt:c
  const log=[];await C.findOwners([main],prs,new Date(Z.NOW+(k.now+base)*6e4).toISOString(),run,rest,(m)=>log.push(m));const who=String(main.who);if(log.length)console.log("   the PR clock could not read something, or this script has no answer for it:",log.join("; ").slice(0,200));
  return /`peer` has it/.test(who)?"live":/Nobody has it/.test(who)?"lapsed":/peer/.test(who)?"unknown":"? "+who.slice(0,160)}
 async function desk(k,w){base=k.base??0;const d=await Z.peerWorld({7:w.comments.map(({edits,...c})=>c)},w.raw?{7:w.raw}:{});d.edits=Object.fromEntries(w.comments.filter((c)=>c.edits.length).map((c)=>[c.node_id,c.edits]));d.pulls=w.pulls.filter((p)=>p.state==="open");d.closed=w.pulls.filter((p)=>p.state==="closed");
- const newest=[iso(0),...w.comments.map((c)=>c.updated_at)].sort().at(-1);for(const i of d.issues)i.updated_at=newest;
+ const newest=[iso(0),...w.comments.map((c)=>c.updated_at)].sort().at(-1);for(const i of d.issues){i.updated_at=newest;if(k.released)i.assignees=[]}
  const get=d.api.get;d.api.get=async(route,...r)=>new URL("https://x"+route).pathname===`/repos/${repo}`?{body:{default_branch:"main"}}:/\/issues\/7\/timeline$/.test(new URL("https://x"+route).pathname)?{body:w.timeline}:get(route,...r);
  d.timeline=async()=>w.timeline;d.api.timeline=async()=>w.timeline;d.texts=w.pullTexts;
  d.api.pull=async(where,id)=>{const x=where.toLowerCase()===repo.toLowerCase()&&w.pulls.find((y)=>y.number===id);if(!x)throw Object.assign(new Error("Not Found"),{status:404});return x};
- d.pushes={get:(ref)=>w.activity[ref.replace("refs/heads/","")]??[]};const a=[...(await d.at(k.now+base)),...(await d.at(k.now+base+.02))];const s=d.state();if(a.some(([,why])=>why==="claim lapsed"))return "lapsed";const p=s.seen[7]?.peer;if(p&&Math.abs((p.due-Z.NOW)/6e4-base-k.now-60)<.1)return "unknown";if(s.lastErrorCode){if(process.env.WHY)console.log("   desk:",s.lastErrorCode,s.lastError);return "unknown"}return p&&s.seen[7].notifiedLapse===p.id?"lapsed":"live"}
+ d.pushes={get:(ref)=>w.activity[ref.replace("refs/heads/","")]??[]};const a=[...(await d.at(k.now+base)),...(await d.at(k.now+base+.02))];const s=d.state();if(k.released){const m=s.seen[7]??{};return a.some(([,why])=>/released/.test(why))?"offered":m.released&&m.releaseHeld?"held":"unknown"}if(a.some(([,why])=>why==="claim lapsed"))return "lapsed";const p=s.seen[7]?.peer;if(p&&Math.abs((p.due-Z.NOW)/6e4-base-k.now-60)<.1)return "unknown";if(s.lastErrorCode){if(process.env.WHY)console.log("   desk:",s.lastErrorCode,s.lastError);return "unknown"}return p&&s.seen[7].notifiedLapse===p.id?"lapsed":"live"}
 const P=(n,branch,x={})=>({n,branch,...x}), link=(b)=>`\n\nBranch: https://github.com/${repo}/tree/${b}`, I="I'm implementing this.";
 export const cases=[
  // the pretend GitHub itself: what was right before must be right here too
@@ -109,11 +109,39 @@ const trial=[
  {name:"y4: the link is put in only after the claim ran out, to a branch pushed while it stood",now:200,noteEdits:[[130,link("a")]],pushes:{a:[90]},want:"live"},
  {name:"y5: a link that stood before the claim was made, edited out since",now:200,comments:[{at:-30,body:"On"+link("a"),edits:[{at:115,body:"Gone."}]}],pushes:{a:[110]},want:"lapsed"},
 ].map((k)=>({...k,trial:/^(y[45]|v[12]):/.test(k.name)}));
-cases.push(...more,...trial);cases.push(...cases.map((k)=>({...k,name:k.name.replace(":"," in git:"),git:true})));
+// A time is read by all three in each way that Desk read it before: a T or a space, and after a space also " UTC" for the Z.
+const letGo={at:20,body:"Released by peer\n\n<!-- ouro-claim-release: peer -->"},due=/(\d{4}-\d\d-\d\d)T(\d\d:\d\d)Z/g,spaced=(text)=>text.replace(due,"$1 $2Z"),utc=(text)=>text.replace(due,"$1 $2 UTC"),offer="a date: the offer opens then";
+const settled=[
+ {name:"r1: a claim that waits for a person until a time is released: the issue stays held (before the start)",base:OLD,now:30,note:old("a person: the owner",3000),released:true,comments:[letGo],want:"lapsed",tool:"free",desk:"held"},
+ {name:"r2: the same after the start",base:NEW,now:30,note:fresh("a person: the owner",3000),released:true,comments:[letGo],want:"lapsed",tool:"free",desk:"held"},
+ {name:"s1: a time with a space and Z, before the start",base:OLD,now:180,note:spaced(old(offer,3000)),want:"live"},
+ {name:"s2: a time with a space and Z, after the start",base:NEW,now:180,note:spaced(fresh(offer,3000)),want:"live"},
+ {name:"s3: a time with a space and UTC, before the start",base:OLD,now:180,note:utc(old(offer,3000)),want:"live"},
+ {name:"s4: a time with a space and UTC, after the start",base:NEW,now:180,note:utc(fresh(offer,3000)),want:"live"},
+ {name:"s5: a time with a space ends like any other, a minute after it",base:NEW,now:301,note:spaced(fresh(offer,300)),want:"lapsed"},
+];
+trial.push({name:"r3: a claim that waits for nothing is released",base:NEW,now:30,released:true,comments:[letGo],want:"lapsed",tool:"free",desk:"offered",trial:true},
+ {name:"s6: a time with a space is moved without Checked",base:NEW,now:301,note:spaced(fresh(offer,300)),noteEdits:[[200,spaced(fresh(offer,600))]],want:"lapsed",trial:true},
+ {name:"s7: the same with Checked",base:NEW,now:301,note:spaced(fresh(offer,300)),noteEdits:[[200,spaced(fresh(offer,600))+"\nChecked: not open yet"]],want:"live",trial:true});
+// Not agreed: each reader's answer is printed, and none is called right or wrong.
+const undecided=[
+ {name:"q1: a claim that waits for a person, with no time, is released",base:NEW,now:30,note:"\n\nWaiting for a person: the owner",released:true,comments:[letGo]},
+ {name:"q2: a claim that waits for a date until a time is released",base:NEW,now:30,note:fresh(offer,3000),released:true,comments:[letGo]},
+ {name:"q3: a time with seconds, after the start",base:NEW,now:180,note:fresh(offer,3000).replace(due,"$1T$2:00Z")},
+].map((k)=>({...k,trial:true,undecided:true}));
+cases.push(...more,...settled,...trial,...undecided);cases.push(...cases.map((k)=>({...k,name:k.name.replace(":"," in git:"),git:true})));
 const count={gate:[0,0,0],trial:[0,0,0]},began=Date.now(),worldsOf=cases.map(build),toolSaid=[];
 let next=0;const tools6=Promise.all(Array.from({length:6},async()=>{while(next<cases.length){const i=next++;toolSaid[i]=await tool(cases[i],worldsOf[i])}}));await tools6;const toolTook=Date.now()-began;
-for(const [i,k] of cases.entries()){const w=worldsOf[i],g={tool:toolSaid[i],clock:await clock(k,w),desk:await desk(k,w)},e={tool:k.want,clock:k.want,desk:k.desk??k.want};
- const bad=Object.keys(g).filter((r)=>g[r]!==e[r]),c=count[k.trial?"trial":"gate"];c[0]++;c[1]+=bad.length>0;c[2]+=bad.some((r)=>e[r]==="live"&&["lapsed","free"].includes(g[r]));
+for(const [i,k] of cases.entries()){const w=worldsOf[i],g={tool:toolSaid[i],clock:await clock(k,w),desk:await desk(k,w)},e={tool:k.tool??k.want,clock:k.want,desk:k.desk??k.want};
+ if(k.undecided){console.log("OPEN   "+k.name+"   "+Object.entries(g).map(([n,v])=>`${n}: ${v.slice(0,12)}`).join(", "));continue}
+ const bad=Object.keys(g).filter((r)=>g[r]!==e[r]),c=count[k.trial?"trial":"gate"];c[0]++;c[1]+=bad.length>0;c[2]+=bad.some((r)=>["live","held"].includes(e[r])&&["lapsed","free","offered"].includes(g[r]));
  console.log((bad.length?"WRONG ":"ok    ")+k.name+" -> "+k.want+(bad.length?"   "+bad.map((r)=>`${r}: ${g[r]}`).join(", "):""))}
-for(const [n,[all,wrong,free]] of Object.entries(count))console.log(`${n==="gate"?"THE 45, twice each":"new shapes, apart"}: ${all-wrong} of ${all} right, ${free} live claims called free`);
-console.log(`seconds: the claim tool ${Math.round(toolTook/1000)}, the other two ${Math.round((Date.now()-began-toolTook)/1000)}`);console.log(count.gate[1]?"FAIL":"PASS");process.exit(count.gate[1]?1:0);
+for(const [n,[all,wrong,free]] of Object.entries(count))console.log(`${n==="gate"?"THE 52, twice each":"new shapes, apart"}: ${all-wrong} of ${all} right, ${free} live claims called free`);
+console.log(`seconds: the claim tool ${Math.round(toolTook/1000)}, the other two ${Math.round((Date.now()-began-toolTook)/1000)}`);// The start stands in three places, and they have to agree. The page says it in words.
+const read=(at)=>readFileSync(at,"utf8"),epoch=/^waits_strict_from=(\d+)/m.exec(read(join(tools,"tools/ouro-pr/ouro-pr.sh")))?.[1],iso3=(text)=>/STRICT_FROM = Date\.parse\("([^"]+)"\)/.exec(text)?.[1];
+const starts={"ouro-pr.sh":epoch?new Date(epoch*1e3).toISOString():"none","red-owner.mjs":iso3(read(join(tools,"tools/pr-clock/red-owner.mjs")))??"none","Desk's issue-claims.js":iso3(read(join(deskAt,"plugins/desk/mcp/src/runtime/issue-claims.js")))??"none"};
+const same=new Set(Object.values(starts).map((t)=>t==="none"?t:Date.parse(t))).size===1;
+console.log(`${same?"the start":"THE START DIFFERS"}: ${same?Object.values(starts)[0]:Object.entries(starts).map(([n,t])=>`${n} ${t}`).join(", ")}`);
+const words=[...new Set(read(join(tools,"agents/claim-before-building.md")).match(/\d\d:\d\d UTC on \d+ \w+ \d{4}/g)??[])],start=new Date(START),said=`${start.toISOString().slice(11,16)} UTC on ${start.getUTCDate()} ${start.toLocaleString("en-GB",{month:"long",timeZone:"UTC"})} ${start.getUTCFullYear()}`;
+if(words.some((w)=>w!==said))console.log(`NOTE, not counted: agents/claim-before-building.md says ${words.join(" and ")}, and the code ${said}`);
+const pass=same&&!count.gate[1];console.log(pass?"PASS":"FAIL");process.exit(pass?0:1);
