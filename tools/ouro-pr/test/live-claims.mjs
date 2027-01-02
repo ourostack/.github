@@ -144,12 +144,12 @@ settled.push(
  {name:"m4: taken over in between, so only the newer one counts",base:OLD,now:560,first:"Claimed by prior: building this now.\n\n<!-- ouro-claim: prior -->"+old("the author.",480),comments:[{at:370,body:"Taken over by peer from prior: building this now."+MARK+old(short,400)}],want:"lapsed"});
 // Saved copies (ourostack/desk#4906): a note of where unfinished work is kept says nothing about whether somebody is on it.
 const copy=`\n\nNext: the last test.\nSaved copy: https://github.com/${repo}/commit/${"ab".repeat(20)}`,before="Claimed by prior: building this now.\n\n<!-- ouro-claim: prior -->",priorLets=(at)=>({at,body:"Released by prior\n\n<!-- ouro-claim-release: prior -->"});
-trial.push({name:"c1: a claim that notes a saved copy, in time",now:119,note:copy,want:"live",trial:true},{name:"c2: the same, run out",now:121,note:copy,want:"lapsed",trial:true},
- {name:"c3: the saved copy is noted by an edit at 60, which is no sign of work",now:121,noteEdits:[[60,copy]],want:"lapsed",trial:true},{name:"c4: a saved copy noted at 60, and a push at 90",now:200,noteEdits:[[60,copy]],pulls:[P(12,"a")],pushes:{a:[90]},want:"live",trial:true},
- {name:"c5: an old wait with a saved copy beside it keeps its time",base:OLD,now:590,note:old("the author.",480)+copy,want:"live",trial:true},
- {name:"c6: released after a saved copy",base:NEW,now:30,note:copy,released:true,comments:[letGo],want:"lapsed",tool:"free",desk:"offered",trial:true},
- {name:"c7: somebody else's claim after such a release, in time",now:130,first:before+copy,comments:[priorLets(20),{at:25,body:claim}],want:"live",trial:true},
- {name:"c8: the same, run out",now:146,first:before+copy,comments:[priorLets(20),{at:25,body:claim}],want:"lapsed",trial:true});
+trial.push({name:"saved1: a claim that notes a saved copy, in time",now:119,note:copy,want:"live",trial:true},{name:"saved2: the same, run out",now:121,note:copy,want:"lapsed",trial:true},
+ {name:"saved3: the saved copy is noted by an edit at 60, which is no sign of work",now:121,noteEdits:[[60,copy]],want:"lapsed",trial:true},{name:"saved4: a saved copy noted at 60, and a push at 90",now:200,noteEdits:[[60,copy]],pulls:[P(12,"a")],pushes:{a:[90]},want:"live",trial:true},
+ {name:"saved5: an old wait with a saved copy beside it keeps its time",base:OLD,now:590,note:old("the author.",480)+copy,want:"live",trial:true},
+ {name:"saved6: released after a saved copy",base:NEW,now:30,note:copy,released:true,comments:[letGo],want:"lapsed",tool:"free",desk:"offered",trial:true},
+ {name:"saved7: somebody else's claim after such a release, in time",now:130,first:before+copy,comments:[priorLets(20),{at:25,body:claim}],want:"live",trial:true},
+ {name:"saved8: the same, run out",now:146,first:before+copy,comments:[priorLets(20),{at:25,body:claim}],want:"lapsed",trial:true});
 trial.push({name:"r3: a claim that waits for nothing is released",base:NEW,now:30,released:true,comments:[letGo],want:"lapsed",tool:"free",desk:"offered",trial:true},
  {name:"s6: a time with a space is moved without Checked",base:NEW,now:301,note:spaced(fresh(offer,300)),noteEdits:[[200,spaced(fresh(offer,600))]],want:"lapsed",trial:true},
  {name:"s7: the same with Checked",base:NEW,now:301,note:spaced(fresh(offer,300)),noteEdits:[[200,spaced(fresh(offer,600))+"\nChecked: not open yet"]],want:"live",trial:true});
