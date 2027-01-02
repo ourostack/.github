@@ -22,6 +22,12 @@ if [ -f "$STUB_DIR/refuse" ] && [[ "$*" =~ $(cat "$STUB_DIR/refuse") ]]; then ca
 if [ -f "$STUB_DIR/repeats" ] && [ "${2:-}" = repos/ourostack/example/issues/7 ] && [ "${MS_DESK_GH_REPEAT_WINDOW:-600}" != 0 ]; then echo "already asked twice" >&2; exit 3; fi
 # A $STUB_DIR/stall file holds part of a call that isn't answered for a minute.
 if [ -f "$STUB_DIR/stall" ] && [[ "$*" == *"$(cat "$STUB_DIR/stall")"* ]]; then sleep 60; exit 1; fi
+# A "thing-issue-12" or "thing-run-77" file has what GitHub says of what a claim waits for.
+if [[ "$*" =~ ^api\ repos/ourostack/example/(issues|actions/runs)/([0-9]+)\ --jq\ if\ [.]stat(e|us)\ ==\ .*(closed_at|updated_at) ]]; then
+  kind=issue; [ "${BASH_REMATCH[1]}" = issues ] || kind=run
+  [ -f "$STUB_DIR/thing-$kind-${BASH_REMATCH[2]}" ] || exit 1
+  gh_jq "${@: -1}" <"$STUB_DIR/thing-$kind-${BASH_REMATCH[2]}"; exit
+fi
 # With a $STUB_DIR/comments file, issue 7's comments are kept there as GitHub returns them, and the script's own jq reads them. A
 # "lost-comment" file makes the answer to a new comment fail.
 # An "on-list" file is run before each list of them, and can set list to an older one.
@@ -39,14 +45,20 @@ if [ -f "$STUB_DIR/comments" ]; then
       list=$STUB_DIR/comments
       # shellcheck disable=SC1091 # a test writes it
       [ ! -f "$STUB_DIR/on-list" ] || . "$STUB_DIR/on-list"
-      jq '.[:100]' "$list" | gh_jq "${@: -1}"
+      jq '.[:100] | map(.node_id //= "C_\(.html_url | split("-") | last)")' "$list" | gh_jq "${@: -1}"
       if [ -f "$STUB_DIR/after-read" ]; then mv "$STUB_DIR/after-read" "$STUB_DIR/comments"; fi
       exit ;;
     "api repos/ourostack/example/issues/comments/"*)
       jq -e --arg id "${2##*/}" 'any(.[]; .html_url | endswith("-" + $id))' "$STUB_DIR/comments" >/dev/null || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
-      jq --arg id "${2##*/}" '.[] | select(.html_url | endswith("-" + $id))' "$STUB_DIR/comments" | gh_jq "${@: -1}"; exit ;;
+      jq --arg id "${2##*/}" '.[] | select(.html_url | endswith("-" + $id)) | .node_id //= "C_\($id)"' "$STUB_DIR/comments" | gh_jq "${@: -1}"; exit ;;
+    "api graphql -f query=query{nodes(ids:"*linkEdits*) # the same, for several
+      jq --arg query "$4" '{data: {nodes: [.[] | "C_\(.html_url | split("-") | last)" as $id | select($query | contains("\"\($id)\"")) | {id: $id, body, createdAt: .created_at, updatedAt: .updated_at, authorAssociation: .author_association,
+        author: {login: .user.login}, linkEdits: {totalCount: (.edits // [] | length), nodes: (.edits // [])}}]}}' "$STUB_DIR/comments" | gh_jq "${@: -1}"; exit ;;
+    "api graphql -f id=C_"*claimEdits*) # every text a comment has had
+      jq --arg id "${4#id=C_}" '{data: {node: (.[] | select(.html_url | endswith("-" + $id)) | {body, createdAt: .created_at, updatedAt: .updated_at, authorAssociation: .author_association,
+        author: {login: .user.login}, claimEdits: {totalCount: (.edits // [] | length), nodes: (.edits // [])}})}}' "$STUB_DIR/comments" | gh_jq "${@: -1}"; exit ;;
     "api --method PATCH repos/ourostack/example/issues/comments/"*)
-      save --arg id "${4##*/}" --arg at "$at" --arg body "${*: -1}" 'map(if .html_url | endswith("-" + $id) then .body = ($body | ltrimstr("body=")) | .updated_at = $at else . end)'
+      save --arg id "${4##*/}" --arg at "$at" --arg body "${*: -1}" 'map(if .html_url | endswith("-" + $id) then .edits = ((.edits // [{diff: .body, editedAt: .created_at}]) + [{diff: ($body | ltrimstr("body=")), editedAt: $at}]) | .body = .edits[-1].diff | .updated_at = $at else . end)'
       [ "$5" = --jq ] || exit 0
       jq --arg id "${4##*/}" '.[] | select(.html_url | endswith("-" + $id))' "$STUB_DIR/comments" | gh_jq "$6"; exit ;;
     "api --method POST repos/ourostack/example/issues/7/comments "*)
@@ -119,6 +131,16 @@ if [ -f "$STUB_DIR/pr" ]; then
   esac
 fi
 case "$*" in
+  "api repos/ourostack/example/issues/"*"/timeline?"*) if [ -f "$STUB_DIR/timeline" ]; then gh_jq "${@: -1}" "$STUB_DIR/timeline"; else gh_jq "${@: -1}" <<<'[]'; fi ;;
+  "api graphql -f query=query{nodes(ids:"*textEdits*) [ -f "$STUB_DIR/pull-texts" ] || { echo "gh: Bad Gateway (HTTP 502)" >&2; exit 1; }; gh_jq "${@: -1}" "$STUB_DIR/pull-texts" ;;
+  "api repos/ourostack/example/pulls/7" | "api repos/ourostack/example/pulls/7 --jq "*) # an issue's number. A gh can refuse a session's third identical read.
+    echo x >>"$STUB_DIR/asked-7"; [ -n "${MS_DESK_GH_LOOP:-}" ] || [ "$(wc -l <"$STUB_DIR/asked-7")" -le 2 ] || { echo "Read it once later" >&2; exit 75; }
+    echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;
+  "api repos/ourostack/example/pulls/12"*) # a pull request that a claim names
+    [ -f "$STUB_DIR/named-pull" ] || { echo "gh: $(cat "$STUB_DIR/named-pull-fails" 2>/dev/null || echo "Not Found (HTTP 404)")" >&2; exit 1; }
+    echo "* a line gh writes beside its answer" >&2
+    gh_jq "${@: -1}" "$STUB_DIR/named-pull" ;;
+  "api repos/ourostack/example/pulls?state=closed"*) if [ -f "$STUB_DIR/closed-pulls" ]; then gh_jq "${@: -1}" "$STUB_DIR/closed-pulls"; else gh_jq "${@: -1}" <<<'[]'; fi ;;
   "api repos/"*"/git/ref/ouro-claims/"*) echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;
   "repo view "*"nameWithOwner,defaultBranchRef"*)
     if [ -f "$STUB_DIR/fork" ]; then
@@ -144,7 +166,7 @@ case "$*" in
   "api -i rate_limit") printf 'HTTP/2.0 200 OK\r\nDate: %s\r\n\r\n{}\n' "$(jq -nr '(env.OURO_PR_NOW // "1800000000") | tonumber | strftime("%a, %d %b %Y %H:%M:%S GMT")')" ;;
   # An "activity" file has the pushes as GitHub returns them, and the script's own jq reads it.
   # An "activity-by-ref" file has them for each branch, and none for any other. Whether a gh that keeps answers may give its own copy is in fresh-activity.
-  "api --method GET repos/ourostack/example/activity "*) echo "asked within ${MS_DESK_GH_CACHE_TTL:-60}s" >>"$STUB_DIR/fresh-activity"; if [ -f "$STUB_DIR/activity-by-ref" ]; then all=$*; ref=${all#*ref=refs/heads/}; jq --arg ref "${ref%% -F *}" '.[$ref] // []' "$STUB_DIR/activity-by-ref" | gh_jq "${@: -1}"; elif [ -f "$STUB_DIR/activity" ]; then gh_jq "${@: -1}" <"$STUB_DIR/activity"; else cat "$STUB_DIR/pushed-at"; fi ;;
+  "api --method GET repos/ourostack/example/activity "*) echo "asked within ${MS_DESK_GH_CACHE_TTL:-60}s" >>"$STUB_DIR/fresh-activity"; if [ -f "$STUB_DIR/activity-by-ref" ]; then all=$*; ref=${all#*ref=refs/heads/}; jq --arg ref "${ref%% -F *}" '.[$ref] // []' "$STUB_DIR/activity-by-ref" | gh_jq "${@: -1}"; elif [ -f "$STUB_DIR/activity" ]; then gh_jq "${@: -1}" <"$STUB_DIR/activity"; else echo read; cat "$STUB_DIR/pushed-at" 2>/dev/null; fi ;; # "read": it was a list
   "api --method GET repos/ourostack/example/issues/"*"/comments "*) ;;
   "api --method POST repos/ourostack/example/issues/"*"/comments "*"<!-- ouro-claim: "*)
     printf '%s' "${@: -1}" >"$STUB_DIR/posted"

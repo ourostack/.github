@@ -101,9 +101,12 @@ same "a commit of an account GitHub doesn't know counts" "claimed a" "$(standing
 
 new_issue; in_ref "$(claimed a)" 130; first=$(tip)
 same "a claim with no sign of life for two hours lapses" "lapsed a" "$(standing)"
-in_ref "ouro-claim says $first"$'\n'"$(claimed a)"$'\n\n'"Waiting for: a push." 5
+in_ref "ouro-claim says $first"$'\n'"$(claimed a)"$'\n\n'"Waiting for a date: a push is due by then." 5
 same "text added to it since doesn't renew it" "lapsed a" "$(standing)"
-in_ref "ouro-claim says $first"$'\n'"$(claimed a)"$'\n\nWaiting for: a push.\nLook again by: 2027-01-16T00:00Z' 4
+in_ref "ouro-claim says $first"$'\n'"$(claimed a)"$'\n\nWaiting for a date: a push is due by then.\nLook again by: 2027-01-16T00:00Z' 4
+same "text that says what it waits for doesn't bring it back" "lapsed a" "$(standing)"
+new_issue; in_ref "$(claimed a)" 130; first=$(tip)
+in_ref "ouro-claim says $first"$'\n'"$(claimed a)"$'\n\nWaiting for a date: a push is due by then.\nLook again by: 2027-01-16T00:00Z' 20
 same "text that says what it waits for, and until when, keeps it" "claimed a" "$(standing)"
 in_ref "ouro-claim says $first"$'\n'"$(claimed a)" 3
 same "until it's taken off again" "lapsed a" "$(standing)"
@@ -124,8 +127,8 @@ many() { # many <count>
   in_ref "$(claimed a)" 130; first=$(tip)
   for ((i = 2; i <= $1; i++)); do
     text="ouro-claim says $first"$'\n'"$(claimed a)"
-    if [ "$i" = "$1" ]; then text+=$'\n\nWaiting for: a push.\nLook again by: 2027-01-16T00:00Z'; fi
-    printf 'commit refs/ouro-claims/7\ncommitter alice <x@y> %s +0000\ndata %s\n%s\n' $((NOW - 60)) "${#text}" "$text"
+    if [ "$i" = "$1" ]; then text+=$'\n\nWaiting for a date: a push is due by then.\nLook again by: 2027-01-16T00:00Z'; fi
+    printf 'commit refs/ouro-claims/7\ncommitter alice <x@y> %s +0000\ndata %s\n%s\n' $((NOW - 1200)) "${#text}" "$text"
     if [ "$i" = 2 ]; then printf 'from %s\n' "$first"; fi
   done | github fast-import --quiet
 }
@@ -385,7 +388,7 @@ if [ "\$(jq length comments)" = 1 ]; then
 fi
 END
 expect 1 "a claim in a comment that was edited gives way" nogit a claim "$ISSUE"
-same "it loses its claim and keeps its notes" "claimed d 0 1" "$(standing) $(grep -c 'ouro-claim: a' "$work/stub/comments") $(grep -c 'Branch: x' "$work/stub/comments")"
+same "it loses its claim and keeps its notes" "claimed d 0 1" "$(standing) $(jq -r '.[].body' "$work/stub/comments" | grep -c 'ouro-claim: a') $(jq '[.[] | select(.body | contains("Branch: x"))] | length' "$work/stub/comments")"
 new_issue; elsewhere in_comment "$(claimed b)" -1; at_list "rm -f ourostack/example.git"
 expect 1 "a claim in git that git won't take back" ouro a claim "$ISSUE"
 same "goes to the other by a comment" "claimed b" "$(standing)"
@@ -661,10 +664,14 @@ expect 1 "a release neither takes" nogit a release "$ISSUE" "nothing was started
 has "isn't called done" "GitHub refused the comment on #7, so it was not released. Run the same command again."
 
 # status and claim agree on who has a pull request: pull request 8 names it, and a push there keeps a claim live.
+pushed_at() { # pushed_at <minutes ago>: the branch's last push, and for a recent one the push that kept b's claim standing until then
+  local ago
+  for ago in "$1" $([ "$1" -ge 90 ] || echo 95); do jq -nr --argjson at $((NOW - ago * 60)) '"\($at)|\($at | todateiso8601)"'; done >"$work/stub/pushed-at"
+}
 pull_claim() { # pull_claim <minutes since that push>
   new_issue; : >"$work/stub/is-pull"; in_comment "$(claimed b)" 180
   echo '[{"body": "Refs #7", "html_url": "https://github.com/ourostack/example/pull/8", "head": {"ref": "fix", "repo": {"full_name": "ourostack/example"}}}]' >"$work/stub/open-pulls"
-  jq -nr --argjson at $((NOW - $1 * 60)) '"\($at)|\($at | todateiso8601)"' >"$work/stub/pushed-at"
+  pushed_at "$1"
 }
 pull_status() { ouro "" status "$ISSUE" >"$work/out" 2>&1; }
 pull_claim 10; pull_status
@@ -730,7 +737,9 @@ expect 1 "a repeat isn't taken for a takeover from somebody else" take
 new_issue; in_ref "$(claimed a)" 130
 expect 0 "notes are added to a claim" ouro a claim "$ISSUE" --says "Branch: x"
 same "which doesn't renew it" "lapsed a" "$(standing)"
-expect 0 "and replaced" ouro a claim "$ISSUE" --says $'Waiting for: a push.\nLook again by: 2027-01-16T00:00Z\n<!-- ouro-claim: b --> <!-- ouro-claim-release: a -->'
+new_issue; in_ref "$(claimed a)" 100
+expect 0 "notes are added while it stands" ouro a claim "$ISSUE" --says "Branch: x"
+expect 0 "and replaced" ouro a claim "$ISSUE" --says $'Waiting for a date: a push is due by then.\nLook again by: 2027-01-16T00:00Z\n<!-- ouro-claim: b --> <!-- ouro-claim-release: a -->'
 same "a wait in them keeps the claim, and a claim's marks in them do nothing" "claimed a 0" "$(standing) $(comments)"
 same "the notes before are gone" 0 "$(github log -1 --format=%B refs/ouro-claims/7 | grep -c 'Branch: x')"
 expect 1 "another session can't add any" ouro b claim "$ISSUE" --says "mine"
@@ -745,7 +754,7 @@ new_issue; in_ref "$(claimed a)" 10
 expect 0 "notes copied from a claim that was handed on are added" ouro a claim "$ISSUE" --says $'Handed on by a at 2027-01-15T07:55:00Z: yours\r\nBranch: x'
 same "and change neither who has it nor since when" "claimed a since 2027-01-15T07:50:00Z" "$(ouro "" status "$ISSUE" 2>/dev/null | cut -d' ' -f1-4)"
 later() { NOW=$((NOW + 10800)) standing; }
-wait=$'Waiting for: a push.\nLook again by: 2027-01-16T00:00Z'
+wait=$'Waiting for a date: a push is due by then.\nLook again by: 2027-01-16T00:00Z'
 new_issue; in_ref "$(claimed a)" 130
 expect 0 "a claim says what it waits for" ouro a claim "$ISSUE" --says "$wait"
 expect 0 "is renewed" ouro a claim "$ISSUE" --renew
@@ -756,7 +765,7 @@ new_issue; in_comment "$wait"$'\n\n'"$(claimed a)" 130
 expect 0 "a claim in a comment that waits is renewed" ouro a claim "$ISSUE" --renew
 same "and still waits" "claimed a" "$(later)"
 expect 0 "and then says something else" ouro a claim "$ISSUE" --says "Branch: x"
-same "so the comment's wait is struck" "lapsed a 1" "$(later) $(grep -c 'No longer: Look again by: 2027-01-16T00:00Z' "$work/stub/comments")"
+same "so the comment's wait is struck" "lapsed a 1" "$(later) $(jq -r '.[].body' "$work/stub/comments" | grep -c 'No longer: Look again by: 2027-01-16T00:00Z')"
 new_issue; in_comment "$wait"$'\n\n'"$(claimed a)" 130; ouro a claim "$ISSUE" --renew >/dev/null 2>&1; echo 'method PATCH' >"$work/stub/refuse"
 expect 1 "when GitHub refuses that edit" ouro a claim "$ISSUE" --says "Branch: x"
 has "it says where the wait still is" "counts until you take it out there: https://example.test/7#issuecomment-1"
@@ -1015,11 +1024,133 @@ expect 6 "when nothing can be released" start a-1
 has "it says what to run" "shows a worker's claim, run this: gh ouro-pr release $ISSUE --as a-1"
 unset OURO_PR_CLAIM_SOON
 
+# A wait keeps a claim only while its first line names one thing that can still happen, and a later time needs something new beside it. Each
+# real one below has a twin whose time was moved with nothing new: that one lapses on its last real work.
+waiting() { # waiting <first line> <time> [more]: what a claim that waits says
+  printf '%s\nLook again by: %s%s' "$1" "$2" "${3:+$'\n'$3}"
+}
+says() { # says <minutes ago> <text>: the claim's holder gives it new words then
+  in_ref "ouro-claim says $first"$'\n'"$(claimed a)"$'\n\n'"$2" "$1"
+}
+began() { new_issue; in_ref "$(claimed a)" 600; first=$(tip); } # a claimed 7 ten hours ago, and has done nothing since
+things() { # things <kind, number, state or when it ended in minutes ago> ...: what GitHub says of each
+  while [ $# -gt 0 ]; do
+    if [ "$3" = open ]; then echo '{"state": "open", "status": "in_progress"}'
+    else jq -nc --argjson at $((NOW - $3 * 60)) '($at | todateiso8601) as $t | {state: "closed", closed_at: $t, status: "completed", updated_at: $t}'; fi >"$work/stub/thing-$1-$2"; shift 3
+  done
+}
+for real in "a release: the first Desk release with #4776 in it" "a person: the owner, https://github.com/ourostack/example/issues/9#issuecomment-1" \
+  "a date: a week of ordinary use ends then" "something outside GitHub: access to the host"; do
+  began; says 590 "$(waiting "Waiting for $real" 2027-01-15T12:00Z)"
+  same "waiting for ${real%%:*} keeps a claim until its time" "claimed a" "$(standing)"
+  same "to the second" "claimed a" "$(NOW=$((NOW + 4 * 3600)) standing)"
+  same "but no longer" "lapsed a" "$(NOW=$((NOW + 4 * 3600 + 1)) standing)"
+  began; says 590 "$(waiting "Waiting for $real" 2027-01-15T05:00Z)"; says 300 "$(waiting "Waiting for $real" 2027-01-15T12:00Z)"
+  same "moved with nothing new, it doesn't" "lapsed a since 2027-01-14T22:00:00Z last-activity 2027-01-15T05:00:00Z" "$(ouro "" status "$ISSUE" 2>/dev/null | cut -d' ' -f1-4,7-)"
+  says 290 "$(waiting "Waiting for $real" 2027-01-15T12:00Z "Checked: looked at 03:00, and it still isn't there.")"
+  same "moved with what was checked, it does again" "claimed a" "$(standing)"
+  says 280 "$(waiting "Waiting for $real" 2027-01-15T18:00Z "Checked: looked at 03:00, and it still isn't there.")"
+  same "but the same words don't move it twice" "claimed a since 2027-01-14T22:00:00Z last-activity 2027-01-15T12:00:00Z" "$(ouro "" status "$ISSUE" 2>/dev/null | cut -d' ' -f1-4,7-)"
+done
+for thing in "issue 12 #12" "issue 12 https://github.com/ourostack/example/pull/12 to merge" "issue 12 [#12](https://github.com/ourostack/example/pull/12) to merge" \
+  "run 77 https://github.com/ourostack/example/actions/runs/77"; do
+  read -r kind number line <<<"$thing"
+  began; things "$kind" "$number" open; says 590 "$(waiting "Waiting for $line" 2027-01-15T12:00Z)"
+  same "waiting for $line keeps a claim while that is open" "claimed a" "$(standing)"
+  things "$kind" "$number" 60
+  same "and for two hours after it ends" "claimed a" "$(standing)"
+  things "$kind" "$number" 121
+  same "but no longer, however late its time" "lapsed a" "$(standing)"
+  things "$kind" "$number" 595
+  same "one that had ended before counts no longer than that either" "lapsed a since 2027-01-14T22:00:00Z last-activity 2027-01-14T22:05:00Z" "$(ouro "" status "$ISSUE" 2>/dev/null | cut -d' ' -f1-4,7-)"
+  rm "$work/stub/thing-$kind-$number"
+  expect 1 "when it can't be read, status doesn't say the claim lapsed" ouro "" status "$ISSUE"
+  same "but that it's unknown" 1 "$(grep -c 'has lapsed is unknown' "$work/out")"
+done
+# What the holder's own worker or author owes (ourostack/ouroboros#3065), no thing at all, a comment, and the issue itself.
+for own in "Waiting for the original author’s integrated revision." "Waiting for [the original worker’s result](https://github.com/ourostack/example/issues/12#issuecomment-5)." \
+  "Blocked: the queue replays the old commit." "Waiting for: a push." "Waiting for a release" "Waiting for #7" "Waiting for https://github.com/ourostack/example/issues/12#issuecomment-5"; do
+  began; things issue 12 open issue 7 open; says 590 "$(waiting "$own" 2027-01-15T12:00Z)"
+  same "\"$own\" keeps nobody's claim" "lapsed a since 2027-01-14T22:00:00Z last-activity 2027-01-14T22:00:00Z" "$(ouro "" status "$ISSUE" 2>/dev/null | cut -d' ' -f1-4,7-)"
+done
+# A time hours ahead does no harm to a claim that is really renewed (ourostack/desk#4586).
+began; says 590 "$(waiting "Waiting for the author." 2027-01-15T12:00Z)"; in_ref "$(claimed a)" 30
+same "a renewal keeps the claim, whatever its wait says" "claimed a since 2027-01-15T07:30:00Z last-activity 2027-01-15T07:30:00Z" "$(ouro "" status "$ISSUE" 2>/dev/null | cut -d' ' -f1-4,7-)"
+began; says 590 "$(waiting "Waiting for a date: x" 2027-01-15T12:00Z)"; says 580 "Branch: x"
+same "a wait taken out no longer counts" "lapsed a" "$(standing)"
+new_issue; in_comment "$(waiting "Waiting for a date: x" 2027-01-15T12:00Z)"$'\n\n'"$(claimed a)" 600
+same "a comment's wait counts by the same words" "claimed a" "$(standing)"
+new_issue; in_comment "$(waiting "Waiting for the author." 2027-01-15T12:00Z)"$'\n\n'"$(claimed a)" 600
+same "and only by them" "lapsed a" "$(standing)"
+# Whoever writes a wait that doesn't keep the claim hears it at once.
+new_issue; in_ref "$(claimed a)" 10
+expect 0 "a wait with no one thing in it is written" ouro a claim "$ISSUE" --says "$(waiting "Waiting for the author." 2027-01-15T12:00Z)"
+has "and says how to write one that counts" "its first line doesn't name one thing that can happen"
+expect 0 "an example of a wait in a code fence is written" ouro a claim "$ISSUE" --says $'Write it like this:\n```\nWaiting for #12\n```'
+same "and hears nothing of a wait" 0 "$(grep -c "doesn't keep\|doesn't count" "$work/out")"
+expect 0 "a wait with a time nobody can read is written" ouro a claim "$ISSUE" --says $'Waiting for a date: x\nLook again by: 2027-01-15 at noon'
+has "and says that the time can't be read" "it gives no time that can be read"
+things issue 12 open
+expect 0 "one that names a pull request is written" ouro a claim "$ISSUE" --says "$(waiting "Waiting for #12" 2027-01-15T12:00Z)"
+same "and hears nothing of that" 0 "$(grep -c "doesn't keep\|doesn't count" "$work/out")"
+expect 0 "its time is moved" ouro a claim "$ISSUE" --says "$(waiting "Waiting for #12" 2027-01-15T18:00Z)"
+has "and hears what a later time needs" "Checked: <what you looked at, and why it still isn't there>"
+expect 0 "with what was checked" ouro a claim "$ISSUE" --says "$(waiting "Waiting for #12" 2027-01-15T18:00Z "Checked: #12 still runs its tests.")"
+same "it hears nothing" 0 "$(grep -c "doesn't keep\|doesn't count" "$work/out")"
+expect 0 "a date in the past is written" ouro a claim "$ISSUE" --says "$(waiting "Waiting for a date: x" 2026-01-15T12:00Z)"
+has "and says so" "has passed already"
+expect 0 "a time with no wait is written" ouro a claim "$ISSUE" --says "Look again by: 2027-01-15T12:00Z"
+has "and says what's missing" "its first line doesn't name one thing that can happen"
+expect 0 "a wait for the issue itself is written" ouro a claim "$ISSUE" --says "$(waiting "Waiting for #7" 2027-01-15T12:00Z)"
+has "and says it's the issue itself" "not at all if that is #7 itself"
+things issue 12 5
+expect 0 "a wait for something that has ended" ouro a claim "$ISSUE" --says "$(waiting "Waiting for #12" 2027-01-15T18:00Z "Checked: again.")"
+has "is told so" "what it names has ended"
+rm "$work/stub/thing-issue-12"
+expect 0 "one for something that can't be read" ouro a claim "$ISSUE" --says "$(waiting "Waiting for #12" 2027-01-15T18:00Z "Checked: once more.")"
+has "is told that too" "what that wait names can't be read"
+new_issue; in_ref "$(claimed a)" 110; first=$(tip); things issue 12 open; says 100 "$(waiting "Waiting for #12" 2027-01-15T07:30Z)"
+expect 0 "a time that has passed is moved" ouro a claim "$ISSUE" --says "$(waiting "Waiting for #12" 2027-01-15T18:00Z)"
+has "and hears that it takes a new line, not that #12 has ended" "the later time doesn't count yet"
+began; says 590 "$(waiting "Waiting for a date: x" 2027-01-15T12:00Z)"; says 580 "$(waiting "Waiting for a date: x" 2027-01-15T00:00Z)"; says 570 "$(waiting "Waiting for a date: x" 2027-01-15T12:00Z)"
+same "a time made earlier isn't made later again with nothing new" "lapsed a" "$(standing)"
+began; things issue 12 open; says 590 "$(waiting "Waiting for #7" 2027-01-15T00:00Z)"; says 580 "$(waiting "Waiting for #12" 2027-01-15T12:00Z)"
+same "a wait that never counted holds nothing against a real one" "claimed a" "$(standing)"
+for line in "Waiting on a release: the next one" "Waiting on #12" "Waiting for #12 to merge, because this needs its change" "Waiting for a person: a reader, because nobody else has read it"; do
+  began; things issue 12 open; says 590 "$(waiting "$line" 2027-01-15T12:00Z)"
+  same "\"$line\" counts too" "claimed a" "$(standing)"
+done
+began; says 590 "$(waiting "Waiting on the author." 2027-01-15T12:00Z)"
+same "but not for one's own worker" "lapsed a" "$(standing)"
+began; says 590 "$(waiting "Waiting for a date: x" 2027-01-15T07:59Z)"; says 300 "$(waiting "Waiting for a date: x" 2027-01-15T07:59Z "Checked: nothing yet.")"
+same "what was checked doesn't help without a later time" "lapsed a" "$(standing)"
+began; in_ref "$(claimed a)" 60; first=$(tip); says 50 "$(waiting "Waiting for a date: x" 2027-01-15T07:59Z)"
+same "work keeps its own two hours when a wait ends before them" "claimed a since 2027-01-15T07:00:00Z last-activity 2027-01-15T07:00:00Z" "$(ouro "" status "$ISSUE" 2>/dev/null | cut -d' ' -f1-4,7-)"
+# Only what the holder said since it took the issue counts, as in the PR clock.
+began; says 590 "$(waiting "Waiting for a date: x" 2027-01-14T23:00Z)"; in_ref "$(claimed b)" 300; in_ref "Released by b."$'\n\n'"<!-- ouro-claim-release: b -->" 290
+in_ref "$(claimed a)" 280; first=$(tip); says 270 "$(waiting "Waiting for a date: x" 2027-01-15T12:00Z)"
+same "a wait from before the issue was lost holds nothing against the next one" "claimed a" "$(standing)"
+began; says 590 "$(waiting "Waiting for #99" 2027-01-15T12:00Z)"; in_ref "$(claimed b)" 300
+same "nor does one that can't be read, when another has the issue" "lapsed b" "$(standing)"
+began; things run 77 open; says 590 "$(waiting "Waiting for https://github.com/ourostack/example/Actions/Runs/77" 2027-01-15T12:00Z)"
+same "capitals in a run's link make no issue of it" "claimed a" "$(standing)"
+# One written before the rule keeps the time it had, and only that.
+strict=$(sed -n 's/^waits_strict_from=\([0-9]*\).*/\1/p' "$script")
+minute() { jq -nr "$1 | todateiso8601 | .[:16] + \"Z\""; }
+NOW=$((strict + 4 * 3600))
+began; says 590 "$(waiting "Waiting for the author." "$(minute $((strict + 6 * 3600)))")"
+same "an older wait keeps its time" "claimed a" "$(standing)"
+same "and the two hours it had after it" "claimed a" "$(NOW=$((strict + 8 * 3600)) standing)"
+same "but no more" "lapsed a" "$(NOW=$((strict + 8 * 3600 + 1)) standing)"
+says 60 "$(waiting "Waiting for the author." "$(minute $((strict + 30 * 3600)))")"
+same "moving it needs the new words" "lapsed a" "$(NOW=$((strict + 8 * 3600 + 1)) standing)"
+NOW=1800000000
+
 # A push to a claimed pull request's own branch keeps the claim live, as one to a pull request that names it does.
 own_push() { # own_push <minutes since the push> <number of the open pull request> [its body]: b claimed 7 three hours ago (as b_login, or alice)
   new_issue; in_ref "$(claimed b)" 180 "${b_login:-alice}"
   jq -n --arg n "$2" --arg body "${3:-Fixes #5}" '[{html_url: "https://github.com/ourostack/example/pull/\($n)", body: $body, head: {ref: "fix", repo: {full_name: "ourostack/example"}}}]' >"$work/stub/open-pulls"
-  jq -nr --argjson at $((NOW - $1 * 60)) '"\($at)|\($at | todateiso8601)"' >"$work/stub/pushed-at"
+  pushed_at "$1"
 }
 own_push 10 7
 same "a push to the claimed pull request itself keeps the claim" "claimed b since 2027-01-15T05:00:00Z last-activity 2027-01-15T07:50:00Z" "$(ouro "" status "$ISSUE" 2>/dev/null | cut -d' ' -f1-4,7-)"
@@ -1029,12 +1160,12 @@ same "an old push doesn't" "lapsed b" "$(standing)"
 expect 0 "so another session gets it" ouro a claim "$ISSUE"
 # A push that lands after that read and before the claim goes up keeps it b's. It shows only in the branch's activity, whatever the branch
 # points at then, and once a claim was in git nobody could tell it came first (#1428). The second list of comments is the look just before the push.
-own_push 170 7; jq -n --arg at "$(jq -nr "$NOW | todateiso8601")" '[{activity_type: "force_push", timestamp: $at}]' >"$work/stub/later-activity"
+own_push 170 7; jq -n --arg at "$(jq -nr "$NOW - 3600 | todateiso8601")" '[{activity_type: "force_push", timestamp: $at}]' >"$work/stub/later-activity"
 echo 'echo $(($(cat "$STUB_DIR/lists" 2>/dev/null || echo 0) + 1)) >"$STUB_DIR/lists"; [ "$(cat "$STUB_DIR/lists")" != 2 ] || mv "$STUB_DIR/later-activity" "$STUB_DIR/activity"' >"$work/stub/on-list"
 expect 1 "nor when b pushes while it claims" ouro a claim "$ISSUE"
 same "which keeps nothing in git" 1 "$(commits)"
-has "and says why" "b's claim on #7 is live again: it has been active since this run found it lapsed, so nothing was claimed."
-same "so b's push stays its last sign of life" "claimed b since 2027-01-15T05:00:00Z last-activity 2027-01-15T08:00:00Z" "$(ouro "" status "$ISSUE" 2>/dev/null | cut -d' ' -f1-4,7-)"
+has "and says why" "b's claim on #7 is live again: GitHub now shows a push this run hadn't seen, so nothing was claimed."
+same "so b's push stays its last sign of life" "claimed b since 2027-01-15T05:00:00Z last-activity 2027-01-15T07:00:00Z" "$(ouro "" status "$ISSUE" 2>/dev/null | cut -d' ' -f1-4,7-)"
 # The merge keeper updates open pull requests by itself, so its push is no sign of life. Whoever pushed before or after it still counts (#1456).
 pushes() { # pushes <who> <minutes ago> ...: the branch's pushes, newest first
   while [ $# -gt 0 ]; do jq -nc --arg who "$1" --argjson at $((NOW - $2 * 60)) '{activity_type: "push", timestamp: ($at | todateiso8601), actor: {login: $who}}'; shift 2; done | jq -s . >"$work/stub/activity"
@@ -1042,11 +1173,11 @@ pushes() { # pushes <who> <minutes ago> ...: the branch's pushes, newest first
 keeper="ouro-merge-keeper[bot]"
 own_push 10 7; pushes "$keeper" 10 alice 170
 same "a push by the merge keeper keeps nobody's claim" "lapsed b since 2027-01-15T05:00:00Z last-activity 2027-01-15T05:10:00Z" "$(ouro "" status "$ISSUE" 2>/dev/null | cut -d' ' -f1-4,7-)"
-pushes "$keeper" 10 alice 20
+pushes "$keeper" 10 alice 20 alice 95
 same "one by anybody else still does, before the keeper's" "claimed b since 2027-01-15T05:00:00Z last-activity 2027-01-15T07:40:00Z" "$(ouro "" status "$ISSUE" 2>/dev/null | cut -d' ' -f1-4,7-)"
 pushes "$keeper" 10
 same "nor does one that is all there is" "lapsed b" "$(standing)"
-pushes alice 10 "$keeper" 20
+pushes alice 10 "$keeper" 20 alice 95
 same "or after it" "claimed b since 2027-01-15T05:00:00Z last-activity 2027-01-15T07:50:00Z" "$(ouro "" status "$ISSUE" 2>/dev/null | cut -d' ' -f1-4,7-)"
 # shellcheck disable=SC2046 # a word each
 pushes $(for i in $(seq 100); do echo "$keeper $i"; done)
@@ -1054,14 +1185,226 @@ expect 1 "when the keeper made every push that was read, status doesn't say the 
 same "but that it's unknown" 1 "$(grep -c 'has lapsed is unknown' "$work/out")"
 pushes "$keeper" 10 alice 170
 expect 0 "and a claim with only the keeper's push since goes to another session" ouro a claim "$ISSUE"
+# Once a claim has run out it stays run out until somebody claims again. A box that took a pull request whose issue's claim had run out a day before pushed
+# to it, and its own push then made that claim look alive, so it stopped.
+own_push 170 7; pushes alice 1
+same "a push after a claim ran out doesn't bring it back" "lapsed b since 2027-01-15T05:00:00Z last-activity 2027-01-15T05:00:00Z" "$(ouro "" status "$ISSUE" 2>/dev/null | cut -d' ' -f1-4,7-)"
+expect 0 "so another session gets it" ouro a claim "$ISSUE"
+new_issue; in_ref "$(claimed b)" 1620; echo '[{"body": "Fixes #7", "html_url": "https://github.com/ourostack/example/pull/8", "head": {"ref": "fix", "repo": {"full_name": "ourostack/example"}}}]' >"$work/stub/open-pulls"
+pushes box 1 box 30 alice 1560 alice 1610
+same "nor do several, a day later" "lapsed b last-activity 2027-01-14T06:00:00Z" "$(ouro "" status "$ISSUE" 2>/dev/null | cut -d' ' -f1,2,7-)"
+in_ref "$(claimed b)" 40
+same "a claim does, and then pushes count again" "claimed b last-activity 2027-01-15T07:59:00Z" "$(ouro "" status "$ISSUE" 2>/dev/null | cut -d' ' -f1,2,7-)"
+own_push 170 7; pushes alice 1 alice 60
+same "a push to the second while it stands counts, and so does what follows" "claimed b" "$(standing)"
+pushes alice 1 alice 61 # 119 minutes after the claim, then an hour
+same "as does one a minute before" "claimed b" "$(standing)"
+pushes alice 1 alice 59
+same "but not one a minute late" "lapsed b" "$(standing)"
+# shellcheck disable=SC2046 # a word each
+pushes $(for i in $(seq 1 100); do echo "alice $(((i + 1) / 2))"; done)
+expect 1 "when older pushes that weren't listed may have kept it, status doesn't say it lapsed" ouro "" status "$ISSUE"
+# shellcheck disable=SC2046 # a word each
+new_issue; in_ref "$(claimed b)" 1620; echo '[{"body": "Fixes #7", "html_url": "https://github.com/ourostack/example/pull/8", "head": {"ref": "fix", "repo": {"full_name": "ourostack/example"}}}]' >"$work/stub/open-pulls"; pushes $(for i in $(seq 1 100); do echo "alice $((300 + i))"; done)
+same "but it has when the newest is too old anyway" "lapsed b" "$(standing)"
+# A pull request that has closed since may have kept the claim until another one's push, which would otherwise come too late.
+two_pulls() { # two_pulls <what the closed one says>: b claimed 7 three hours ago, a closed pull request was pushed to 90 minutes later, and an open one 15 minutes ago
+  own_push 10 8 "Part of #7"; jq -n --arg at "$(jq -nr "$NOW - 3000 | todateiso8601")" --arg body "$1" '[{html_url: "https://github.com/ourostack/example/pull/9", body: $body, closed_at: $at, updated_at: $at, head: {ref: "gone", repo: {full_name: "ourostack/example"}}}]' >"$work/stub/closed-pulls"
+  jq -n --argjson now "$NOW" '{fix: [{activity_type: "push", timestamp: ($now - 900 | todateiso8601)}], gone: [{activity_type: "push", timestamp: ($now - 5400 | todateiso8601)}]}' >"$work/stub/activity-by-ref"
+}
+two_pulls "Part of #7"
+same "a push to a pull request that has closed since still counts, and so does what follows" "claimed b last-activity 2027-01-15T07:45:00Z" "$(ouro "" status "$ISSUE" 2>/dev/null | cut -d' ' -f1,2,7-)"
+two_pulls "Part of #7"; jq -n --argjson now "$NOW" '{gone: [{activity_type: "push", timestamp: ($now - 5400 | todateiso8601)}]}' >"$work/stub/activity-by-ref"
+same "by itself too" "claimed b last-activity 2027-01-15T06:30:00Z" "$(ouro "" status "$ISSUE" 2>/dev/null | cut -d' ' -f1,2,7-)"
+jq -n --argjson now "$NOW" '{gone: [{activity_type: "push", timestamp: ($now - 600 | todateiso8601)}]}' >"$work/stub/activity-by-ref"
+same "but not what came to its branch after it closed" "lapsed b" "$(standing)"
+two_pulls "Part of #8"
+same "but not one for something else" "lapsed b" "$(standing)"
+expect 0 "a holder whose pushes keep the claim adds notes" ouro b claim "$ISSUE" --says "Branch: x"
+two_pulls "Part of #7"; expect 0 "the same while it stands" ouro b claim "$ISSUE" --says "Branch: x"
+has "and isn't told that it has run out" "It lapses when it would have"
+rm "$work/stub/closed-pulls" "$work/stub/activity-by-ref"
+# A wait written after the claim ran out counts once the same worker claims again: they said it, and then they claimed.
+new_issue; in_ref "$(claimed a)" 600; first=$(tip); in_ref "ouro-claim says $first"$'\n'"$(claimed a)"$'\n\nWaiting for a date: x\nLook again by: 2027-01-15T12:00Z' 300; in_ref "$(claimed a)" 240
+same "a late wait counts once its worker claims again" "claimed a" "$(standing)"
+# A wait written on a claim after it ran out doesn't bring it back either, in git or in a comment (ourostack/ouroboros#5867).
+edited() { # edited <minutes ago> <text>: the last comment gets new words then, as GitHub keeps them
+  jq --arg body "$2" --argjson at $((NOW - $1 * 60)) '.[-1] |= (($at | todateiso8601) as $t | .edits = ((.edits // [{diff: .body, editedAt: .created_at}]) + [{diff: $body, editedAt: $t}]) | .body = $body | .updated_at = $t)' "$work/stub/comments" >"$work/new" && mv "$work/new" "$work/stub/comments"
+}
+for kept in git comment; do
+  first_claim() { new_issue; if [ "$kept" = git ]; then in_ref "$(claimed a)" 600; first=$(tip); else in_comment "$(claimed a)" 600; fi; }
+  words() { if [ "$kept" = git ]; then says "$1" "$2"; else edited "$1" "$2"$'\n\n'"$(claimed a)"; fi; }
+  first_claim; words 590 "$(waiting "Waiting for a date: x" 2027-01-14T23:00Z)"; words 180 "$(waiting "Waiting for a date: x" 2027-01-15T12:00Z "Checked: not yet.")"
+  same "a wait moved after the claim ran out doesn't bring it back, in a $kept" "lapsed a since 2027-01-14T22:00:00Z last-activity 2027-01-14T22:00:00Z" "$(ouro "" status "$ISSUE" 2>/dev/null | cut -d' ' -f1-4,7-)"
+  first_claim; words 180 "$(waiting "Waiting for a date: x" 2027-01-15T12:00Z)"
+  same "nor does a first one" "lapsed a" "$(standing)"
+  first_claim; words 590 "$(waiting "Waiting for a date: x" 2027-01-15T05:30Z)"; words 180 "$(waiting "Waiting for a date: x" 2027-01-15T12:00Z "Checked: not yet.")"
+  same "one moved while it still stood keeps it" "claimed a" "$(standing)"
+  first_claim; words 590 "$(waiting "Waiting for a date: x" 2027-01-15T05:30Z)"; words 180 "On it again."
+  echo '[{"body": "Fixes #7", "html_url": "https://github.com/ourostack/example/pull/8", "head": {"ref": "fix", "repo": {"full_name": "ourostack/example"}}}]' >"$work/stub/open-pulls"; pushes alice 30 alice 100 alice 190
+  same "and so do pushes, when the first came while an earlier wait kept it" "claimed a" "$(standing)"
+  pushes alice 30 alice 100 alice 170
+  same "but not when it came after that wait was taken out" "lapsed a" "$(standing)"
+done
+one_pull() { echo '[{"body": "Fixes #7", "html_url": "https://github.com/ourostack/example/pull/8", "head": {"ref": "fix", "repo": {"full_name": "ourostack/example"}}}]' >"$work/stub/open-pulls"; }
+for kept in git comment; do
+  first_claim; things issue 12 420; words 590 "$(waiting "Waiting for #12" 2027-01-16T00:00Z)"; words 60 "$(waiting "Waiting for a date: x" 2027-01-15T12:00Z "Checked: not yet.")"
+  same "what a wait named ended long before the next one, so that one brings nothing back, in a $kept" "lapsed a" "$(standing)"
+  first_claim; things issue 12 420; words 590 "$(waiting "Waiting for #12" 2027-01-15T07:30Z)"; one_pull; pushes alice 45
+  same "nor does a push, once its own time is over too" "lapsed a" "$(standing)"
+  things issue 12 open
+  same "but it counts when that was still open" "claimed a" "$(standing)"
+  first_claim; words 590 "$(waiting "Waiting for a date: x" 2027-01-15T02:00Z)"; words 550 "$(waiting "Waiting for a date: x" 2027-01-15T12:00Z)"
+  same "a time moved with nothing new within two hours doesn't count either, in a $kept" "lapsed a" "$(standing)"
+done
+# A claim in a comment and its renewal in git: their texts count in the order they were written.
+new_issue; in_comment "$(claimed a)" 480; edited 475 "$(waiting "Waiting for a date: x" 2027-01-15T05:00Z)"$'\n\n'"$(claimed a)"; edited 228 "$(claimed a)"
+in_ref "$(claimed a)" 240; first=$(tip); says 230 "$(waiting "Waiting for a date: x" 2027-01-15T12:00Z "Checked: not yet.")"
+same "a renewal's later wait isn't undone by an earlier text of the comment" "claimed a" "$(standing)"
+# A full page of the keeper's pushes hides older ones only while those could matter.
+own_push 170 7
+# shellcheck disable=SC2046 # a word each
+pushes $(for i in $(seq 100); do echo "$keeper $((130 + i))"; done)
+same "a page whose oldest push is over two hours old leaves nothing open" "lapsed b" "$(standing)"
+rm "$work/stub/activity"; new_issue; in_comment "$(claimed a)" 600; edited 180 "On it."$'\n\n'"$(claimed a)"
+jq 'map(del(.edits))' "$work/stub/comments" >"$work/new" && mv "$work/new" "$work/stub/comments"
+same "texts that are missing matter no longer than the last edit" "lapsed a" "$(standing)"
+new_issue; in_comment "$(claimed a)" 600; edited 180 "$(waiting "Waiting for a date: x" 2027-01-15T12:00Z)"$'\n\n'"$(claimed a)"
+jq 'map(del(.edits))' "$work/stub/comments" >"$work/new" && mv "$work/new" "$work/stub/comments"
+expect 1 "when GitHub doesn't give the earlier texts, status doesn't say it lapsed" ouro "" status "$ISSUE"
+# Each moved time is judged by what counted when it was written. A later "Checked:" line that made an earlier one count after all would lift the claim up by itself.
+new_issue; in_comment "$(claimed a)" 420; edited 360 "$(waiting "Waiting for a date: x" 2027-01-15T04:00Z)"$'\n\n'"$(claimed a)"; edited 306 "$(waiting "Waiting for a date: x" 2027-01-15T07:54Z)"$'\n\n'"$(claimed a)"
+in_comment "$(claimed a)" 300; edited 60 "$(waiting "Waiting for a date: x" 2027-01-15T11:00Z "Checked: not yet.")"$'\n\n'"$(claimed a)"
+same "a later Checked line doesn't make an earlier time count" "lapsed a" "$(standing)"
+# Before the rule, a wait counted even when the claim had run out by then, until two hours after its time.
+for hour in 07 05; do
+  new_issue; in_comment "$(claimed a)" 21600; edited 20160 "$(waiting "Waiting for the owner." "2027-01-15T$hour:00Z")"$'\n\n'"$(claimed a)"
+  same "a wait from before the rule, written after the claim ran out, until $hour:00" "$([ $hour = 07 ] && echo claimed || echo lapsed) a" "$(standing)"
+done
+# A run-out claim whose line names its issue's number too is taken, however often that number is looked up. So is one that was handed on.
+named_pull "PR: #12 for #7" open; rm "$work/stub/activity-by-ref"
+expect 0 "a run-out claim that names its issue beside its pull request is taken" ouro a claim "$ISSUE"; rm "$work/stub/named-pull"
+new_issue; in_ref "$(claimed b)" 10; ouro b release "$ISSUE" --to a "it's yours" >/dev/null 2>&1
+same "a claim that was handed on is its new holder's" "claimed a" "$(standing)"
+same "and runs out like any other" "lapsed a" "$(later)"
+NOW=$((NOW + 10800)) expect 0 "so somebody else gets it" ouro c claim "$ISSUE"
+# A hand-out nobody has started on is free after half an hour, so a time moved with nothing new beside it must not hold it meanwhile.
+for checked in "" "Checked: not yet."; do
+  new_issue; in_comment "$(hand_out a)" 60; edited 50 "$(waiting "Waiting for a date: x" 2027-01-15T07:30Z)"$'\n\n'"$(hand_out a)"; edited 35 "$(waiting "Waiting for a date: x" 2027-01-15T12:00Z "$checked")"$'\n\n'"$(hand_out a)"
+  expect "$([ -z "$checked" ] && echo 0 || echo 1)" "a hand-out in a comment whose time was moved (${checked:-nothing new})" ouro b claim "$ISSUE"
+done
+# A newer, shorter wait doesn't cut short one from before the rule.
+new_issue; in_comment "$(waiting "Waiting for the owner." 2027-01-15T07:00Z)"$'\n\n'"$(claimed a)" 21600; in_comment "$(waiting "Waiting for a date: x" 2027-01-15T04:00Z)"$'\n\n'"$(claimed a)" 7200
+same "an old wait keeps its time beside a shorter new one" "claimed a" "$(standing)"
+ouro a release "$ISSUE" "done here" >/dev/null 2>&1
+same "until it's released" "free" "$(standing | cut -d' ' -f1)"
+# A wait that names one thing counts in the other words people use.
+for line in "Blocked by #12" "Waiting for PR #12" "Waiting for issue #12" "- Waiting for #12" "Waiting for #12's merge" "Waiting for https://github.com/ourostack/example/pull/12/changes" $'Waiting for #12\u00a0now' $'Blocked: see below.\nWaiting for #12'; do
+  new_issue; in_ref "$(claimed a)" 600; first=$(tip); things issue 12 open; says 590 "$(waiting "$line" 2027-01-15T12:00Z)"; same "a wait in other words: $line" "claimed a" "$(standing)"
+done
+# What it waits for can end early, and its worker then has two hours.
+for ago in 119 121; do
+  new_issue; in_ref "$(claimed a)" 600; first=$(tip); things issue 12 $ago; says 590 "$(waiting "Waiting for #12" 2027-01-15T12:00Z)"
+  same "what it waited for ended $ago minutes ago" "$([ $ago = 119 ] && echo claimed || echo lapsed) a" "$(standing)"
+done
+# A later wait needs a new "Checked:" line, also when it is for something else, and the command that writes it says so at once.
+new_issue; in_ref "$(claimed a)" 600; first=$(tip); things issue 12 open issue 13 open; says 590 "$(waiting "Waiting for #12" 2027-01-15T01:00Z)"; says 480 "$(waiting "Waiting for #13" 2027-01-15T12:00Z)"
+same "a later wait for something else doesn't count by itself" "lapsed a" "$(standing)"
+says 400 "$(waiting "Waiting for #13" 2027-01-15T12:00Z "Checked: #12 is in, and #13 is open.")"
+same "but what was written once it had run out brings nothing back" "lapsed a" "$(standing)"
+new_issue; in_ref "$(claimed a)" 600; first=$(tip); things issue 12 open issue 13 open; says 590 "$(waiting "Waiting for #12" 2027-01-15T01:00Z)"; says 480 "$(waiting "Waiting for #13" 2027-01-15T12:00Z "Checked: #12 is in, and #13 is open.")"
+same "with what was checked it does" "claimed a" "$(standing)"
+new_issue; in_ref "$(claimed a)" 10; things issue 12 open issue 13 open; expect 0 "a claim says what it waits for" ouro a claim "$ISSUE" --says "$(waiting "Waiting for #12" 2027-01-15T12:00Z)"
+expect 0 "a later wait for something else is written" ouro a claim "$ISSUE" --says "$(waiting "Waiting for #13" 2027-01-15T18:00Z)"
+has "and its writer hears at once that it doesn't count" "the later time doesn't count yet, also when it waits for something else"
+has "and which line to add" "Checked: <what you looked at, and why it still isn't there>"
+expect 0 "with that line" ouro a claim "$ISSUE" --says "$(waiting "Waiting for #13" 2027-01-15T18:00Z "Checked: #12 is in, and #13 is open.")"
+same "its writer hears nothing" 0 "$(grep -c "doesn't keep\|doesn't count" "$work/out")"
+# A wait from before the rule that is changed after it keeps its old time and the two hours.
+for hour in 07 05; do for text in "$(waiting "Waiting for the owner." 2027-01-16T00:00Z)" "$(waiting "Waiting for the other owner." "2027-01-15T$hour:00Z")"; do
+  new_issue; in_comment "$(waiting "Waiting for the owner." "2027-01-15T$hour:00Z")"$'\n\n'"$(claimed a)" 21600; edited 7200 "$text"$'\n\n'"$(claimed a)"
+  same "an old wait until $hour:00, changed since" "$([ $hour = 07 ] && echo claimed || echo lapsed) a" "$(standing)"
+done; done
+# One moved into git, when what its comment said before can't be read, may be an old one.
+new_issue; in_comment "$(waiting "Waiting for the owner." 2027-01-15T07:00Z)"$'\n\n'"$(claimed a)" 21600; edited 7200 "$(claimed a)"
+jq 'map(del(.edits))' "$work/stub/comments" >"$work/new" && mv "$work/new" "$work/stub/comments"
+in_ref "$(claimed a)" 7190; first=$(tip); says 7180 "$(waiting "Waiting for the owner." 2027-01-15T07:00Z)"
+expect 1 "an old wait that moved, with its first text unread, is never called over" ouro "" status "$ISSUE"
+# A time can be written with a space, as agents also do.
+for time in "2027-01-15 12:00Z" "2027-01-15 12:00 UTC"; do
+  new_issue; in_ref "$(claimed a)" 600; first=$(tip); says 590 "$(waiting "Waiting for a date: x" "$time")"
+  same "a wait until $time keeps its claim" "claimed a" "$(standing)"
+done
+# A branch linked in the claim or in a comment still counts once the link is replaced or edited away.
+at_old() { jq -n --argjson now "$NOW" '{old: [{activity_type: "push", timestamp: ($now - 5400 | todateiso8601)}]}' >"$work/stub/activity-by-ref"; echo '[]' >"$work/stub/open-pulls"; }
+tree=https://github.com/ourostack/example/tree
+new_issue; at_old; in_ref "$(claimed b)"$'\n\n'"$tree/old" 180; first=$(tip); in_ref "ouro-claim says $first"$'\n'"$(claimed b)"$'\n\n'"$tree/new" 75
+same "a push to a branch the claim named before counts, in git" "claimed b last-activity 2027-01-15T06:30:00Z" "$(ouro "" status "$ISSUE" 2>/dev/null | cut -d' ' -f1,2,7-)"
+for after in "$tree/new" "Halfway."; do
+  new_issue; at_old; in_comment "$tree/old"$'\n\n'"$(claimed b)" 180; edited 75 "$after"$'\n\n'"$(claimed b)"
+  same "and in a comment ($after)" "claimed b" "$(standing)"
+done
+new_issue; at_old; in_ref "$(claimed b)" 180; in_comment "Its branch: $tree/old" 175; edited 75 "Halfway."
+same "and when an ordinary comment had the link" "claimed b" "$(standing)"
+new_issue; at_old; in_ref "$(claimed b)" 180; in_comment "Its branch: $tree/else" 175; edited 75 "Halfway."
+same "but not for another branch" "lapsed b" "$(standing)"
+jq 'map(del(.edits))' "$work/stub/comments" >"$work/new" && mv "$work/new" "$work/stub/comments"
+expect 1 "when GitHub doesn't give what it said before, status doesn't say it lapsed" ouro "" status "$ISSUE"
+# A pull request the claim named as its work counts, though its own description doesn't name the issue.
+named_pull() { # named_pull <line in the claim> <minutes ago it closed, or open> [head repository]: its branch was pushed to 90 minutes ago
+  new_issue; at_old; in_ref "$(claimed b)"$'\n\n'"$1" 180
+  jq -n --arg closed "$2" --argjson now "$NOW" --arg repo "${3:-ourostack/example}" '{html_url: "https://github.com/ourostack/example/pull/12", head: {ref: "old", repo: {full_name: $repo}}, closed_at: (if $closed == "open" then null else $now - ($closed | tonumber) * 60 | todateiso8601 end)}' >"$work/stub/named-pull"
+}
+names="Pull request: https://github.com/ourostack/example/pull/12"
+named_pull "$names" open; same "a push to a pull request the claim names counts" "claimed b last-activity 2027-01-15T06:30:00Z" "$(ouro "" status "$ISSUE" 2>/dev/null | cut -d' ' -f1,2,7-)"
+named_pull "PR: #12 for #7" open; same "named by its number too" "claimed b" "$(standing)"
+named_pull "$names" 60; same "and one that has closed since" "claimed b" "$(standing)"
+named_pull "$names" 100; same "but not what came after it closed" "lapsed b" "$(standing)"
+named_pull "$names" open visitor/example; same "nor a fork's" "lapsed b" "$(standing)"
+named_pull "See https://github.com/ourostack/example/pull/12" open; same "nor one it only mentions" "lapsed b" "$(standing)"
+named_pull "$names" open; rm "$work/stub/named-pull"; same "a number that is no pull request's keeps nothing" "lapsed b" "$(standing)"
+echo "Bad Gateway (HTTP 502)" >"$work/stub/named-pull-fails"
+expect 1 "when it can't be read, status doesn't say the claim lapsed" ouro "" status "$ISSUE"
+rm "$work/stub/named-pull-fails"
+named_pull "Halfway." open; in_comment "PR #12 fails too" 150
+same "nor does one that only another comment names" "lapsed b" "$(standing)"
+rm "$work/stub/named-pull"
+# A pull request whose description named the issue and no longer does: only the issue's timeline still has it.
+rewritten() { # rewritten <minutes ago its text stopped naming the issue> <what the earlier text said>: its branch was pushed to 90 minutes ago
+  new_issue; at_old; in_ref "$(claimed b)" 180
+  jq -n --argjson now "$NOW" '[{event: "labeled"}, {event: "cross-referenced", source: {issue: {node_id: "PR_9", pull_request: {}, updated_at: ($now - 600 | todateiso8601), repository: {full_name: "ourostack/example"}}}}]' >"$work/stub/timeline"
+  jq -n --argjson now "$NOW" --argjson stopped "$1" --arg was "$2" '{data: {nodes: [{id: "PR_9", number: 9, url: "https://github.com/ourostack/example/pull/9", body: "Something else", closedAt: null, headRefName: "old", headRepository: {nameWithOwner: "ourostack/example"},
+    textEdits: {totalCount: 2, nodes: [{editedAt: ($now - $stopped * 60 | todateiso8601), diff: "Something else"}, {editedAt: ($now - 10800 | todateiso8601), diff: $was}]}}]}}' >"$work/stub/pull-texts"
+}
+rewritten 80 "Part of #7"; same "a push to a pull request that named the issue then counts" "claimed b last-activity 2027-01-15T06:30:00Z" "$(ouro "" status "$ISSUE" 2>/dev/null | cut -d' ' -f1,2,7-)"
+rewritten 100 "Part of #7"; same "but not one after it stopped" "lapsed b" "$(standing)"
+rewritten 80 "Part of #8"; same "nor one that never named it" "lapsed b" "$(standing)"
+echo '{"data": {"nodes": [null]}}' >"$work/stub/pull-texts"; expect 1 "one GitHub doesn't give may have named it, so status doesn't say the claim lapsed" ouro "" status "$ISSUE"
+echo '{"data": null}' >"$work/stub/pull-texts"; expect 1 "an answer with no list in it is no answer" ouro "" status "$ISSUE"
+: >"$work/stub/pull-texts"; expect 1 "nor is an empty one" ouro "" status "$ISSUE"
+short() { rewritten 80 "Part of #8"; jq "$1" "$work/stub/pull-texts" >"$work/new" && mv "$work/new" "$work/stub/pull-texts"; }
+short 'del(.data.nodes[].textEdits)'; expect 1 "nor one without the edits" ouro "" status "$ISSUE"
+short '.data.nodes[].textEdits.nodes[1].diff = null'; expect 1 "nor one without the words of an edit" ouro "" status "$ISSUE"
+short '.data.nodes[].textEdits.totalCount = 130'; expect 1 "nor one with only some of them" ouro "" status "$ISSUE"
+short '.'; same "the whole one is" "lapsed b" "$(standing)"
+rm "$work/stub/pull-texts"; expect 1 "when its texts can't be read, status doesn't say the claim lapsed" ouro "" status "$ISSUE"
+rm "$work/stub/timeline" "$work/stub/activity-by-ref"
+new_issue; in_ref "$(claimed b)" 180; : >"$work/stub/closed-pulls"
+expect 1 "an empty answer about the closed pull requests is none" ouro "" status "$ISSUE"; rm "$work/stub/closed-pulls"
+named_pull "$names" open; : >"$work/stub/named-pull"
+expect 1 "nor is one about a pull request the claim names" ouro "" status "$ISSUE"; rm "$work/stub/named-pull" "$work/stub/activity-by-ref"
+# An edited comment is asked about once a run, however often that run looks: a gh that refuses repeated reads would refuse the third.
+new_issue; in_ref "$(claimed b)" 180; in_comment "Hm." 170; edited 30 "Hm, yes."
+expect 0 "a lapsed claim beside an edited comment is taken" ouro a claim "$ISSUE"
+same "with its texts asked for once" 1 "$(grep -c linkEdits "$work/stub/log")"
 # GitHub can show such a push only after that last look, as it takes the claim. One more look after finds it, and the claim is taken back,
 # in git as in a comment, whether the push was to the pull request or to a branch linked on the issue (#1458).
 linked_branch() { # b claimed 7 three hours ago and linked a branch, last pushed to 170 minutes ago (as b_login, or alice)
   new_issue; in_ref "$(claimed b)" 180 "${b_login:-alice}"; in_comment "Its branch: https://github.com/ourostack/example/tree/lane" 179; echo '[]' >"$work/stub/open-pulls"
   jq -nr --argjson at $((NOW - 170 * 60)) '"\($at)|\($at | todateiso8601)"' >"$work/stub/pushed-at"
 }
-shows_as_taken() { # shows_as_taken <git or comment>: a force-push to every branch, now, that GitHub shows just before it takes the next claim kept there
-  jq -n --arg at "$(jq -nr "$NOW | todateiso8601")" '[{activity_type: "force_push", timestamp: $at}]' >"$work/stub/later-activity"
+shows_as_taken() { # shows_as_taken <git or comment>: a force-push to every branch, an hour ago, that GitHub shows just before it takes the next claim kept there
+  jq -n --arg at "$(jq -nr "$NOW - 3600 | todateiso8601")" '[{activity_type: "force_push", timestamp: $at}]' >"$work/stub/later-activity"
   echo "mv '$work/stub/later-activity' '$work/stub/activity'" >"$work/stub/$([ "$1" = git ] && echo meanwhile || echo on-post)"
 }
 for where in pull branch; do
@@ -1074,7 +1417,7 @@ for where in pull branch; do
     if [ "$where" = pull ]; then own_push 170 7; else linked_branch; fi
     shows_as_taken "$kept"
     expect 1 "but not when its $where gets a push GitHub shows just before it keeps the claim in a $kept" "$run" a claim "$ISSUE"
-    has "and says why" "b's claim on #7 is live again: it has been active since this run found it lapsed, so your claim was taken back, and b still has it."
+    has "and says why" "b's claim on #7 is live again: GitHub now shows a push this run hadn't seen, so your claim was taken back, and b still has it."
     same "b keeps it" "claimed b" "$(standing)"
     same "with a's claim taken back" "$([ "$kept" = git ] && echo 3 || echo 1) $before" "$(commits) $(comments)"
   done
@@ -1245,13 +1588,13 @@ PULL=https://github.com/ourostack/example/pull/7
 claim_answer() { ouro "" status "$@" 2>/dev/null; }
 as_issue() { rm -f "$work/stub/is-pull"; ouro "" status "$ISSUE" 2>/dev/null; }
 own_push 170 7; open_pull
-same "a lapsed claim on a pull request, with its own push as the last sign of life" "ouro-claim-reader 2
+same "a lapsed claim on a pull request, with its own push as the last sign of life" "ouro-claim-reader 4
 lapsed b since 2027-01-15T05:00:00Z comment https://github.com/ourostack/example/commit/$(tip) last-activity 2027-01-15T05:10:00Z" "$(claim_answer "$ISSUE" --claim)"
 same "is the line the same claim gets on an issue" "$(as_issue)" "$(: >"$work/stub/is-pull"; claim_answer "$ISSUE" --claim | sed 1d)"
 same "from its pull request link too" "$(claim_answer "$ISSUE" --claim)" "$(claim_answer "$PULL" --claim)"
 same "and with --claim first" "$(claim_answer "$ISSUE" --claim)" "$(claim_answer --claim "$PULL")"
 own_push 10 7; open_pull
-same "a live one" "ouro-claim-reader 2
+same "a live one" "ouro-claim-reader 4
 claimed b since 2027-01-15T05:00:00Z comment https://github.com/ourostack/example/commit/$(tip) last-activity 2027-01-15T07:50:00Z" "$(claim_answer "$PULL" --claim)"
 expect 0 "without --claim, status on it still says how it merges" ouro "" status "$PULL"
 same "and no line for programs" "0 1" "$(grep -c 'ouro-claim-reader\|last-activity' "$work/out") $(grep -c 'is set to merge once green' "$work/out")"
@@ -1261,10 +1604,10 @@ same "and prints nothing for programs" "" "$(claim_answer "$PULL" --claim)"
 new_issue; open_pull; in_ref "$(claimed b)" 5; echo git/ref/ouro-claims >"$work/stub/refuse"
 expect 1 "when its claims can't be read, it fails" nogit "" status "$PULL" --claim
 echo closed >"$work/stub/state"
-same "a closed one is closed" "ouro-claim-reader 2
+same "a closed one is closed" "ouro-claim-reader 4
 closed ourostack/example#7" "$(claim_answer "$PULL" --claim)"
 new_issue; open_pull
-same "one nobody claimed is free" "ouro-claim-reader 2
+same "one nobody claimed is free" "ouro-claim-reader 4
 free no-release" "$(claim_answer "$PULL" --claim)"
 new_issue; expect 2 "--claim needs an issue or pull request" ouro "" status main --claim
 
