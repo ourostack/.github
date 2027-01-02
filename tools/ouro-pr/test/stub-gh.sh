@@ -20,6 +20,12 @@ gh_jq() { # gh_jq <filter> [file]
 if [ -f "$STUB_DIR/refuse" ] && [[ "$*" =~ $(cat "$STUB_DIR/refuse") ]]; then cat "$STUB_DIR/refuse-says" >&2 2>/dev/null || echo "API rate limit already exceeded" >&2; exit 1; fi
 # A $STUB_DIR/stall file holds part of a call that isn't answered for a minute.
 if [ -f "$STUB_DIR/stall" ] && [[ "$*" == *"$(cat "$STUB_DIR/stall")"* ]]; then sleep 60; exit 1; fi
+# A "thing-issue-12" or "thing-run-77" file has what GitHub says of what a claim waits for.
+if [[ "$*" =~ ^api\ repos/ourostack/example/(issues|actions/runs)/([0-9]+)\ --jq\ if\ [.]stat(e|us)\ ==\ .*(closed_at|updated_at) ]]; then
+  kind=issue; [ "${BASH_REMATCH[1]}" = issues ] || kind=run
+  [ -f "$STUB_DIR/thing-$kind-${BASH_REMATCH[2]}" ] || exit 1
+  gh_jq "${@: -1}" <"$STUB_DIR/thing-$kind-${BASH_REMATCH[2]}"; exit
+fi
 # With a $STUB_DIR/comments file, issue 7's comments are kept there as GitHub returns them, and the script's own jq reads them. A
 # "lost-comment" file makes the answer to a new comment fail.
 # An "on-list" file is run before each list of them, and can set list to an older one.
@@ -42,9 +48,12 @@ if [ -f "$STUB_DIR/comments" ]; then
       exit ;;
     "api repos/ourostack/example/issues/comments/"*)
       jq -e --arg id "${2##*/}" 'any(.[]; .html_url | endswith("-" + $id))' "$STUB_DIR/comments" >/dev/null || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
-      jq --arg id "${2##*/}" '.[] | select(.html_url | endswith("-" + $id))' "$STUB_DIR/comments" | gh_jq "${@: -1}"; exit ;;
+      jq --arg id "${2##*/}" '.[] | select(.html_url | endswith("-" + $id)) | .node_id //= "C_\($id)"' "$STUB_DIR/comments" | gh_jq "${@: -1}"; exit ;;
+    "api graphql -f id=C_"*claimEdits*) # every text a comment has had
+      jq --arg id "${4#id=C_}" '{data: {node: (.[] | select(.html_url | endswith("-" + $id)) | {body, createdAt: .created_at, updatedAt: .updated_at, authorAssociation: .author_association,
+        author: {login: .user.login}, claimEdits: {totalCount: (.edits // [] | length), nodes: (.edits // [])}})}}' "$STUB_DIR/comments" | gh_jq "${@: -1}"; exit ;;
     "api --method PATCH repos/ourostack/example/issues/comments/"*)
-      save --arg id "${4##*/}" --arg at "$at" --arg body "${*: -1}" 'map(if .html_url | endswith("-" + $id) then .body = ($body | ltrimstr("body=")) | .updated_at = $at else . end)'
+      save --arg id "${4##*/}" --arg at "$at" --arg body "${*: -1}" 'map(if .html_url | endswith("-" + $id) then .edits = ((.edits // [{diff: .body, editedAt: .created_at}]) + [{diff: ($body | ltrimstr("body=")), editedAt: $at}]) | .body = .edits[-1].diff | .updated_at = $at else . end)'
       [ "$5" = --jq ] || exit 0
       jq --arg id "${4##*/}" '.[] | select(.html_url | endswith("-" + $id))' "$STUB_DIR/comments" | gh_jq "$6"; exit ;;
     "api --method POST repos/ourostack/example/issues/7/comments "*)
@@ -117,6 +126,7 @@ if [ -f "$STUB_DIR/pr" ]; then
   esac
 fi
 case "$*" in
+  "api repos/ourostack/example/pulls?state=closed"*) if [ -f "$STUB_DIR/closed-pulls" ]; then gh_jq "${@: -1}" "$STUB_DIR/closed-pulls"; fi ;;
   "api repos/"*"/git/ref/ouro-claims/"*) echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;
   "repo view "*"nameWithOwner,defaultBranchRef"*)
     if [ -f "$STUB_DIR/fork" ]; then

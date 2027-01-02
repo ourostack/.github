@@ -1679,9 +1679,11 @@ function readRef(query, refs) {
   return refs[n].slice((page - 1) * 100, page * 100);
 }
 // What offerDropped wrote, as [operation, variables]. issue: what #5 has. prs: the PRs that mention #5. refs: the claims kept as commits, by number. mentions: the PRs that mention this one.
-function offers(t, prs, { now = "2026-12-29T03:05:00Z", issue = [], refs = {}, mentions = [], prs: forIssue = [], dependencies = {}, reads = [], results = [], labelId = "L", ...opts } = {}) {
+function offers(t, prs, { now = "2026-12-29T03:05:00Z", issue = [], refs = {}, mentions = [], prs: forIssue = [], dependencies = {}, things = {}, reads = [], results = [], labelId = "L", ...opts } = {}) {
   const writes = recordMutations(t, (query, vars) => {
     reads.push([query, vars]);
+    const thing = /^GET \/repos\/(.+\/(?:issues|actions\/runs)\/\d+)$/.exec(query)?.[1];
+    if (thing) { if (things[thing] instanceof Error) throw things[thing]; return things[thing] ?? assert.fail(query); }
     if (query.startsWith("GET ")) return readRef(query, refs);
     if (query.includes("label(name")) return { repository: { label: labelId && { id: labelId } } };
     if (query.includes("issueOrPullRequest(number")) {
@@ -1905,6 +1907,63 @@ test("a dropped PR isn't offered while somebody is on it, it's on hold, or a box
     ["one in another repository", {}, { mentions: [{ body: "Replaces #8", repository: { nameWithOwner: "o/other" } }] }],
     ...["Replaces #80. Goes after #8. Replaced by #8 once.", "This replaces the lock that #8 adds", "Not a replacement for #8", "The current history replacement #8 is next.", "Waits for the replacement pull request #8.", "Was replaced by #8.", "#7 (superseded by #8) is closed.", "Superseded: #8 replaces this.", "It never replaced #8.", "It hasn't replaced #8.", "Replaced #8's lock with a queue.", "It hasn't yet replaced #8.", "Superseded\n\n#8 has the fix.", "Replaces o/other#8"].map((body) => [body, {}, { mentions: [{ body }] }]),
   ]) assert.equal(offers(t, dropped(over), opts).length, 2, why);
+});
+
+test("a claim on its issue keeps it for as long as what it waits for, and no longer", (t) => {
+  // From 2 January 2027, 18:00 UTC, a wait ends at its time, or when the one thing it names ends.
+  const now = "2027-01-04T12:00:00Z";
+  const waits = (first, on, until, at) => writer(`Claimed by a: ${first}.\n\n${on}\nLook again by: ${until}Z\n\n<!-- ouro-claim: a -->`, at);
+  const working = "building this now", inLine = "being handed to a worker, which has yet to say it has started";
+  const old = "2027-01-04T06:00:00Z", recent = "2027-01-04T11:00:00Z", later = "2027-01-04T18:00", past = "2027-01-04T11:45";
+  const failed = (code) => Object.assign(new Error("x"), { stderr: `gh: no (HTTP ${code})` });
+  const open = { state: "open" }, closed = { state: "closed", closed_at: "2027-01-04T08:00:00Z" };
+  for (const [why, held, claim, things, at = now] of [
+    ["claimed six hours ago, and its wait still runs", true, waits(working, "Waiting for #7", later, old), { "o/r/issues/7": open }],
+    ["the same for a worker still to start", true, waits(inLine, "Waiting for #7", later, old), { "o/r/issues/7": open }],
+    ["a date, which nothing can end early", true, waits(working, "Waiting for a date: the release", later, old)],
+    ["what it names can't be seen", true, waits(working, "Waiting for o/secret#7", later, old), { "o/secret/issues/7": failed(404) }],
+    ["the keeper isn't let in", true, waits(working, "Waiting for o/secret#7", later, old), { "o/secret/issues/7": failed(403) }],
+    ["a repository named in capitals", true, waits(working, "Waiting for O/R#7", later, old), { "o/r/issues/7": open }],
+    ["a wait from before these rules, an hour past its time", true, waits(working, "Waiting for #7", "2027-01-02T11:00", "2027-01-02T08:00:00Z"), {}, "2027-01-02T12:30:00Z"],
+    ["what it names can't be read now", true, waits(working, "Waiting for #7", later, old), { "o/r/issues/7": failed(500) }],
+    ["a run that still goes", true, waits(working, "Waiting for https://github.com/o/r/actions/runs/7", later, old), { "o/r/actions/runs/7": { status: "in_progress", updated_at: now } }],
+    ["a wait that ended, but its worker claimed an hour ago", true, waits(working, "Waiting for #7", past, recent)],
+    ["what it names is closed", false, waits(working, "Waiting for #7", later, old), { "o/r/issues/7": closed }],
+    ["the run is over", false, waits(working, "Waiting for https://github.com/o/r/actions/runs/7", later, old), { "o/r/actions/runs/7": { status: "completed", updated_at: "2027-01-04T08:00:00Z" } }],
+    ["its time has passed", false, waits(working, "Waiting for #7", past, old)],
+    ["the same for a worker who never started", true, waits(inLine, "Waiting for #7", "2027-01-02T11:00", "2027-01-02T08:00:00Z"), {}, "2027-01-02T12:30:00Z"],
+    ["but not when that time had passed before the claim", false, waits(inLine, "Waiting for #7", "2027-01-02T11:00", "2027-01-02T11:30:00Z"), {}, "2027-01-02T12:30:00Z"],
+    ["an old wait that is over hides no newer one, for a worker still to start", true,
+      [waits(inLine, "Waiting for #7", "2027-01-02T12:00", "2027-01-02T11:00:00Z"), waits(inLine, "Waiting for #7\nChecked: still open", "2027-01-02T13:00", "2027-01-02T12:10:00Z")], { "o/r/issues/7": open }, "2027-01-02T12:30:00Z"],
+    ["it waits for the dropped pull request itself", false, waits(working, "Waiting for #8", later, old)],
+    ["it waits for its own issue", false, waits(working, "Waiting for #5", later, old)],
+    ["handed out an hour ago, nobody started, and its wait ended", false, waits(inLine, "Waiting for #7", past, recent)],
+    ["the same, as what it names is closed", false, waits(inLine, "Waiting for #7", later, recent), { "o/r/issues/7": { state: "closed", closed_at: "2027-01-04T11:10:00Z" } }],
+  ]) {
+    const logs = [], results = [];
+    assert.equal(offers(t, dropped(), { now: at, issue: [].concat(claim), things, results, log: (m) => logs.push(m) }).length, held ? 0 : 2, why);
+    assert.equal(logs.some((m) => /didn't offer .*#5 has a live claim/.test(m)), held, `${why}: ${logs}`);
+    assert.ok(!logs.some((m) => /failed on|::warning/.test(m)), `${why}: ${logs}`);
+  }
+  // A claim's text and its edits, oldest first: a wait for the dropped pull request still counts for what a later time needs.
+  const edits = (...list) => inGit(...list.map(([on, until, at, checked], i) => [`${i ? "ouro-claim says it\n" : ""}Claimed by a: ${working}.\n\nWaiting for ${on}\nLook again by: ${until}Z\n${checked ? `Checked: ${checked}\n` : ""}\n<!-- ouro-claim: a -->`, at]));
+  for (const [why, held, commits] of [
+    ["a time the dropped pull request's wait had already earned", true, edits(["#7", "2027-01-04T10:00", "2027-01-04T05:00:00Z"], ["#8", later, "2027-01-04T05:30:00Z", "CI is green"], ["#7", later, old, "CI is green"])],
+    ["a later time with nothing checked, after a wait for the dropped pull request", false, edits(["#8", "2027-01-04T10:00", "2027-01-04T05:00:00Z"], ["#7", later, old])],
+  ]) assert.equal(offers(t, dropped(), { now, refs: { 5: commits }, things: { "o/r/issues/7": open } }).length, held ? 0 : 2, why);
+  // Two dropped pull requests whose issue waits for the same thing ask about it once.
+  const reads = [];
+  offers(t, [dropped(), dropped({ id: "two", number: 18 })], { now, issue: [waits(working, "Waiting for #7", later, old)], things: { "o/r/issues/7": open }, reads });
+  assert.equal(reads.filter(([query]) => query === "GET /repos/o/r/issues/7").length, 1);
+  // A rate limit says nothing about the claim, so nothing is offered and the next pass tries again.
+  const slowed = [];
+  const secondary = { "o/r/issues/7": Object.assign(new Error("x"), { stderr: "gh: You have exceeded a secondary rate limit (HTTP 403)" }) };
+  assert.deepEqual(offers(t, dropped(), { now, issue: [waits(working, "Waiting for #7", later, old)], things: secondary, log: (m) => slowed.push(m) }), []);
+  assert.match(slowed.join("\n"), /secondary rate limit.*the next tick tries again/);
+  const logs = [];
+  const limited = { "o/r/issues/7": Object.assign(new Error("x"), { stderr: "gh: API rate limit exceeded (HTTP 403)" }) };
+  assert.deepEqual(offers(t, dropped(), { now, issue: [waits(working, "Waiting for #7", later, old)], things: limited, log: (m) => logs.push(m) }), []);
+  assert.match(logs.join("\n"), /rate limit is exhausted/);
 });
 
 test("an existing offer pauses for a live issue claim or an open dependency and returns when they clear", (t) => {
