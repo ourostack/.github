@@ -2383,6 +2383,10 @@ do_wait() {
   # Without this tool's own lines, which hold a "because" of their own.
   text=$(own_words <<<"$2" | tr -d '\r') # Windows' line ends would make the comment somebody else's words
   [[ $text == *[![:space:]]* ]] || { say "say what it waits for and why: gh ouro-pr wait $1 \"<what>, because <why>\""; exit 2; }
+  # Copied without filling it in, as from a question, it would write over what the wait really says.
+  if sed '/[^[:space:]]/,$!d' <<<"$text" | sed -n '1{s/[][<>"'"'"'`*_.]//g;s/^[[:space:]]*//;s/[[:space:]]*$//;p;}' | grep -xiE '(what( is still missing)?|the fix), because why|all of it again' >/dev/null; then
+    say "fill in what it waits for and why: that is the example's own text. Nothing was changed."; exit 2
+  fi
   url=$(gh pr view "$1" ${repo_args[@]+"${repo_args[@]}"} --json url --jq .url)
   GH_REPO=${url#https://github.com/}; GH_REPO=${GH_REPO%/pull/*}; export GH_REPO
   for n in $stay_for; do
