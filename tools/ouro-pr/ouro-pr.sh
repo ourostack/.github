@@ -2670,13 +2670,14 @@ post_wait() {
   fi
   # An answer given on another page ended no wait: whoever gave it never saw one. So the question carries the wait, and the commands.
   # No backticks, double quotes, dollars or angle brackets in them: pasted into a quoted --body, backticks made the shell run the command.
-  # One plain sentence: with each command on a line of its own, more of those who answered left the wait standing.
+  # Plain sentences: with each command on a line of its own, more of those who answered left the wait standing. And only end-wait: `wait --which` writes
+  # over a stop in the wait that whoever answers was never shown.
   if [ "$dry" = 0 ] && [[ $id =~ ^[0-9]+$ ]] && asks_somebody "$first"; then
     held="This holds $url: $url#issuecomment-$id." now=""
-    if [ -n "$stays" ]; then held="$url waits for this, but it is still in the merge queue and can merge at any time: $url#issuecomment-$id." now=" --take-out"
+    if [ -n "$stays" ]; then held="$url waits for this, but it is still in the merge queue and can merge at any time: $url#issuecomment-$id." now=" If you write it again, put --take-out at the end of that command."
     elif [ "$stopped" != 0 ]; then held="$url waits for this, but GitHub can still merge it: $url#issuecomment-$id."; fi
     say "If you ask somebody for this, put these lines in your question, word for word, wherever you ask it:"
-    printf '%s\n' "$held Whoever answers settles that too, in the same turn. If nothing in the answer still stops it from merging, run gh ouro-pr end-wait $url#issuecomment-$id 'what came of it'. The first run only shows you the wait: read all of it, and if nothing in it still counts, run it again with the code it gives you. With no wait left, the pull request can merge, so leave it if it should not. If part is still open, or something has to change first, run gh ouro-pr wait $url 'what is still missing, because why' --which $id$now instead."
+    printf '%s\n' "$held Whoever answers settles that too, in the same turn, whether the answer is a yes, a no or only half: run gh ouro-pr end-wait $url#issuecomment-$id 'what came of it'. That ends nothing yet. It shows you the whole wait and two commands: one ends it, for when nothing still stops the pull request from merging, and one writes it again, for when part is still open or something has to change first. Read it and run the one that fits.$now"
   fi
   # Programs end a wait by what it starts with. The reason after "because" may name a person without waiting for them.
   if [[ $first =~ ^(a release|a person|a date|something outside GitHub):[[:space:]]+([^[:space:]]*[^[:space:][:punct:]][^[:space:]]*) ]] && [[ ! ${BASH_REMATCH[2]} =~ ^[Bb]ecause[,.:\;]?$ ]]; then kind=${first%%:*}

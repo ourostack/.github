@@ -2978,9 +2978,11 @@ for one in "a person: the coordinator's answer on #9" "the coordinator's decisio
   expect 0 "a wait for an answer ($one)" ouro "$clone" s wait 5 "$one, because only they know"
   check "gives the lines for the question ($one)" outputs "$question"
   check "with the link of the wait and the command that ends it" outputs "run gh ouro-pr end-wait https://github.com/ourostack/example/pull/5#issuecomment-"
-  check "that it shows the wait first" outputs "The first run only shows you the wait: read all of it"
-  check "what that can set off" outputs "With no wait left, the pull request can merge"
-  check "and how to keep it waiting" outputs "run gh ouro-pr wait https://github.com/ourostack/example/pull/5 'what is still missing, because why' --which "
+  check "that it shows the wait first" outputs "That ends nothing yet. It shows you the whole wait and two commands"
+  check "what that can set off" outputs "one ends it, for when nothing still stops the pull request from merging"
+  check "and how to keep it waiting" outputs "one writes it again, for when part is still open or something has to change first"
+  # Straight to it, whoever answers wrote over a stop in the wait that they were never shown.
+  check "but not the command that writes over it" eval '! grep -A1 "$question" "$work/out" | tail -n 1 | grep "ouro-pr wait" >/dev/null'
   # Backticks in them once made the shell end the wait while the question was being asked.
   line=$(grep -A1 "$question" "$work/out" | tail -n 1)
   for shell in bash zsh; do
