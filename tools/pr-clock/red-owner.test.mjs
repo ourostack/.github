@@ -22,6 +22,7 @@ test("a claim lapses two hours after its last push", () => {
   assert.match(line([at("03:30")]), /stopped/, "a push after it ran out doesn't bring it back");
   assert.match(line([at("03:00"), at("03:30")]), /has it/);
   assert.match(line([at("03:01"), at("03:30")]), /stopped/);
+  assert.match(line([{ ...at("01:50"), more: true }]), /stopped/, "a full page whose oldest entry is over two hours old leaves nothing open");
   assert.doesNotMatch(line([at("03:30"), { ...at("03:10"), more: true }]), /stopped/, "older pushes that weren't listed may fill the gap");
   const dead = issue([claim("drain-1", "2026-12-25T01:00:00Z")]);
   assert.match(whoHas([dead], NOW, () => [at("01:30"), { ...at("01:10"), more: true }]), /stopped/, "but not when the newest is too old anyway");
@@ -187,6 +188,9 @@ test("a wait written after a claim ran out doesn't bring it back", () => {
   assert.match(line(["26T10:00", body], ["26T11:00", waits("26T17:00")], ["26T18:00", waits("27T08:00")]), /has it/, "moved while the one before still kept it");
   assert.match(line(["26T10:00", body], ["26T18:00", waits("27T08:00")]), /stopped/);
   assert.match(line(["26T10:00", body], ["26T11:00", waits("26T12:00")], ["26T18:00", `${waits("27T08:00")}\nChecked: not yet.`]), /stopped/, "whatever is new beside the new time");
+  assert.match(line(["26T10:00", body], ["26T10:30", waits("26T14:00")], ["26T11:00", waits("27T08:00").replace("Blocked: no", "Blocked: still no")]), /has it/, "one from before the rule needs nothing new");
+  const quiet = { ...edited(["26T10:00", body], ["26T18:00", `${body}\nOn it.`]), userContentEdits: { nodes: [] } };
+  assert.match(whoHas([issue([quiet])], NOW), /stopped/, "missing texts matter no longer than the last edit");
   const hidden = { ...edited(["26T10:00", body], ["26T18:00", waits("27T08:00")]), userContentEdits: { nodes: [] } };
   assert.equal(whoHas([issue([hidden])], NOW), "could not read its issues", "without its earlier texts nobody can tell");
   assert.match(whoHas([issue([{ ...hidden, body }])], NOW), /stopped/, "but one that waits for nothing now has lapsed all the same");

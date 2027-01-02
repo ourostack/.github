@@ -1197,7 +1197,30 @@ for kept in git comment; do
   pushes alice 30 alice 100 alice 170
   same "but not when it came after that wait was taken out" "lapsed a" "$(standing)"
 done
-rm "$work/stub/activity"; new_issue; in_comment "$(claimed a)" 600; edited 180 "$(waiting "Waiting for a date: x" 2027-01-15T12:00Z)"$'\n\n'"$(claimed a)"
+one_pull() { echo '[{"body": "Fixes #7", "html_url": "https://github.com/ourostack/example/pull/8", "head": {"ref": "fix", "repo": {"full_name": "ourostack/example"}}}]' >"$work/stub/open-pulls"; }
+for kept in git comment; do
+  first_claim; things issue 12 420; words 590 "$(waiting "Waiting for #12" 2027-01-16T00:00Z)"; words 60 "$(waiting "Waiting for a date: x" 2027-01-15T12:00Z "Checked: not yet.")"
+  same "what a wait named ended long before the next one, so that one brings nothing back, in a $kept" "lapsed a" "$(standing)"
+  first_claim; things issue 12 420; words 590 "$(waiting "Waiting for #12" 2027-01-15T07:30Z)"; one_pull; pushes alice 45
+  same "nor does a push, once its own time is over too" "lapsed a" "$(standing)"
+  things issue 12 open
+  same "but it counts when that was still open" "claimed a" "$(standing)"
+  first_claim; words 590 "$(waiting "Waiting for a date: x" 2027-01-15T02:00Z)"; words 550 "$(waiting "Waiting for a date: x" 2027-01-15T12:00Z)"
+  same "a time moved with nothing new within two hours doesn't count either, in a $kept" "lapsed a" "$(standing)"
+done
+# A claim in a comment and its renewal in git: their texts count in the order they were written.
+new_issue; in_comment "$(claimed a)" 480; edited 475 "$(waiting "Waiting for a date: x" 2027-01-15T05:00Z)"$'\n\n'"$(claimed a)"; edited 228 "$(claimed a)"
+in_ref "$(claimed a)" 240; first=$(tip); says 230 "$(waiting "Waiting for a date: x" 2027-01-15T12:00Z "Checked: not yet.")"
+same "a renewal's later wait isn't undone by an earlier text of the comment" "claimed a" "$(standing)"
+# A full page of the keeper's pushes hides older ones only while those could matter.
+own_push 170 7
+# shellcheck disable=SC2046 # a word each
+pushes $(for i in $(seq 100); do echo "$keeper $((130 + i))"; done)
+same "a page whose oldest push is over two hours old leaves nothing open" "lapsed b" "$(standing)"
+rm "$work/stub/activity"; new_issue; in_comment "$(claimed a)" 600; edited 180 "On it."$'\n\n'"$(claimed a)"
+jq 'map(del(.edits))' "$work/stub/comments" >"$work/new" && mv "$work/new" "$work/stub/comments"
+same "texts that are missing matter no longer than the last edit" "lapsed a" "$(standing)"
+new_issue; in_comment "$(claimed a)" 600; edited 180 "$(waiting "Waiting for a date: x" 2027-01-15T12:00Z)"$'\n\n'"$(claimed a)"
 jq 'map(del(.edits))' "$work/stub/comments" >"$work/new" && mv "$work/new" "$work/stub/comments"
 expect 1 "when GitHub doesn't give the earlier texts, status doesn't say it lapsed" ouro "" status "$ISSUE"
 # GitHub can show such a push only after that last look, as it takes the claim. One more look after finds it, and the claim is taken back,

@@ -24,7 +24,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { standingWaits } from "../pr-clock/pr-clock.mjs";
-import { COMMITS_PAGE, UNSTARTED_MS, aboutRedMain, claimOn, claimsPath, inOrder, keptClaims, mayDecide, releasedClaims, thingKey, waitOn } from "../pr-clock/red-owner.mjs";
+import { COMMITS_PAGE, UNSTARTED_MS, aboutRedMain, claimOn, claimsPath, inOrder, keptClaims, lastActive, mayDecide, releasedClaims, thingKey, waitOn } from "../pr-clock/red-owner.mjs";
 import { BUILDING, baseConflictChecker, isKnownClean } from "./base-conflicts.mjs";
 import { queueClashes } from "./queue-clashes.mjs";
 import { MARKER as OWN_TESTS_MARKER, UNSAY, onlyRanOutOfTime, removeOwnFailures } from "./own-tests.mjs";
@@ -1685,8 +1685,8 @@ function issueClaim(repo, n, pr, now, said, look) {
   const claim = claimOn(said, undefined, named(n));
   if (!claim) return null;
   const ended = new Map(named(pr).map((key) => [key, 0]));
-  for (const { thing, until } of claim.waits) {
-    if (!thing || now > until || ended.has(thingKey(thing))) continue;
+  for (const { thing } of claim.waits) {
+    if (!thing || ended.has(thingKey(thing)) || (!claim.unstarted && now - claim.at < SIGN_MS)) continue;
     try {
       const found = look(`/repos/${thing.repo || repo}/${thing.kind === "run" ? "actions/runs" : "issues"}/${thing.number}`);
       const end = thing.kind === "run" ? found.status === "completed" && found.updated_at : found.state === "closed" && found.closed_at;
@@ -1694,12 +1694,13 @@ function issueClaim(repo, n, pr, now, said, look) {
     } catch (err) {
       // No answer never frees an issue: the claim stands until its time. Only a rate limit ends the pass.
       if (QUOTA_OUT.test(errorText(err)) || /secondary rate limit|abuse detection/i.test(errorText(err))) throw err;
+      ended.set(thingKey(thing), null);
     }
   }
   // For a worker still to start, two hours more count only when the wait went on after the claim, as in unstarted_since there.
   // So each wait is looked at, not only the one that lasts longest with them.
-  const lasts = ({ thing, until, grace }) => Math.min(until, (thing && ended.get(thingKey(thing))) ?? Infinity) + (claim.unstarted && until <= claim.at ? 0 : grace);
-  return { ...claim, waiting: claim.waits.some((wait) => now <= lasts(wait)) };
+  const stands = claimOn(said, ended, named(n)), sure = lastActive({ ...stands, signs: stands.signs.map((sign) => (sign.wait && stands.unstarted && sign.wait.until <= stands.at ? { ...sign, to: sign.wait.until } : sign)) }, [], now);
+  return { ...stands, waiting: sure.unknown || Boolean(sure.wait && now <= sure.wait.until + (stands.unstarted && sure.wait.until <= stands.at ? 0 : sure.wait.grace)) };
 }
 
 // Whether its issue has a live claim, or another PR replaces it: neither shows on the PR.

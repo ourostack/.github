@@ -366,7 +366,7 @@ check "doesn't call the claim lapsed" outputs "could not read #7's claim activit
 stub ""; link_note "$tree/lane/a"; activity branch_deletion "$RECENT_ISO" push "$OLD_ISO" branch_creation "$OLD_ISO"
 expect 0 "status with a linked branch deleted since" ouro "$work/c1/clone" "" status 7
 check "deleting it is no sign of life" outputs "lapsed session-a since $OLD_ISO comment https://example.test/c1 last-activity $OLD_ISO"
-activity branch_deletion "$RECENT_ISO" push "$RECENT_ISO"
+activity branch_deletion "$RECENT_ISO" push "$RECENT_ISO" push "$MID_ISO"
 expect 0 "status with a linked branch pushed to and then deleted" ouro "$work/c1/clone" "" status 7
 check "the push before it still counts" outputs "claimed session-a"
 rm -f "$work/stub/comments" "$work/stub/activity"
@@ -710,8 +710,9 @@ check "with a comment of its own, since the wait was the old holder's" logged "T
 same "so the next one's claim is an ordinary one" "lapsed|session-b" "$(holds7 $((NOW + 7201)))"
 # What counts is the whole time since the holder took the issue, so a wait on any of its claims there keeps it.
 hour() { echo $((NOW + $1 * 3600)); }
-posted() { # posted <hour> <hour of its last edit> <body> [<login>]
-  jq -n --argjson at "$(hour "$1")" --argjson edited "$(hour "$2")" --arg body "$3" --arg who "${4:-alice}" '{body: $body, created_at: ($at | todateiso8601), updated_at: ($edited | todateiso8601), author_association: "MEMBER", user: {login: $who}}'
+posted() { # posted <hour> <hour of its last edit> <body> [<login>], where the edit changed nothing this reads; GitHub keeps both texts
+  jq -n --argjson at "$(hour "$1")" --argjson edited "$(hour "$2")" --arg body "$3" --arg who "${4:-alice}" '{body: $body, created_at: ($at | todateiso8601), updated_at: ($edited | todateiso8601), author_association: "MEMBER", user: {login: $who},
+    edits: (if $at == $edited then [] else [$at, $edited] | map({diff: $body, editedAt: todateiso8601}) end)}'
 }
 until_hour() { local at; at=$(at7 "$(hour "$1")"); waits_claim "Look again by: ${at%:00Z}Z"; }
 marked() { printf '%s\n\n<!-- ouro-%s -->' "$1" "$2"; }
