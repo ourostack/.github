@@ -13,6 +13,7 @@ Output of Slugger's runs for the change in when a claim runs out: #1517 and ouro
 .github `eaa4fb8c9298c463c92f0bfffcfa60e3d49b7683`, Desk `d321630e5f4680166d560cd570b8e49323104897`, on slugger-mini, 2 January 2027.
 
 - `gate.txt`: `WHY=1 node live-claims.mjs <.github folder> <desk folder>`, script commit `a72fd83861510330d4e662c22b065a47c4bde50c` on `slugger/live-claim-cases`. Ended at 12:52:14 UTC: PASS. This is the whole output, with a line for each case. Lines that start with OPEN are printed and not counted.
+  - Not covered: a gap in the two reads that `tools/pr-clock/pr-clock.mjs` makes itself and hands to `red-owner.mjs`, the open pull requests and the default branch. The gate runs `red-owner.mjs` and gives it both, so "reads a reader never made: clock pulls, clock default branch" means that those two weren't broken on purpose.
 
 ## eaa4fb8c-41ba14ff
 
