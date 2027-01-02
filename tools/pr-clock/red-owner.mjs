@@ -94,10 +94,10 @@ const unsureOf = ({ was, createdAt, updatedAt, userContentEdits: edits }) => !wa
 // claim, and then a hand-on at each time it names, but never after its last edit.
 function claimsIn(comment) {
   const { body, createdAt } = comment;
-  const at = Date.parse(createdAt);
+  const at = Date.parse(createdAt), login = comment.author?.login;
   const from = /^Taken over by \S+ from ([\w.-]+): /.exec(body)?.[1];
   const lines = unfenced(body);
-  const marks = claimMarks(lines).map(([, release, session], _, all) => ({ release, session, from, at, unsure: unsureOf(comment),
+  const marks = claimMarks(lines).map(([, release, session], _, all) => ({ release, session, from, at, login, unsure: unsureOf(comment),
     texts: all.length === 1 && !release ? [...(comment.was ?? editsOf(comment)), { body, at: comment.updatedAt ?? createdAt }].map((text, i, { length }) => ({ ...claimWait(text.body, Date.parse(text.at)), newest: i === length - 1 })) : [],
     unstarted: all.length === 1 && !release && lines.some((line) => UNSTARTED.test(line)) }));
   const handed = datedLines(comment).filter((line) => line.by);
@@ -146,21 +146,34 @@ export const inOrder = (comments) => comments.toSorted((a, b) => Date.parse(a.cr
 // session releases it or hands it on, a takeover names it, or another claim comes after the lapse. `waits` is what it says it waits for
 // and may keep it, `wait` the one of those that lasts longest once `ended` says when each thing they name ended, and `unstarted` since when it has been for a worker who has yet to start, or null once one has.
 export function claimOn(comments, ended = new Map(), own = []) {
+  const { held } = replay(comments);
+  if (!held) return null;
+  const { waits, stood } = keptWaits(held.claims, own);
+  const lasting = waits.map((one) => ({ ...one, until: Math.min(one.until, (one.thing && ended.get(thingKey(one.thing))) ?? Infinity) })).sort((a, b) => b.until + b.grace - a.until - a.grace);
+  return { session: held.session, at: held.at, since: held.since, wait: lasting[0] ?? null, waits, lasting, stood, unsure: held.claims.some((one) => one.unsure), unstarted: held.unstarted };
+}
+
+// Each claim that its own session released, oldest first: who had it, from when to when, the account that released it, and `unstarted` as in claimOn.
+export const releasedClaims = (comments) => replay(comments).released;
+
+function replay(comments) {
   let held = null;
+  const released = [];
   const all = comments.flatMap(claimsIn).sort((a, b) => a.at - b.at || Boolean(a.by) - Boolean(b.by));
   for (const event of all) {
     const { release, session, from, by, at } = event;
-    if (release) { if (held?.session === session) held = null; }
+    if (release) {
+      if (held?.session !== session) continue;
+      released.push({ session, since: held.since, at, login: event.login, unstarted: held.unstarted });
+      held = null;
+    }
     else if (by ? by === held?.session : !held || held.session === session || at - held.at > LAPSE || from === held.session) {
       const mine = !by && held?.session === session, same = mine && at - held.at <= LAPSE;
       const unstarted = event.unstarted && (!same || held.unstarted) ? (same ? held.unstarted : at) : null;
       held = { session, at, since: mine ? held.since : at, unstarted, claims: [...(mine ? held.claims : []), event] };
     }
   }
-  if (!held) return null;
-  const { waits, stood } = keptWaits(held.claims, own);
-  const lasting = waits.map((one) => ({ ...one, until: Math.min(one.until, (one.thing && ended.get(thingKey(one.thing))) ?? Infinity) })).sort((a, b) => b.until + b.grace - a.until - a.grace);
-  return { session: held.session, at: held.at, since: held.since, wait: lasting[0] ?? null, waits, lasting, stood, unsure: held.claims.some((one) => one.unsure), unstarted: held.unstarted };
+  return { held, released };
 }
 
 const ENDS = "\\s\\p{Z}\\p{Cc}\\p{Cf}<>\\[\\]\"?#`*~^:|\\\\";

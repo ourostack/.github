@@ -186,6 +186,7 @@ test("a wait written after a claim ran out doesn't bring it back", () => {
   assert.match(line(["26T10:00", body], ["26T11:00", waits("26T12:00")], ["26T18:00", waits("27T08:00")]), /stopped/, "the shape of ourostack/ouroboros#5867");
   assert.match(line(["26T10:00", body], ["26T11:00", waits("26T17:00")], ["26T18:00", waits("27T08:00")]), /has it/, "moved while the one before still kept it");
   assert.match(line(["26T10:00", body], ["26T18:00", waits("27T08:00")]), /stopped/);
+  assert.match(line(["26T10:00", body], ["26T11:00", waits("26T12:00")], ["26T18:00", `${waits("27T08:00")}\nChecked: not yet.`]), /stopped/, "whatever is new beside the new time");
   const hidden = { ...edited(["26T10:00", body], ["26T18:00", waits("27T08:00")]), userContentEdits: { nodes: [] } };
   assert.equal(whoHas([issue([hidden])], NOW), "could not read its issues", "without its earlier texts nobody can tell");
   assert.match(whoHas([issue([{ ...hidden, body }])], NOW), /stopped/, "but one that waits for nothing now has lapsed all the same");

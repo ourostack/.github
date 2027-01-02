@@ -2053,6 +2053,38 @@ const droppedOn = (at, over = {}) => dropped({
   timelineItems: { nodes: [{ createdAt: at }] }, lastMove: { nodes: [{ __typename: "RemovedFromMergeQueueEvent", createdAt: at, actor: { login: "ouro-merge-keeper" } }] }, ...over,
 });
 
+test("a release by whoever pushed ends the quiet hour, unless somebody else may be there (#1494)", (t) => {
+  const claim = (name, more = "building this now.") => `Claimed by ${name}: ${more}\n\n<!-- ouro-claim: ${name} -->`;
+  const released = (name, more = "") => `Released by ${name}: settled.${more}\n\n<!-- ouro-claim-release: ${name} -->`;
+  const pushed = { commits: { nodes: [{ commit: { oid: "n", committedDate: "2026-12-29T02:30:00Z" } }] } };
+  const gone = [[claim("a"), "2026-12-29T02:10:00Z"], [released("a"), "2026-12-29T02:35:00Z"]];
+  const look = (over = {}, refs = gone, opts = {}) => offers(t, dropped({ ...pushed, ...over }), { refs: { 8: inGit(...refs) }, ...opts }).length;
+  const armed = (createdAt) => ({ lastArmed: { nodes: [{ createdAt, actor: { login: "somebody" } }] } });
+  assert.equal(look(), 2);
+  assert.equal(look(armed("2026-12-29T02:31:00Z")), 2);
+  assert.equal(look(and(writer("Settled, and set to merge itself.", "2026-12-29T02:32:00Z"))), 2, "its worker's own last word");
+  assert.equal(look(and(...gone.map(([body, at]) => writer(body, at))), []), 2, "in comments");
+  const log = [];
+  for (const [why, ...args] of [
+    ["released before the push", {}, [gone[0], [released("a"), "2026-12-29T02:29:00Z"]]],
+    ["auto-merge was turned on after the release", armed("2026-12-29T02:40:00Z")],
+    ["somebody else has it", {}, [...gone, [claim("b"), "2026-12-29T02:40:00Z"]]],
+    ["released by one that didn't have it", {}, [gone[0], [released("b"), "2026-12-29T02:35:00Z"]]],
+    ["somebody wrote after the release", and(writer("I'll take this one.", "2026-12-29T02:40:00Z"))],
+    ["another account wrote before it", and({ ...writer("I'm on this.", "2026-12-29T02:32:00Z"), author: { login: "another" } })],
+    ["it's to be looked at later", {}, [gone[0], [released("a", "\nLook again by: 2026-12-29T09:00Z"), "2026-12-29T02:35:00Z"]]],
+    ["only the script released it", {}, [[claim("conflict-script"), "2026-12-29T02:32:00Z"], [released("conflict-script"), "2026-12-29T02:35:00Z"]]],
+    ["a search for a worker found none", {}, [[claim("a", "being handed to a worker, which has yet to say it has started."), "2026-12-29T02:32:00Z"], [released("a"), "2026-12-29T02:35:00Z"]]],
+  ]) assert.equal(look(...args, ...(args.length > 1 ? [] : [gone]), { log: (line) => log.push(`${why}: ${line}`) }), 0, why);
+  const unread = Object.assign(new Error("x"), { stderr: "gh: Bad Gateway (HTTP 502)" });
+  const results = [];
+  const others = [6, 7].map((number) => dropped({ ...pushed, id: `p${number}`, number }));
+  assert.equal(offers(t, [...others, dropped()], { refs: { 6: unread, 7: unread }, results }).length, 2, "two that can't be read don't keep another from its offer");
+  assert.deepEqual(results, [{ offered: 1, failed: 0 }]);
+  assert.match(log.join("\n"), /wrote after the release: didn't look at .*somebody wrote on it/);
+  assert.match(log.join("\n"), /before the push: didn't look at .*touched in the last hour/);
+});
+
 test("one that failed its own tests and then conflicts is offered with both said, once, and the log says why another is passed over (#1411)", (t) => {
   const failed = and(keeperSaid("<!-- ourostack:rearm-merges:own-tests -->", "2026-12-29T01:59:58Z"));
   const now = "2026-12-29T04:05:00Z";

@@ -15,12 +15,12 @@ import { pathToFileURL } from "node:url";
 import { claimOn, inOrder, keptClaims } from "../pr-clock/red-owner.mjs";
 import { gitEnv, replayConflict } from "./base-conflicts.mjs";
 import { settleTree } from "./merge-words.mjs";
-import { RULESET, comments, errorText, gql, mayTryToSettle, openPrs, owedAutoMerge, takenElsewhere, takenHere } from "./rearm-merges.mjs";
+import { RULESET, SETTLER, comments, errorText, gql, mayTryToSettle, openPrs, owedAutoMerge, takenElsewhere, takenHere } from "./rearm-merges.mjs";
 
 // Only where try-settled.sh can tell a wrong merge, which is the Rust engine's tests.
 export const REPO = "ourostack/ouroboros";
 const TESTED = /^(engine|docs|changes)\/|\.md$/;
-export const SESSION = "conflict-script";
+export const SESSION = SETTLER;
 // 3: Ouroboros 1-1, #1403: about 100 drops a day, of which a third can be tried, at about 15 minutes each; a guess.
 const AT_ONCE = 3;
 // Left for the claims and the job's other steps, of its 15 minutes: Ouroboros 1-1, #1403; a guess.
@@ -93,17 +93,20 @@ export function triedBefore(kept, head) {
 }
 
 // One pass runs at a time, so a claim of its own that stands when it starts is from a pass that was cut off. Nobody else would take the pull
-// request while it stands.
+// request while it stands. Returns the claims on each, by number.
 function freeLeftovers(repo, log) {
   const { must, url } = repo;
   must(["fetch", "-q", "--no-tags", "--prune", url, "+refs/ouro-claims/*:refs/claims/*"]);
+  const claims = new Map();
   for (const line of must(["for-each-ref", "--format=%(refname:lstrip=2) %(objectname)", "refs/claims"]).split("\n").filter(Boolean)) {
     const [number, tip] = line.split(" ");
     const kept = claimsAt(repo, tip);
+    claims.set(Number(number), kept);
     if (claimOn(kept)?.session !== SESSION) continue;
     const head = /<!-- ouro-settle: ([0-9a-f]+) trying -->/.exec(kept.findLast((c) => c.body.includes(`<!-- ouro-claim: ${SESSION} -->`)).body)?.[1];
     if (release(repo, number, tip, head, "unfinished", "trying it was cut off.")) log(`#${number}: freed it from a pass that was cut off`);
   }
+  return claims;
 }
 
 const headOf = (pr) => pr.commits?.nodes?.[0]?.commit?.oid;
@@ -113,8 +116,8 @@ export function pick(repo, prs, { now = Date.now(), log = console.log, settle = 
   const { must } = repo;
   const until = now + LOOK_MS;
   const picked = [];
-  freeLeftovers(repo, log);
-  const waiting = prs.filter((pr) => pr.repository.nameWithOwner === REPO && pr.baseRefName === "main" && mayTryToSettle(pr, now)).sort((a, b) => outSince(b) - outSince(a));
+  const claims = freeLeftovers(repo, log);
+  const waiting = prs.filter((pr) => pr.repository.nameWithOwner === REPO && pr.baseRefName === "main" && mayTryToSettle(pr, now, () => claims.get(pr.number) ?? [])).sort((a, b) => outSince(b) - outSince(a));
   log(`${waiting.length} are out with a conflict and show nobody on them`);
   const base = must(["rev-parse", "origin/main"]);
   for (const pr of waiting) {
