@@ -112,6 +112,8 @@ gh ouro-pr end-wait <pr> "<what came of it>"
 
 On an issue, give `end-wait` the link of the waiting comment, if that is from your account. A later comment that says it's over leaves the issue held. `end-wait` first shows the whole comment: read all of it, and run it again with the code it gives you only if nothing in it still counts.
 
+When a wait is for somebody's answer, `gh ouro-pr wait` prints lines for your question. Paste them in word for word, wherever you ask, so that whoever answers can end the wait.
+
 Both work while GitHub refuses new comments, unless somebody typed the wait by hand. If somebody changes it meanwhile, it stands: read it, then run the command again if that has ended too. With several waits, `gh ouro-pr merge <pr>` lists the command for each.
 
 Only wait for what can happen before this pull request merges. A wait for a release made after the merge can never end. Put that test on the issue, and start a sentence of the description with `Relates to #n`, not `Fixes #n`, so the issue doesn't close before anyone has tried the change. Then end the wait. Where [`see-it-working`](../tools/see-it-working/README.md) runs, somebody is asked to try it. Elsewhere, say on the issue who will.

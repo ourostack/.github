@@ -2972,15 +2972,19 @@ for one in "a date: the offer ends on 20 January" "A date: the offer ends on 20 
 done
 # #6006 in ouroboros waited for an answer that was given on its issue, where nobody saw the wait.
 question="put these lines in your question"
-for one in "a person: the coordinator's answer on #9" "the coordinator's decision on the setting"; do
+for one in "a person: the coordinator's answer on #9" "the coordinator's decision on the setting" "the owner's approval of the price" "the owner to decide on the price" \
+  "#9, where the owner answers which colour"; do
   stub ""; waiting_pr
   expect 0 "a wait for an answer ($one)" ouro "$clone" s wait 5 "$one, because only they know"
   check "gives the lines for the question ($one)" outputs "$question"
-  check "with the link of the wait and the command that ends it" outputs 'run `gh ouro-pr end-wait https://github.com/ourostack/example/pull/5#issuecomment-'
+  check "with the link of the wait and the command that ends it" outputs "    gh ouro-pr end-wait https://github.com/ourostack/example/pull/5#issuecomment-"
   check "what that can set off" outputs "With no wait left, the pull request can merge"
-  check "and how to keep it waiting" outputs 'run `gh ouro-pr wait https://github.com/ourostack/example/pull/5 "<what is still missing>, because <why>" --which '
+  check "and how to keep it waiting" outputs "    gh ouro-pr wait https://github.com/ourostack/example/pull/5 MISSING --which "
+  # Backticks in them once made the shell end the wait while the question was being asked.
+  check "and nothing in them that a shell would run in a quoted question" eval '! sed -n "/$question/,/ MISSING --which /p" "$work/out" | sed 1d | grep -q "[\`\"\$<>'"'"']"'
 done
-for one in "#9 to merge, because its author's answer needs it" "a release: .NET 10, because this needs it" "a date: the offer ends on 20 January"; do
+for one in "#9 to merge, because its author's answer needs it" "a release: .NET 10, because this needs it" "a date: the decision falls on 20 January" \
+  "a release: the one with the reply button" "#12 (the answer cache) to merge" "something outside GitHub: the decision of a store's review"; do
   stub ""; waiting_pr
   expect 0 "a wait for no answer ($one)" ouro "$clone" s wait 5 "$one"
   check "gives no lines for a question ($one)" silent "$question"
