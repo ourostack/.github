@@ -17,9 +17,19 @@ Two to start from: [Desk's notice](https://my.ouro.bot/privacy) and [terms](http
 - **Kinds, not features.** What kinds of things we keep and why, who can see them, which companies handle them, how long, and how to take them away or delete them. A test: hold three features that already shipped against the text as if they were new. None should need an edit.
 - **Never vague.** No "we may collect information such as". Name the kind of data, the company and the time.
 - **Never more privacy than there is.** If we could read it, say so, next to the promise that we don't. Say whatever people wouldn't expect: what strangers see, what an AI reads, what stays behind after deleting.
-- **When people are told.** Only before we break a promise, collect a new kind of information about them, use it for something new, or share it with a new company they didn't choose. A time we name is a promise too. Say how they'll hear, and only a way that really reaches them. Any other edit only changes the date at the top. When a change would need telling, first look for a way to build it that doesn't.
+- **When people are told.** Only before we break a promise, collect a new kind of information about them, use it for something new, or share it with a new kind of company they didn't choose. Swapping one company for another that does the same job only changes its name on the page. A time we name is a promise too. Say how they'll hear, and only a way that really reaches them. Any other edit only changes the date at the top. When a change would need telling, first look for a way to build it that doesn't.
 - **Short.** Aim for two minutes for the notice and one for the terms, in the words you'd use to a friend. What the law needs stays, even if it takes longer. A detail about one feature goes in one line where people use that feature.
 - **Terms** cover whose content it is, fair use, what we can and can't promise, money, how it ends, and how terms change. Promise only what we'll really do.
+
+## Counting how an app gets used is on by default
+
+Our apps count how they get used and collect crash reports, and the notice says so. **The app itself has no card, popup, question or switch about it.**
+
+- **One lasting line in the notice:** we count how the app gets used and collect crash reports, to run and fix it, and a company that does that job for us adds it up. Name that company in one place, in the list of who helps us, so that swapping tools changes one word.
+- **That line goes live before the counting, or together with it,** so the notice is never untrue.
+- **What you send stays small:** never a name or what somebody wrote, and nothing about a private thing such as somebody's health. Those need the rest of this page. An app about something private sends [only each day's totals](https://github.com/ourostack/app-services#daily-totals-and-posthog), from its server.
+- **If an app's notice already promises more,** such as "off until you turn it on", keep that promise, and its switch, until the owner changes it.
+- **Ask the owner before an app that counts opens to everybody on the App Store.** [Guideline 5.1.1(ii)](https://developer.apple.com/app-store/review/guidelines/#data-collection-and-storage) says apps must get consent to collect usage data, even anonymous, and give people an easy way to withdraw it. On 2 January 2027 the owner hadn't decided how our apps meet that. TestFlight needn't wait, and don't add a question or switch for it yourself.
 
 ## How to write it
 
