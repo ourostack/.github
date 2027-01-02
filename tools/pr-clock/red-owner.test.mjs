@@ -17,7 +17,15 @@ test("a live claim names the agent by its marker, never by the account", () => {
 test("a claim lapses two hours after its last push", () => {
   const old = issue([claim("drain-1", "2026-12-27T01:00:00Z")]);
   assert.equal(whoHas([old], NOW), `**Nobody has it**. \`drain-1\` stopped: ${LINK}`);
-  assert.equal(whoHas([old], NOW, () => "2026-12-27T03:30:00Z"), `\`drain-1\` has it: ${LINK}`);
+  assert.equal(whoHas([old], NOW, () => [{ at: Date.parse("2026-12-27T02:30:00Z") }, { at: Date.parse("2026-12-27T03:30:00Z") }]), `\`drain-1\` has it: ${LINK}`);
+  const at = (time) => ({ at: Date.parse(`2026-12-27T${time}:00Z`) }), line = (pushes) => whoHas([old], NOW, () => pushes);
+  assert.match(line([at("03:30")]), /stopped/, "a push after it ran out doesn't bring it back");
+  assert.match(line([at("03:00"), at("03:30")]), /^`[\w-]+` has it/);
+  assert.match(line([at("03:01"), at("03:30")]), /stopped/);
+  assert.match(line([{ ...at("01:50"), more: true }]), /stopped/, "a full page whose oldest entry is over two hours old leaves nothing open");
+  assert.doesNotMatch(line([at("03:30"), { ...at("03:10"), more: true }]), /stopped/, "older pushes that weren't listed may fill the gap");
+  const dead = issue([claim("drain-1", "2026-12-25T01:00:00Z")]);
+  assert.match(whoHas([dead], NOW, () => [at("01:30"), { ...at("01:10"), more: true }]), /stopped/, "but not when the newest is too old anyway");
 });
 
 test("a claim is released by its own session, and taken over only by name or after it lapses", () => {
@@ -80,6 +88,8 @@ const inRef = (list, other = noRef) => async (path) => {
   const page = /^\/repos\/ourostack\/(?:x|example)\/commits\?sha=refs\/ouro-claims\/26&per_page=100&page=(\d+)$/.exec(path)?.[1];
   if (page) return list.slice((page - 1) * 100, page * 100);
   if (/\/collaborators\/(?:alice|mallory|arimendelow)\/permission$/.test(path)) return { permission: path.includes("/mallory/") ? "read" : "write" };
+  if (path.includes("/pulls?state=closed") && !other.closed) return [];
+  if (path.includes("/timeline?") && !other.timeline) return [];
   return other(path);
 };
 
@@ -118,10 +128,180 @@ const answers = async (query) => ({ repository: query.includes("issue(number:26)
 test("it reads the issue and the pushes to its pull requests", async () => {
   const m = main();
   const asked = [];
-  const rest = inRef([], async (path) => { asked.push(path); return [{ timestamp: "2026-12-27T03:30:00Z" }]; });
+  const rest = inRef([], async (path) => { asked.push(path); return [{ timestamp: "2026-12-27T03:30:00Z" }, { timestamp: "2026-12-27T02:30:00Z" }]; });
   await findOwners([m], [{ repository: { nameWithOwner: "ourostack/x" }, headRepository: { nameWithOwner: "ourostack/x" }, headRefName: "fix/a", body: "Fixes #26" }, { repository: { nameWithOwner: "ourostack/x" }, headRepository: { nameWithOwner: "ourostack/x" }, headRefName: "b", body: "Fixes #267" }], NOW, answers, rest);
   assert.equal(m.who, `\`drain-1\` has it: ${LINK}`);
   assert.deepEqual(asked, ["/repos/ourostack/x/activity?ref=refs%2Fheads%2Ffix%2Fa&per_page=100"]);
+});
+
+test("a wait keeps a claim only while it names one thing that can happen, and moves only with something new", async () => {
+  const at = (hour) => new Date(Date.parse("2027-01-03T00:00:00Z") + hour * 3600e3).toISOString().replace(".000", "");
+  const sha = "a".repeat(40);
+  const waits = (first, until, more = "") => `\n\n${first}\nLook again by: ${at(until).slice(0, 16)}Z${more}`;
+  const who = async (texts, things = {}, now = at(20)) => {
+    const first = claim("drain-1").body;
+    const list = [[sha, first, at(0)], ...texts.map(([hour, text], i) => [String(i + 1).repeat(40), `ouro-claim says ${sha}\n${first}${text}`, at(hour)])];
+    const rest = async (path) => {
+      if (path.includes("refs/ouro-claims")) return path.endsWith("page=1") ? list.toReversed().map(([id, message, date]) => ({ sha: id, commit: { message, committer: { date } }, author: { login: "arimendelow" } })) : [];
+      if (path.includes("/pulls?state=closed") || path.includes("/timeline?")) return [];
+      const key = path.replace("/repos/ourostack/x/", "");
+      if (!(key in things)) throw new Error("not read");
+      return things[key];
+    };
+    const m = main(), read = async (query) => (query.includes("issue(number:26)") ? { repository: { issue: issue([]) } } : answers(query));
+    await findOwners([m], [], now, read, rest, () => {});
+    return m.who;
+  };
+  for (const real of ["a release: the first one with #12 in it", "a person: the owner, see the question", "a date: the week ends then", "something outside GitHub: access to the host"]) {
+    const line = `Waiting for ${real}`;
+    assert.match(await who([[1, waits(line, 24)]]), /has it, waiting until/, real);
+    assert.match(await who([[1, waits(line, 24)]], {}, at(24)), /^`[\w-]+` has it/, `${real}, to the minute`);
+    assert.match(await who([[1, waits(line, 24)]], {}, at(24 + 1 / 60)), /stopped/, `${real}, over`);
+    assert.match(await who([[1, waits(line, 10)], [9, waits(line, 24)]]), /stopped/, `${real}, moved with nothing new`);
+    assert.match(await who([[1, waits(line, 10)], [9, waits(line, 24, "\nChecked: it still isn't there.")]]), /has it, waiting until/, `${real}, moved with what was checked`);
+    assert.match(await who([[1, waits(line, 5, "\nChecked: no.")], [4, waits(line, 24, "\nChecked: no.")]]), /stopped/, `${real}, the same words again`);
+  }
+  const date = "Waiting for a date: x";
+  assert.match(await who([[1, waits("Waiting on a date: x", 24)]]), /has it, waiting until/, "on, not for");
+  assert.match(await who([[1, waits("Waiting on #12", 24)]], { "issues/12": { state: "open" } }), /has it, waiting until/);
+  assert.match(await who([[1, waits("Waiting on the author.", 24)]]), /stopped/);
+  assert.match(await who([[1, waits(date, 24)], [2, waits(date, 5)], [3, waits(date, 24)]]), /stopped/, "made earlier, then later with nothing new");
+  assert.match(await who([[1, waits("Waiting for #26", 5)], [2, waits(date, 24)]]), /has it, waiting until/, "a wait that never counted");
+  for (const [line, key, open, over] of [
+    ["Waiting for #12", "issues/12", { state: "open" }, { state: "closed", closed_at: at(10) }],
+    ["Waiting for https://github.com/ourostack/x/pull/12 to merge", "issues/12", { state: "open" }, { state: "closed", closed_at: at(10) }],
+    ["Waiting for https://github.com/ourostack/x/actions/runs/77", "actions/runs/77", { status: "in_progress" }, { status: "completed", updated_at: at(10) }],
+  ]) {
+    assert.match(await who([[1, waits(line, 24)]], { [key]: open }), /has it, waiting until/, line);
+    assert.match(await who([[1, waits(line, 24)]], { [key]: over }), /stopped/, `${line}, ended`);
+    assert.equal(await who([[1, waits(line, 24)]]), "could not read its issues", `${line}, unread`);
+  }
+  for (const line of ["Waiting for the author.", "Blocked: the queue.", "Waiting for a release", "Waiting for #26", "Waiting for https://github.com/ourostack/x/issues/12#issuecomment-5"]) {
+    assert.match(await who([[1, waits(line, 24)]], { "issues/12": { state: "open" } }), /stopped/, line);
+  }
+});
+
+test("a pull request that has closed since may have kept the claim", async () => {
+  const push = (time) => ({ timestamp: `2026-12-27T${time}:00Z`, activity_type: "push", actor: { login: "alice" } });
+  const who = async (body, { closed = "03:10", gone = ["02:30"], open = ["03:30"] } = {}) => {
+    const m = main(), at = `2026-12-27T${closed}:00Z`;
+    const held = async (query) => (query.includes("issue(number:26)") ? { repository: { issue: issue([claim("drain-1", "2026-12-27T01:00:00Z")]) } } : answers(query));
+    const rest = async (path) => (path.includes("state=closed") ? [{ body, closed_at: at, updated_at: at, head: { ref: "fix/a", repo: { full_name: "ourostack/x" } } }] : (path.includes("fix%2Fa") ? gone : open).map(push));
+    await findOwners([m], [{ repository: { nameWithOwner: "ourostack/x" }, headRepository: { nameWithOwner: "ourostack/x" }, headRefName: "fix/b", body: "Part of #26" }], NOW, held, inRef([], Object.assign(rest, { closed: true })), () => {});
+    return m.who;
+  };
+  assert.match(await who("Part of #26"), /^`[\w-]+` has it/, "until a later push");
+  assert.match(await who("Part of #26", { open: [] }), /^`[\w-]+` has it/, "or by itself");
+  assert.match(await who("Part of #26", { closed: "02:20", gone: ["03:30"], open: [] }), /stopped/, "what came after it closed isn't its own");
+  assert.match(await who("Part of #27"), /stopped/);
+  assert.match(await who("Part of #26", { closed: "00:30" }), /stopped/, "one that closed before the claim is somebody else's");
+});
+
+test("a branch linked in a claim or a comment still counts once the link is replaced or edited away", async () => {
+  const link = (ref) => `https://github.com/ourostack/x/tree/${ref}`, at = (time) => `2026-12-27T${time}:00Z`;
+  const edited = (before, after) => ({ ...said(after, at("01:00")), updatedAt: at("02:45"), userContentEdits: { totalCount: 2, nodes: [{ diff: after, editedAt: at("02:45") }, { diff: before, editedAt: at("01:00") }] } });
+  const mark = claim("drain-1").body;
+  const who = async (comments, { kept = [], edits } = {}) => {
+    const m = main(), list = edits ? comments.map((c) => ({ ...c, userContentEdits: edits })) : comments;
+    const held = async (query) => (query.includes("issue(number:26)") ? { repository: { issue: issue(list) } } : answers(query));
+    await findOwners([m], [], NOW, held, inRef(commits(...kept), async (path) => (path.includes("lane%2Fold") ? [{ timestamp: at("02:30"), activity_type: "push", actor: { login: "alice" } }] : [])), () => {});
+    return m.who;
+  };
+  assert.match(await who([edited(`${mark}\n\n${link("lane/old")}`, `${mark}\n\n${link("lane/new")}`)]), /^`drain-1` has it/, "replaced in the claim");
+  assert.match(await who([edited(`${mark}\n\n${link("lane/old")}`, mark)]), /^`drain-1` has it/, "taken out of the claim");
+  assert.match(await who([said(mark, at("01:00")), edited(`Its branch: ${link("lane/old")}`, "Halfway.")]), /^`drain-1` has it/, "taken out of a comment");
+  const sha = "a".repeat(40);
+  assert.match(await who([], { kept: [[sha, `${mark}\n\n${link("lane/old")}`, at("01:00")], ["b".repeat(40), `ouro-claim says ${sha}\n${mark}\n\n${link("lane/new")}`, at("02:45")]] }), /^`drain-1` has it/, "replaced in git");
+  assert.match(await who([edited(`${mark}\n\n${link("lane/else")}`, mark)]), /stopped/);
+  assert.equal(await who([edited(mark, mark)], { edits: { totalCount: 0, nodes: [] } }), "could not read its issues", "nobody can tell what the earlier text linked");
+});
+
+test("a pull request the claim named counts though its description doesn't name the issue", async () => {
+  const at = (time) => `2026-12-27T${time}:00Z`;
+  const who = async (line, { pull = { closed_at: null }, pushed = "02:30", fails, also } = {}) => {
+    const m = main(), asked = [];
+    const held = async (query) => (query.includes("issue(number:26)") ? { repository: { issue: issue([said(`${claim("drain-1").body}\n\n${line}`, at("01:00")), ...[also ?? []].flat()]) } } : answers(query));
+    await findOwners([m], [], NOW, held, inRef([], async (path) => {
+      if (path.includes("/activity")) return [{ timestamp: at(pushed), activity_type: "push", actor: { login: "alice" } }];
+      asked.push(path);
+      if (fails) throw new Error(`GET ${path}: ${fails}`);
+      return { head: { ref: "fix/a", repo: { full_name: "ourostack/x" } }, ...pull };
+    }), () => {});
+    return m.who;
+  };
+  const named = "Pull request: https://github.com/ourostack/x/pull/12";
+  assert.match(await who(named), /^`drain-1` has it/);
+  assert.match(await who("PR: #12 for #26"), /^`drain-1` has it/);
+  assert.match(await who(named, { pull: { closed_at: at("02:40") } }), /^`drain-1` has it/, "closed since");
+  assert.match(await who(named, { pull: { closed_at: at("02:20") } }), /stopped/, "pushed to only after it closed");
+  assert.match(await who(named, { pull: { closed_at: at("00:30") }, pushed: "00:20" }), /stopped/, "closed before the claim");
+  assert.match(await who(named, { pull: { head: { ref: "fix/a", repo: { full_name: "visitor/x" } } } }), /stopped/, "a fork's");
+  assert.match(await who("See https://github.com/ourostack/x/pull/12"), /stopped/, "only mentioned");
+  assert.match(await who("", { also: said("PR #12 fails too", at("01:30")) }), /stopped/, "named by another comment");
+  assert.match(await who("Pull request: https://github.com/ourostack/y/pull/12"), /stopped/, "another repository's");
+  assert.match(await who(named, { fails: "404 no" }), /stopped/, "an issue's number");
+  assert.equal(await who(named, { fails: "502 no" }), "could not read its issues");
+});
+
+test("a pull request whose description stopped naming the issue counts until then", async () => {
+  const at = (time) => `2026-12-27T${time}:00Z`;
+  const who = async (was, stopped, { repo = "ourostack/x", texts = true, updated = "03:00" } = {}) => {
+    const m = main();
+    const held = async (query) => {
+      if (query.includes("textEdits")) return texts ? { nodes: [null, ...(texts === "none" ? [] : [{ id: "PR_9", body: "Else", closedAt: null, headRefName: "fix/a", headRepository: { nameWithOwner: repo }, textEdits: { totalCount: 2, nodes: [{ editedAt: at(stopped), diff: "Else" }, { editedAt: at("01:00"), diff: was }] } }])] } : null;
+      return query.includes("issue(number:26)") ? { repository: { issue: issue([claim("drain-1", at("01:00"))]) } } : answers(query);
+    };
+    const rest = async (path) => (path.includes("/timeline?") ? [{ event: "labeled" }, { event: "cross-referenced", source: { issue: { node_id: "PR_9", pull_request: {}, updated_at: at(updated), repository: { full_name: "ourostack/x" } } } }]
+      : [{ timestamp: at("02:30"), activity_type: "push", actor: { login: "alice" } }]);
+    await findOwners([m], [], NOW, held, inRef([], Object.assign(rest, { timeline: true })), () => {});
+    return m.who;
+  };
+  assert.match(await who("Part of #26", "02:40"), /^`drain-1` has it/);
+  assert.match(await who("Part of #26", "02:20"), /stopped/, "pushed to only after it stopped");
+  assert.match(await who("Part of #27", "02:40"), /stopped/, "never named it");
+  assert.match(await who("Part of #26", "02:40", { repo: "visitor/x" }), /stopped/, "a fork's");
+  assert.match(await who("Part of #26", "02:40", { updated: "00:30" }), /stopped/, "not touched since the claim");
+  assert.equal(await who("Part of #26", "02:40", { texts: false }), "could not read its issues");
+  assert.equal(await who("Part of #26", "02:40", { texts: "none" }), "could not read its issues", "it may have named it until it last changed");
+  assert.match(await who("Part of #26", "02:40", { texts: "none", updated: "01:50" }), /stopped/, "which was over two hours ago");
+});
+
+test("a wait from before the rule keeps its time when something else in the text changes", () => {
+  const text = (until, more = "") => `Claimed by a: building this now.\n\nWaiting for the author.\nLook again by: ${until}${more}\n\n<!-- ouro-claim: a -->`;
+  const first = text("2027-01-03T12:00Z");
+  const line = (now, edit) => whoHas([issue([{ ...said(edit, "2027-01-02T09:00:00Z"), updatedAt: "2027-01-02T19:00:00Z", userContentEdits: { totalCount: 2, nodes: [{ diff: edit, editedAt: "2027-01-02T19:00:00Z" }, { diff: first, editedAt: "2027-01-02T09:00:00Z" }] } }])], now);
+  assert.match(line("2027-01-03T13:59:00Z", text("2027-01-03T12:00Z", "\n\nCI is green.")), /^`a` has it/);
+  assert.match(line("2027-01-03T14:01:00Z", text("2027-01-03T12:00Z", "\n\nCI is green.")), /stopped/);
+  assert.match(line("2027-01-03T12:30:00Z", text("2027-01-04T12:00Z")), /stopped/, "a new time is judged by the rule");
+  assert.match(line("2027-01-03T12:30:00Z", first.replace("the author", "the owner")), /stopped/, "so is a new reason");
+});
+
+test("a wait written after a claim ran out doesn't bring it back", () => {
+  const body = claim("drain-1").body, late = "2027-01-27T04:00:00Z", checked = "\nChecked: not yet.";
+  const waits = (until, more = "", month = "2027-01") => `${body}\nWaiting for a date: x\nLook again by: ${month}-${until}Z${more}`;
+  // The newest edit is the comment's body, and GitHub lists the first text too.
+  const edited = (texts, month = "2027-01") => {
+    const at = (time) => `${month}-${time}:00Z`;
+    return { ...said(texts.at(-1)[1], at(texts[0][0])), updatedAt: at(texts.at(-1)[0]), userContentEdits: { nodes: texts.map(([time, diff]) => ({ diff, editedAt: at(time) })).reverse() } };
+  };
+  const line = (...texts) => whoHas([issue([edited(texts)])], late), has = /^`drain-1` has it/;
+  assert.match(line(["26T10:00", body], ["26T11:00", waits("26T13:00")], ["26T18:00", waits("27T08:00")]), /stopped/);
+  assert.match(line(["26T10:00", body], ["26T11:00", waits("26T13:00")], ["26T18:00", waits("27T08:00", checked)]), /stopped/, "whatever is new beside the new time");
+  assert.match(line(["26T10:00", body], ["26T11:00", waits("26T19:00")], ["26T18:00", waits("27T08:00", checked)]), has, "moved while the one before still kept it");
+  assert.match(line(["26T10:00", body], ["26T18:00", waits("27T08:00")]), /stopped/);
+  const quiet = { ...edited([["26T10:00", body], ["26T18:00", `${body}\nOn it.`]]), userContentEdits: { nodes: [] } };
+  assert.match(whoHas([issue([quiet])], late), /stopped/, "missing texts matter no longer than the last edit");
+  const hidden = { ...edited([["26T10:00", body], ["26T18:00", waits("27T08:00")]]), userContentEdits: { nodes: [] } };
+  assert.equal(whoHas([issue([hidden])], late), "could not read its issues", "without its earlier texts nobody can tell");
+  assert.match(whoHas([issue([{ ...hidden, body }])], late), /stopped/, "but one that waits for nothing now has lapsed all the same");
+  // A later Checked doesn't make an earlier moved time count, which would lift the claim up by itself.
+  const first = edited([["26T08:00", body], ["26T09:00", waits("26T11:00")], ["26T09:54", waits("26T14:54")]]);
+  const renewed = edited([["26T10:00", body], ["26T14:00", waits("26T18:00", checked)]]);
+  assert.match(whoHas([issue([first, renewed])], "2027-01-26T15:00:00Z"), /stopped/);
+  // Before the rule, a wait counted even when the claim had run out by then.
+  const old = issue([edited([["26T10:00", body], ["26T18:00", waits("27T08:00", "", "2026-12")]], "2026-12")]);
+  assert.match(whoHas([old], "2026-12-27T09:59:00Z"), has);
+  assert.match(whoHas([old], "2026-12-27T10:01:00Z"), /stopped/);
 });
 
 test("a push by the merge keeper is no sign of life", async () => {
@@ -133,7 +313,7 @@ test("a push by the merge keeper is no sign of life", async () => {
     return m.who;
   };
   assert.match(await who([keeper, worker("2026-12-27T01:10:00Z")]), /stopped/);
-  assert.match(await who([keeper, worker("2026-12-27T03:30:00Z")]), /has it/);
+  assert.match(await who([keeper, worker("2026-12-27T03:30:00Z"), worker("2026-12-27T02:30:00Z")]), /^`[\w-]+` has it/);
   assert.match(await who([keeper]), /stopped/);
   assert.doesNotMatch(await who(Array(100).fill(keeper)), /stopped/);
   // A branch linked on the issue counts the same way.
@@ -144,7 +324,7 @@ test("a push by the merge keeper is no sign of life", async () => {
     return m.who;
   };
   assert.match(await by([keeper, worker("2026-12-27T01:10:00Z")]), /stopped/);
-  assert.match(await by([keeper, worker("2026-12-27T03:30:00Z")]), /has it/);
+  assert.match(await by([keeper, worker("2026-12-27T03:30:00Z"), worker("2026-12-27T02:30:00Z")]), /^`[\w-]+` has it/);
 });
 
 const unclaimed = async (query) => (query.includes("issue(number:26)") ? { repository: { issue: issue() } } : answers(query));
@@ -157,9 +337,9 @@ const whoIn = async (rest) => {
 test("it reads the claim that is kept as a commit, however many commits came after it", async () => {
   const text = `${claim("drain-1").body}\n\nWaiting for: a token.\nLook again by: 2026-12-30T00:00Z`;
   for (const count of [1, 100, 101, 250]) {
-    const list = [["a", claim("drain-1").body, "2026-12-27T00:00:00Z"], ...Array.from({ length: count - 1 }, (_, i) => ["b", `ouro-claim says ${"a".repeat(40)}\n${i === count - 2 ? text : claim("drain-1").body}`, "2026-12-27T03:00:00Z"])];
+    const list = [["a", claim("drain-1").body, "2026-12-27T00:00:00Z"], ...Array.from({ length: count - 1 }, (_, i) => ["b", `ouro-claim says ${"a".repeat(40)}\n${i === count - 2 ? text : claim("drain-1").body}`, "2026-12-27T01:00:00Z"])];
     assert.equal(await whoIn(inRef(commits(...list))), count === 1 ? `**Nobody has it**. \`drain-1\` stopped: ${LINK}` : `\`drain-1\` has it, waiting until 2026-12-30 00:00 UTC: ${LINK}. Waiting for: a token.`, `${count}`);
-    assert.equal(await whoIn(inRef(commits(...list, ["c", `ouro-claim withdraws ${"a".repeat(40)}`, "2026-12-27T03:00:00Z"]))), `**Nobody has it**: ${LINK}`, `${count}, then withdrawn`);
+    assert.equal(await whoIn(inRef(commits(...list, ["c", `ouro-claim withdraws ${"a".repeat(40)}`, "2026-12-27T01:00:00Z"]))), `**Nobody has it**: ${LINK}`, `${count}, then withdrawn`);
   }
 });
 
@@ -173,7 +353,7 @@ test("only a 404 or a 409 on the first page means no claim is kept as a commit",
 });
 
 test("a push to a pull request that is part of the issue, or relates to it, in any form, keeps the claim", async () => {
-  const rest = inRef([], async () => [{ timestamp: "2026-12-27T03:30:00Z" }]);
+  const rest = inRef([], async () => [{ timestamp: "2026-12-27T03:30:00Z" }, { timestamp: "2026-12-27T02:30:00Z" }]);
   const who = async (body) => {
     const m = main();
     await findOwners([m], [{ repository: { nameWithOwner: "ourostack/x" }, headRepository: { nameWithOwner: "ourostack/x" }, headRefName: "b", body }], NOW, answers, rest);
@@ -186,7 +366,7 @@ test("a push to a pull request that is part of the issue, or relates to it, in a
 test("a passer-by's fork push does not keep a claim", async () => {
   const m = main(), asked = [];
   await findOwners([m], [{ repository: { nameWithOwner: "ourostack/x" }, headRepository: { nameWithOwner: "visitor/x" }, headRefName: "b", body: "Fixes #26" }],
-    NOW, answers, inRef([], async (path) => { asked.push(path); return [{ timestamp: "2026-12-27T03:30:00Z" }]; }));
+    NOW, answers, inRef([], async (path) => { asked.push(path); return [{ timestamp: "2026-12-27T03:30:00Z" }, { timestamp: "2026-12-27T02:30:00Z" }]; }));
   assert.match(m.who, /stopped/);
   assert.deepEqual(asked, []);
 });
@@ -199,7 +379,7 @@ test("a push to a branch linked since the claim keeps it, as gh ouro-pr reads it
   const who = async (comments, kept = []) => {
     const m = main(), asked = [];
     const read = async (query) => (query.includes("issue(number:26)") ? { repository: { issue: issue(comments) } } : answers(query));
-    await findOwners([m], [], NOW, read, inRef(kept, async (path) => { asked.push(path); return [{ activity_type: "push", timestamp: "2026-12-27T03:30:00Z" }]; }));
+    await findOwners([m], [], NOW, read, inRef(kept, async (path) => { asked.push(path); return [{ activity_type: "push", timestamp: "2026-12-27T03:30:00Z" }, { activity_type: "push", timestamp: "2026-12-27T02:30:00Z" }]; }));
     return { who: m.who, asked: asked.length };
   };
   const stopped = async (comments) => assert.match((await who(comments)).who, /stopped/);
@@ -222,7 +402,7 @@ test("a branch named in a hand-on's reason is the new holder's, whether it edits
   const tree = "https://github.com/ourostack/x/tree", at = "2026-12-27T01:00:00Z", again = "2026-12-27T01:05:00Z";
   const who = async (comments, pushed) => {
     const m = main(), read = async (query) => (query.includes("issue(number:26)") ? { repository: { issue: issue(comments) } } : answers(query));
-    await findOwners([m], [], NOW, read, inRef([], async (path) => (path.includes(encodeURIComponent(`refs/heads/${pushed}`)) ? [{ activity_type: "push", timestamp: "2026-12-27T03:30:00Z" }] : [])));
+    await findOwners([m], [], NOW, read, inRef([], async (path) => (path.includes(encodeURIComponent(`refs/heads/${pushed}`)) ? [{ activity_type: "push", timestamp: "2026-12-27T03:30:00Z" }, { activity_type: "push", timestamp: "2026-12-27T02:30:00Z" }] : [])));
     return /`(\S+)` (has it|stopped)/.exec(m.who).slice(1).join(" ");
   };
   const edited = (to, lines, last, first = "building this now.") => ({ ...said(`Claimed by ${to}: ${first}\n\n${lines.join("\n\n")}\n\n<!-- ouro-claim: ${to} -->`, "2026-12-27T00:30:00Z"), updatedAt: last });
@@ -242,7 +422,7 @@ test("a branch named in a hand-on's reason is the new holder's, whether it edits
 const { cases } = JSON.parse(readFileSync(new URL("../ouro-pr/test/linked-branches.json", import.meta.url), "utf8"));
 for (const { says, comments, pushed, fails = [], asks, is, main: name = "main" } of cases) test(`a linked branch, ${says}`, async () => {
   const old = "2026-12-27T01:00:00Z", recent = "2026-12-27T03:30:00Z";
-  const pushes = { recent: [{ activity_type: "push", timestamp: recent }], old: [{ activity_type: "push", timestamp: old }], deleted: [{ activity_type: "branch_deletion", timestamp: recent }, { activity_type: "push", timestamp: old }] };
+  const pushes = { recent: [{ activity_type: "push", timestamp: recent }, { activity_type: "push", timestamp: "2026-12-27T02:30:00Z" }], old: [{ activity_type: "push", timestamp: old }], deleted: [{ activity_type: "branch_deletion", timestamp: recent }, { activity_type: "push", timestamp: old }] };
   const m = { repository: { nameWithOwner: "ourostack/example" }, name }, asked = [];
   const thread = [claim("drain-1", old), ...comments.map((body) => said(body, "2026-12-27T01:30:00Z"))];
   const read = async (query) => (query.includes("issue(number:26)") ? { repository: { issue: issue(thread) } } : answers(query));
@@ -283,7 +463,8 @@ test("a wait still counts when GitHub hides that its author is a member", () => 
 
 test("a claim that waits is its holder's until two hours after its time, however often that moved, and says why", () => {
   const waits = (until) => `Claimed by drain-1: building this now.\n\nWaiting for its coordinator to hand it on. It isn't free to take.\nLook again by: ${until}\n\n<!-- ouro-claim: drain-1 -->`;
-  const claimed = { ...said(waits("2026-12-30T19:00Z"), "2026-12-25T03:00:00Z"), updatedAt: "2026-12-28T00:00:00Z" };
+  const claimed = { ...said(waits("2026-12-30T19:00Z"), "2026-12-25T03:00:00Z"), updatedAt: "2026-12-28T00:00:00Z",
+    userContentEdits: { nodes: [{ diff: waits("2026-12-30T19:00Z"), editedAt: "2026-12-28T00:00:00Z" }, { diff: waits("2026-12-28T00:00Z"), editedAt: "2026-12-25T03:00:00Z" }] } };
   const at = (now) => whoHas([issue([claimed])], now);
   assert.match(at("2026-12-29T03:00:00Z"), /^`drain-1` has it, waiting until 2026-12-30 19:00 UTC: .*Waiting for its coordinator to hand it on\. It isn't free to take\.$/u);
   assert.match(at("2026-12-30T20:00:00Z"), /^`drain-1` has it, and was to look again by 2026-12-30 19:00 UTC: /u);
@@ -293,11 +474,13 @@ test("a claim that waits is its holder's until two hours after its time, however
 });
 
 test("a wait counts on any claim its holder made since it took the issue, and brings nothing back once another claim replaced a lapsed one", () => {
-  const waits = { ...said("Claimed by a: building this now.\n\nBlocked: Sam has to renew it.\nLook again by: 2026-12-30T19:00Z\n\n<!-- ouro-claim: a -->", "2026-12-25T03:00:00Z"), updatedAt: "2026-12-29T00:00:00Z" };
+  const text = (until) => `Claimed by a: building this now.\n\nBlocked: Sam has to renew it.\nLook again by: ${until}\n\n<!-- ouro-claim: a -->`;
+  const waits = { ...said(text("2026-12-30T19:00Z"), "2026-12-25T03:00:00Z"), updatedAt: "2026-12-29T00:00:00Z",
+    userContentEdits: { nodes: [{ diff: text("2026-12-30T19:00Z"), editedAt: "2026-12-29T00:00:00Z" }, { diff: text("2026-12-29T00:00Z"), editedAt: "2026-12-25T03:00:00Z" }] } };
   const at = (...comments) => whoHas([issue([waits, ...comments])], "2026-12-29T03:00:00Z");
   const post = (body, when) => said(`${body}\n\n<!-- ouro-${body.startsWith("Released") ? "claim-release" : "claim"}: ${/by (\w)/.exec(body)[1]} -->`, when);
   assert.match(at(post("Claim renewed by a: still working on this.", "2026-12-25T04:30:00Z")), /^`a` has it, waiting until/u);
-  assert.doesNotMatch(at(post("Claimed by b: building this now.", "2026-12-25T09:00:00Z")), /has it/u);
+  assert.doesNotMatch(at(post("Claimed by b: building this now.", "2026-12-25T09:00:00Z")), /`[ab]` has it/u);
   assert.match(at(post("Claimed by b: building this now.", "2026-12-29T02:00:00Z")), /^`b` has it/u, "a claim written by hand takes it");
   assert.doesNotMatch(at(post("Released by a.", "2026-12-25T04:00:00Z"), post("Claimed by a: building this now.", "2026-12-25T05:00:00Z")), /`a` has it/u);
 });
