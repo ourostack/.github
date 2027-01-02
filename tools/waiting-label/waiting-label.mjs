@@ -32,7 +32,7 @@ const BOT = "ouro-merge-keeper[bot]";
 // These hold an issue for more than a wait, and some are a person's.
 const OTHER_HOLD = /\b(hold|blocked|paused?|parked|probe|needs?|do[- ]not|don'?t|question|decision|human|person)\b|\bwaiting\b.*\w/i;
 
-function unfenced(body) {
+export function unfenced(body) {
   let fence;
   const lines = (body ?? "").split(/\r?\n/).filter((line) => {
     const ticks = line.match(/^ {0,3}(`{3,}|~{3,})/)?.[1];
@@ -111,7 +111,7 @@ const PERSON = /\b(person|people|owner|maintainer|human|operator)('s)?\b.*\b(gav
 // Beside the time itself, anybody's say-so is enough.
 const SAY_SO = /\b(asked|said|says|wants|told|decided)\b/i;
 
-export const isClaim = ({ body }) => /<!-- ouro-claim(-release)?: /.test(body ?? "");
+const isClaim = ({ body }) => /<!-- ouro-claim(-release)?: /.test(body ?? "");
 export const ours = ({ user }) => user?.login === BOT;
 // GitHub calls a private member of the organization NONE for some tokens, so our agents' account counts by name, as in tools/ouro-pr.
 export const writes = ({ user, author_association: as }) => ["OWNER", "MEMBER", "COLLABORATOR"].includes(as) || user?.login === "arimendelow";
@@ -154,7 +154,9 @@ const nobody = (text) => text.replace(/^(Result|Outcome|Answer|Cause|Checked|Upd
 const personStands = (body, besideTime) => prose(body).flatMap((line) => line.split(/(?<=[.!?|])\s+/)).map((sentence) => nobody(bare(sentence)))
   .some((text) => ((PERSON.test(text) || SPOKE.test(text)) && (STANDS.test(text) || /\bneeds?\b|:$/i.test(text) || (besideTime && /^[^:]{1,20}$/.test(text)))) || (besideTime && SAY_SO.test(text) && STANDS.test(text)));
 
-export const LOOKED = "<!-- waiting-label: "; // in each comment of this pass, and in no other of the same bot
+const LOOKED = "<!-- waiting-label: "; // in each comment of this pass and of answered.mjs, and in no other of the same bot
+export const ANSWERED = `${LOOKED}answered -->`; // what answered.mjs asks of a claim's holder is no look at the label
+const isLook = ({ body }) => Boolean(body?.includes(LOOKED) && !body.includes(ANSWERED));
 export const OWN_LINE = "A date or a stop that a person gave still stands.";
 export const NEWS_AFTER_MS = 120_000; // agents edit a wait, then say so in a second comment
 // What `gh ouro-pr` writes by itself about a claim.
@@ -165,7 +167,7 @@ function newsIn({ issue, comments, labelled, guessed, now }) {
   const waits = comments.filter((c) => (ours(c) || writes(c)) && hasAhead(c.body, now));
   if (!waits.length && !hasAhead(issue.body, now)) return [];
   const began = [labelled, ...waits.map((c) => c.updated_at ?? c.created_at)].sort().at(-1);
-  const asked = comments.filter((c) => ours(c) && c.body?.includes(LOOKED)).map((c) => c.created_at).sort().at(-1) ?? "";
+  const asked = comments.filter((c) => ours(c) && isLook(c)).map((c) => c.created_at).sort().at(-1) ?? "";
   // With a guessed label date, the label may really have gone on after the last ask. What came in since then could still be news.
   if (asked >= began && !guessed) return [];
   const since = Date.parse(asked > began ? asked : began) + NEWS_AFTER_MS;
@@ -214,7 +216,7 @@ export function judge(facts) {
  * shows only once who has the issue is read, and that is too slow to do every hour. */
 function judgeOverdue({ mine, labelled, guessed, claim, due: noted, now }) {
   const due = [noted, ...times(claim.says)].filter(Boolean).sort().at(-1);
-  const looks = mine.filter((c) => c.body?.includes(LOOKED) && c.created_at >= labelled);
+  const looks = mine.filter((c) => isLook(c) && c.created_at >= labelled);
   const same = looks.filter(({ body }) => body.includes(overdueMark(due)));
   // With a guessed label date, some of these may be from before the label went on again.
   if ((same.length >= ASKS.length && !guessed) || looks.some((c) => isAhead(nextAsk(c, same.includes(c) ? 7 : 1), now))) return leave("a look has been asked for");

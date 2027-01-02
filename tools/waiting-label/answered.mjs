@@ -10,37 +10,53 @@
 // whether they're only waiting: a claim whose last sign of life is still to come waits until then. One that is being built has none.
 import { pathToFileURL } from "node:url";
 import { gh } from "../pr-clock/pr-clock.mjs";
-import { AUTOMATIC, claimFrom, isBot, isClaim, LEAVE, LOOK, LOOKED, MAX_WRITES, NEWS_AFTER_MS, opening, ours, OWN_LINE, pages, post, publicRepos, times, writes } from "./waiting-label.mjs";
+import { ANSWERED, AUTOMATIC, claimFrom, isBot, LEAVE, LOOK, MAX_WRITES, NEWS_AFTER_MS, opening, ours, OWN_LINE, pages, post, publicRepos, times, unfenced, writes } from "./waiting-label.mjs";
 
-const HOUR_MS = 3_600_000;
-const BACK_MS = 6 * HOUR_MS; // an hourly run can come late or not at all
+const HOUR_MS = 3_600_000, DAY_MS = 24 * HOUR_MS;
+const BACK_MS = 30 * HOUR_MS; // a comment that has to wait for tomorrow's ask is still found then, and so is one that came while runs failed
+const A_DAY = 2; // asks: the first comment often only says who to ask. More could go on for ever with a holder who answers each in a comment.
 const BATCH = 15; // issues in one query
 const COMMENTS = 100, CLAIMS = 50; // the newest of an issue that one query reads
-export const ANSWERED = `${LOOKED}answered -->`;
 
-const claimOf = (body) => body?.match(/^\s*<!-- ouro-claim: ([\w.-]+) -->\s*$/m)?.[1];
-const noteOf = (body) => body?.match(/<!-- ouro-drain-status: ([\w.-]+) -->/)?.[1];
+// A marker counts on a line of its own. One that is quoted or shown in code is somebody talking about it.
+const marker = (body, form) => unfenced(body).map((line) => line.match(form)?.[1]).find((found) => found !== undefined);
+const claimOf = (body) => marker(body, /^\s*<!-- ouro-claim: ([\w.-]+) -->\s*$/);
+const noteOf = (body) => marker(body, /^\s*<!-- ouro-drain-status: ([\w.-]+) -->\s*$/);
+const ownWords = (body) => marker(body, /^\s*<!-- (ouro-claim(?:-release)?: [\w.-]+|ouro-drain-status) -->\s*$/) !== undefined;
 /** Whether a comment may be somebody's answer. Agents share one account, so only its markers tell a drain's own notes from one. */
-const mayAnswer = (c) => writes(c) && !isBot(c) && !isClaim(c) && !/<!-- ouro-drain-status -->/.test(c.body ?? "") && !AUTOMATIC.test(c.body ?? "");
+const mayAnswer = (c) => writes(c) && !isBot(c) && !ownWords(c.body) && !AUTOMATIC.test(c.body ?? "");
 const isAsk = (c) => ours(c) && c.body?.includes(ANSWERED);
 const newest = (dates) => dates.filter(Boolean).sort().at(-1);
+const isAhead = (time, now) => Date.parse(time) > Date.parse(now);
 
-/** What a claim's holder hasn't been asked about yet: the comments since their own last word on the issue, and since the last ask.
- * `texts` are their claims kept in git. A holder who answers every ask without saying so in the claim is asked twice, then once a day. */
+/** When the wait that `session`'s claim gives now was written: `texts` are all its claims have said, each with when. A renewal, or a change to
+ * the rest of the text, isn't a new wait, so it can't hide an answer that nobody has read. A new time, reason or `Checked:` line is one. */
+export function waitWritten(texts, session, now) {
+  let last, since;
+  for (const { body, at } of texts.filter((text) => claimOf(text.body) === session).sort((a, b) => a.at.localeCompare(b.at))) {
+    if (!times(body).some((time) => isAhead(time, now))) continue;
+    const wait = JSON.stringify([times(body), unfenced(body).filter((line) => /^\s*(?:[-*+] )?(?:\**)(?:waiting (?:for|on)|blocked|blocker|checked)\b/i.test(line))]);
+    if (wait !== last) [last, since] = [wait, at];
+  }
+  return since;
+}
+
+/** What a claim's holder hasn't been asked about yet: the comments since they wrote what they wait for, and since the last ask. */
 export function unheard({ comments, texts, session, now }) {
-  const word = newest([...comments.filter(({ body }) => claimOf(body) === session || noteOf(body) === session).map((c) => c.edited_at ?? c.created_at),
-    ...texts.filter(({ body }) => claimOf(body) === session).map(({ at }) => at)]);
-  if (!word) return { why: "where its holder wrote last couldn't be found" };
-  const asks = comments.filter((c) => isAsk(c) && c.created_at > word).map((c) => c.created_at).sort();
-  const since = Math.max(Date.parse(word) + NEWS_AFTER_MS, Date.parse(asks.at(-1) ?? 0));
-  const answers = comments.filter((c) => mayAnswer(c) && noteOf(c.body) !== session && Date.parse(c.created_at) > since);
-  if (!answers.length) return { why: asks.length ? "a look has been asked for" : "nobody else has commented since" };
-  if (asks.length > 1 && Date.parse(now) - Date.parse(asks.at(-1)) < 24 * HOUR_MS) return { why: "a look has been asked for twice, so the next comes a day later" };
-  return { answer: answers.at(-1), asked: asks.length };
+  const written = waitWritten(texts, session, now);
+  if (!written) return { why: "when its wait was written couldn't be found" };
+  const asks = comments.filter(isAsk).map((c) => c.created_at).sort();
+  const since = Math.max(Date.parse(written) + NEWS_AFTER_MS, Date.parse(asks.at(-1) ?? 0));
+  // A worker has the name of the drain that started it in front of its own.
+  const theirs = (note) => note !== undefined && (note === session || session.startsWith(`${note}-`));
+  const answers = comments.filter((c) => mayAnswer(c) && !theirs(noteOf(c.body)) && Date.parse(c.created_at) > since);
+  if (!answers.length) return { why: asks.at(-1) > written ? "a look has been asked for" : "nobody else has commented since" };
+  const today = asks.filter((at) => Date.parse(now) - Date.parse(at) < DAY_MS).length;
+  return today >= A_DAY ? { why: "it was asked about twice within a day, so the next ask waits" } : { answer: answers.at(-1), asked: asks.length };
 }
 
 // A link to a branch in a comment can keep a claim alive, and a number links the issue it names. So neither is repeated.
-const plain = (text) => text.replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/https?:\/\/\S+/g, "(link)").replace(/[@#](?=\w)/g, "$&\u200b").slice(0, 400);
+const plain = (text) => text.replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/https?:\/\/\S+/gi, "(link)").replace(/[@#](?=\w)|\bGH-(?=\d)/gi, "$&\u200b").replace(/[<>]/g, "").slice(0, 400);
 export function request({ answer, asked, session }, issue) {
   const said = plain(opening(answer.body));
   return `**Time to look, \`${session}\`: somebody has commented since you wrote what this waits for, and it may be the answer.** ${answer.html_url}${asked ? " I've asked here before, and this one is newer." : ""}${said ? `\n\n> ${said}` : ""}
@@ -56,21 +72,32 @@ ${ANSWERED}`;
 }
 
 const login = ({ __typename: type, login: name } = {}) => ({ login: type === "Bot" ? `${name}[bot]` : name, type });
-const asRest = (c) => ({ body: c.body, created_at: c.createdAt, edited_at: c.lastEditedAt ?? c.createdAt, html_url: c.url, author_association: c.authorAssociation, user: login(c.author ?? undefined) });
+const asRest = (c) => ({ node_id: c.id, body: c.body, created_at: c.createdAt, edited_at: c.lastEditedAt ?? c.createdAt, html_url: c.url, author_association: c.authorAssociation, user: login(c.author ?? undefined) });
 /** Each issue with its comments and its claims kept in git. Asking for those by `ref` gives nothing, as if there were none: GitHub shows that only for branches and tags. */
 async function details(repo, numbers, ask) {
   const [owner, name] = repo.split("/").map((part) => JSON.stringify(part));
-  const query = `query{repository(owner:${owner},name:${name}){${numbers.map((n) => `i${n}:issue(number:${n}){number state url updatedAt comments(last:${COMMENTS}){totalCount nodes{body createdAt lastEditedAt url authorAssociation author{__typename login}}}} r${n}:object(expression:"refs/ouro-claims/${n}"){... on Commit{history(first:${CLAIMS}){nodes{message committedDate}}}}`).join(" ")}}}`;
-  const got = (await ask(query))?.repository;
+  const query = `query{repository(owner:${owner},name:${name}){${numbers.map((n) => `i${n}:issue(number:${n}){number state url updatedAt comments(last:${COMMENTS}){totalCount nodes{id body createdAt lastEditedAt url authorAssociation author{__typename login}}}} r${n}:object(expression:"refs/ouro-claims/${n}"){... on Commit{history(first:${CLAIMS}){nodes{message committedDate}}}}`).join(" ")}}}`;
+  const { data, errors = [] } = await ask(query);
+  const got = data?.repository;
+  // Without this, a claim that couldn't be read would look like none.
+  const unread = (n) => errors.some(({ path }) => !path?.[1] || [`i${n}`, `r${n}`].includes(path[1]));
   return numbers.map((n) => {
     const issue = got?.[`i${n}`];
-    if (!Array.isArray(issue?.comments?.nodes)) return { repo, number: n, error: "GitHub's answer was cut off" };
+    if (unread(n) || !Array.isArray(issue?.comments?.nodes)) return { repo, number: n, error: "GitHub didn't give all of it" };
     return { repo, number: n, state: issue.state, url: issue.url, updated_at: issue.updatedAt, more: issue.comments.totalCount > issue.comments.nodes.length,
       comments: issue.comments.nodes.map(asRest), texts: (got[`r${n}`]?.history?.nodes ?? []).map(({ message, committedDate }) => ({ body: message, at: committedDate })) };
   });
 }
 
-export async function sweep({ now = new Date().toISOString(), read = gh, ask = async (query) => (await gh("/graphql", { method: "POST", body: { query } })).data, write = post, claimOf: whoHas = claimFrom, dry = false, log = console.log } = {}) {
+/** All that the claims in comments have said, each with when. GitHub's list has the text a comment was made with and each later one. */
+async function said(claims, ask) {
+  if (!claims.length) return [];
+  const { data, errors } = await ask(`query{nodes(ids:${JSON.stringify(claims.map((c) => c.node_id))}){... on IssueComment{userContentEdits(first:100){nodes{editedAt diff}}}}}`);
+  if (errors || data?.nodes?.length !== claims.length) throw new Error("transient: GitHub didn't say how its claim was edited");
+  return claims.flatMap((c, i) => [...(data.nodes[i]?.userContentEdits?.nodes ?? []).map(({ diff, editedAt }) => ({ body: diff ?? "", at: editedAt })), { body: c.body, at: c.edited_at }]);
+}
+
+export async function sweep({ now = new Date().toISOString(), read = gh, ask = (query) => gh("/graphql", { method: "POST", body: { query } }), write = post, claimOf: whoHas = claimFrom, dry = false, log = console.log } = {}) {
   const from = new Date(Date.parse(now) - BACK_MS).toISOString().replace(/\.\d+Z$/, "Z");
   const rows = [], queue = [];
   const failed = (issue, why) => rows.push({ issue, act: LEAVE, why, failed: true });
@@ -96,11 +123,12 @@ export async function sweep({ now = new Date().toISOString(), read = gh, ask = a
     const path = `/repos/${issue.repo}/issues/${issue.number}`;
     const comments = issue.more ? (await pages(`${path}/comments`, read)).map((c) => ({ ...c, edited_at: c.updated_at })) : issue.comments;
     // Asking who has an issue takes many calls, so first see whether any claim on it gives a time to come.
-    if (![...comments, ...issue.texts].some(({ body }) => claimOf(body) && times(body).some((time) => Date.parse(time) > Date.parse(now)))) return;
+    const claims = comments.filter((c) => writes(c) && claimOf(c.body));
+    if (![...claims, ...issue.texts].some(({ body }) => claimOf(body) && times(body).some((time) => isAhead(time, now)))) return;
     const claim = await whoHas(issue.repo, issue.number);
     if (claim.state === "unknown") return { act: LEAVE, why: `who has it couldn't be read: ${claim.error}`, failed: true };
-    if (claim.state !== "claimed" || !(Date.parse(claim.until) > Date.parse(now))) return { act: LEAVE, why: claim.state === "claimed" ? "its claim doesn't wait" : "nobody has it" };
-    const got = unheard({ comments, texts: issue.texts, session: claim.session, now });
+    if (claim.state !== "claimed" || !isAhead(claim.until, now)) return { act: LEAVE, why: claim.state === "claimed" ? "its claim doesn't wait" : "nobody has it" };
+    const got = unheard({ comments, texts: [...issue.texts, ...await said(claims.filter((c) => claimOf(c.body) === claim.session), ask)], session: claim.session, now });
     if (!got.answer) return { act: LEAVE, why: got.why };
     const look = { act: LOOK, why: `${claim.session} waits until ${claim.until}, and there's ${got.answer.html_url}` };
     if (dry) return look;
