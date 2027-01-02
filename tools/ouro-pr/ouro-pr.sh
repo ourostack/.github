@@ -2247,8 +2247,7 @@ end_named() {
     say_holds "$1" "$waits"
     return 1
   fi
-  # merge --done-waiting still takes a longer comment: most waits on pull requests say more, and refusing those would leave finished work unmerged.
-  [ "$command" != end-wait ] || only_a_wait "$1" "$hold" "$(sed -n "s/^is $hold [^ ]* //p" <<<"$held")" || return 1
+  [ "$command" != end-wait ] || read_first "$1" "$hold" "$(sed -n "s/^is $hold [^ ]* //p" <<<"$held")" || return 1
   end_wait "$1" "$hold" "$2" "$held" || return 1
   held=$(sed "s/^on $hold /off $hold /" <<<"$held")
   waits=$(standing "$held")
@@ -2291,63 +2290,50 @@ do_end_wait() {
   else say "No wait is left on it, and this merged nothing. It can still merge by itself if it's in the merge queue, or if the queue dropped it before and the merge keeper puts it back. To merge it: gh ouro-pr merge $url"; fi
 }
 
-# What a waiting comment says beside that one wait, each such line whole, as "rest <line>", or "own <line>" when it counts by itself: nothing when all of it is the wait. It knows only the wait's own lines, and doesn't judge
-# the rest, because a stop can have any words: a first line that is one clause about one thing, with one reason, one "Look again by:" with its "Hold:" below it,
-# "Checked:" and "Who ...:" lines of one clause, the lines `gh ouro-pr wait` adds, a "Ready for review:" line, which is kept, and a drain's or an agent's
-# signature.
+# The lines of a waiting comment that hold, stop or release something without the wait, so that they never end along with it: a claim's or a release's
+# marker, a stop on publishing, a second wait or time, and a "Hold:" that isn't the one right below the wait's own time.
 # shellcheck disable=SC2016 # jq variables, not shell ones
-beside_wait_jq='def after($re): [match($re; "i")][0] as $m | if $m then .[$m.offset:] else "" end;
-  def more: after("[.!?;:](?=\\s|$)|[,()\u2013\u2014]|\\s-+\\s|\\s(and|or|but|nor|then|also|plus|so|if|while|until|unless|before|after)\\s") | sub("^[.!?]\\s*$"; "");
-  def thing: "(https?://[^\\s,;)]+|([\\w.-]+/[\\w.-]+)?#[0-9]+)";
-  def first: gsub("[*_`]+"; "") | sub("^\\s*(blocked( on| by)?|blocker|waiting (on|for)):?\\s*"; ""; "i") | sub("^(a release|a person|a date|something outside GitHub):\\s+"; ""; "i")
-    | ([match(",?\\s+because\\s+"; "i")][0]) as $why | (if $why then .[:$why.offset] else . end) as $what | (if $why then .[$why.offset + $why.length:] else "" end) as $reason
-    | ($what | sub(",\\s+(?<link>https?://[^\\s,;)]+)\\.?\\s*$"; " \(.link)") | more) as $rest
-    | if $rest != "" then $rest + (if $why then " because " + $reason else "" end)
-      elif [$what | match(thing; "g")] | length > 1 then $what
-      else $reason | more end;
-  gsub("\r"; "") | split("\n") | . as $l | [range(length) | . as $i | $l[$i]
-    | if $i == 0 then first
-      elif test("^\\s*$") then ""
-      elif test("^ {0,3}Look again by:[ \\t]*[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}(Z| UTC)\\s*$") then (if any($l[:$i][]; test("^ {0,3}Look again by:")) then . else "" end)
-      elif test("^ {0,3}Hold:[ \\t]*[a-z][a-z0-9-]*:[a-z][a-z0-9-]*\\s*$") and (test(":publish\\s*$") | not) and ($l[$i - 1] | test("^ {0,3}Look again by:")) then ""
-      elif test("^ {0,3}What ends the wait: *\\S") and ((sub("^ {0,3}What ends the wait: *"; "") | sub("[.\\s]+$"; "")) as $ends | $l[0] | contains($ends)) then ""
-      elif test("^What ends the wait: \\S+ closing, merged or not[.] If it is a pull request that closed without merging, look first for what took its place[.]$") then ""
-      elif . == "Who looks: anyone who finds it due; start what it needs, end the wait, or set a new time and say what changed." then ""
-      elif test("^Once that has happened, or if nobody is on it any more( \\(it was [\\w.-]+\\))?, anyone can end the wait: `gh ouro-pr [^`]+`(, or, to merge nothing, `gh ouro-pr [^`]+`)?$") then ""
-      elif test("^To set a new time or change what it says: `gh ouro-pr wait [^`]+`$") then ""
-      elif test("^ {0,3}(Checked|Who (looks|starts|runs)( it)?): *\\S") then . as $line | sub("^ {0,3}[^:]+: *"; "") | if more == "" then "" else $line end
-      elif test("^\\s*Ready for review: https://github\\.com/[^/\\s]+/[^/\\s]+/commit/[0-9a-f]{40}\\s*$") then ""
-      elif test("^\\s*(<!-- ouro-drain-status(: [\\w.-]+)? -->|From [\\w -]{1,40}, an agent\\.)\\s*$") then ""
-      else . end
-    | select(test("\\S")) | {i: $i, line: $l[$i] | gsub("[\\x00-\\x1f\\x7f]"; " ")}
-    # What holds, stops or releases something without the wait: no one may end it along with that.
-    | .own = (.line | test("<!-- ouro-claim|^ {0,3}Hold:|^ {0,3}(Local review only[.] )?Do not publish[.]\\s*$"; "i")
-        or ($i > 0 and (gsub("[*_`]+"; "") | test("^[\\s>+-]*(blocked|blocker|waiting (on|for))([^a-z]|$)"; "i")))
-        or (test("^ {0,3}Look again by:") and any($l[:$i][]; test("^ {0,3}Look again by:"))))]
-  | .[] | if .own then "own " else "rest " end + .line'
-# Shows what the waiting comment $2 on $1 says now ($3, JSON), because an old link can lead to a wait that was rewritten since. When it says more than the one
-# wait, it shows all of that and fails, because ending it would end somebody's stop or a second condition with it. Whoever has read that runs it again with
-# the code printed here, which is made from this comment's text, so it ends nothing that was written since.
-only_a_wait() {
-  local more own code link="$1#issuecomment-$2" keep
-  more=$(jq -r "$beside_wait_jq" <<<"$3") || { say "$not_done: could not tell what else that comment says. Try again."; return 1; }
-  code=$(printf '%s\n%s\n' "$2" "$3" | git hash-object --stdin | cut -c1-10) && [ -n "$code" ] || { say "$not_done: could not make a code for that comment. Try again."; return 1; }
-  own=$(sed -n 's/^own /  /p' <<<"$more")
-  if [ -n "$own" ] || { [ -n "$more" ] && [ "$read_code" != "$code" ]; } || { [ -n "$read_code" ] && [ "$read_code" != "$code" ]; }; then
-    [ -z "$read_code" ] || [ "$read_code" = "$code" ] || say "$not_done: that comment has changed since you read it, or the code is another comment's. This is what it says now."
-    if [ -n "$own" ]; then say "$not_done: some lines in that comment count by themselves, so they don't end with the wait:"; printf '%s\n' "$own" >&2
-    elif [ -z "$more" ]; then say "It now says only this. If that has ended, run the same command without --read:"
-    else say "$not_done: that comment says more than that it waits, and that would end too. Read all of it below. Only if nothing in it still counts, run the same command again with --read $code. That ends it, and nobody has to edit the comment by hand"; fi
-    if [ -n "$more" ]; then say "All it says beside the wait, in lines that may hold part of the wait as well:"; sed -E 's/^(own|rest) /  /' <<<"$more" >&2
-    else jq -r 'split("\n")[] | gsub("[\\x00-\\x1f\\x7f]"; " ") | select(test("\\S")) | "  " + .' <<<"$3" >&2; fi
-    if [[ $1 == */pull/* ]]; then keep="rewrite the wait so that it says that: gh ouro-pr wait $1 \"<what is in the way now>, because <why>\" --which $2"
-    else keep="don't end it. Edit the comment: keep its opening, so that it starts with \"Waiting for <what still counts>\", keep its \"Look again by:\" line with a time, and take out only what is over. Then it still holds the issue"; fi
-    say "If something in it still counts, $keep. The comment: $link"
-    return 1
-  fi
-  say "That wait says now:"
-  jq -r '(. | gsub("\r"; "") | split("\n"))[] | select(test("^(Once that has happened, or if nobody|To set a new time or change)") | not) | gsub("[\\x00-\\x1f\\x7f]"; " ") | select(test("\\S")) | "  " + .' <<<"$3" >&2
+own_lines_jq='gsub("\r"; "") | split("\n") | . as $l | range(length) | . as $i | $l[$i]
+  | def timed: test("^ {0,3}Look again by:"; "i"); def second: any($l[:$i][]; timed);
+  select(test("<!-- ouro-claim|^ {0,3}(Local review only[.] )?Do not publish[.]\\s*$"; "i")
+    or (test("^ {0,3}Hold:"; "i") and (test(":publish\\s*$"; "i") or $i == 0 or ($l[$i - 1] | timed | not) or any($l[:$i - 1][]; timed)))
+    or ($i > 0 and (gsub("[*_`]+"; "") | test("^[\\s>+-]*(blocked|blocker|waiting (on|for))([^a-z]|$)"; "i")))
+    or (timed and second))'
+# The "Hold:" line right below the first "Look again by:" line of stdin, which belongs to that wait. One on publishing counts by itself.
+hold_below() { awk 'timed { if ($0 ~ /^ ? ? ?[Hh]old:/ && $0 !~ /:publish[[:space:]]*$/) print; exit } tolower($0) ~ /^ ? ? ?look again by:/ { timed = 1 }'; }
+# The comment in $1 (JSON) as an argument for gh ouro-pr wait, in single quotes, so that no shell runs anything in it: all it says but the lines that wait
+# writes anew.
+wait_again() {
+  local text first
+  text=$(jq -r . <<<"$1" | tr -d '\r' | own_words | sed -E -e '/^Once that has happened, or if nobody is on it any more/d' -e '/^To set a new time or change what it says:/d' \
+    -e '/^Who looks: anyone who finds it due; start what it needs, end the wait, or set a new time and say what changed[.]$/d' \
+    -e '/^What ends the wait: [^ ]+ closing, merged or not[.] If it is a pull request that closed without merging, look first for what took its place[.]$/d')
+  text=$(sed -E '1s/^[[:space:]*_]*waiting (on|for):?[[:space:]]+//I' <<<"$text")
+  first=${text%%$'\n'*}
+  text=$(FIRST="What ends the wait: $first" awk '$0 != ENVIRON["FIRST"]' <<<"$text")
+  printf "'%s'" "$(sed "s/'/'\\\\''/g" <<<"$text")"
 }
+# Shows the whole of waiting comment $2 on $1 as it is now ($3, JSON), and fails unless --read has the code that came with it. Words can't tell a stop or a
+# second condition from the wait: readers kept finding ones that a filter here missed. The code is made from this comment and its text, so it ends nothing
+# that was written since. Lines that count by themselves get none.
+read_first() {
+  local own code link="$1#issuecomment-$2"
+  own=$(jq -r "$own_lines_jq" <<<"$3") || { say "$not_done: could not read what that comment says. Try again."; return 1; }
+  code=$(printf '%s\n%s\n' "$2" "$3" | git hash-object --stdin | cut -c1-10) && [ -n "$code" ] || { say "$not_done: could not make a code for that comment. Try again."; return 1; }
+  [ -n "$own" ] || [ "$read_code" != "$code" ] || return 0
+  # The code stands before the comment, so that the end of this alone doesn't give it.
+  [ -z "$read_code" ] || [ "$read_code" = "$code" ] || say "$not_done: that comment has changed since you read it, or the code is another comment's."
+  if [ -n "$own" ]; then
+    say "$not_done: these lines in that comment count by themselves, so they don't end with the wait. Once one of them is over, take it out first:"; shown <<<"$own"
+  else say "$not_done yet: read all of the comment below, as it is now. If nothing in it still counts, run the same command again with --read $code. That ends it, and nobody has to edit the comment by hand."; fi
+  say "The comment, $link:"; jq -r . <<<"$3" | shown
+  if [[ $1 == */pull/* ]]; then
+    say "If anything in it still counts, don't end it. This writes the wait again with all it says now. Take out only what you know to be over, and let its first line say what is in the way now:"
+    printf 'gh ouro-pr wait %s %s --which %s\n' "$1" "$(wait_again "$3")" "$2" >&2
+  else say "If anything in it still counts, don't end it. Edit the comment: keep its opening, so that it starts with \"Waiting for <what still counts>\", keep its \"Look again by:\" line with a time, and take out only what is over. Then it still holds the issue."; fi
+  return 1
+}
+shown() { LC_ALL=C tr '\001-\010\013-\037\177' ' ' | sed 's/^/  /' >&2; } # a terminal runs nothing that a comment says
 
 # Ends the wait in comment $2 on issue $1 with what came of it ($3). Desk holds an issue until that comment itself changes, so a comment of our own would end
 # nothing. It keeps what the comment said as a quote, and takes only what opens as a wait: a person's "Stop" comes from the same account.
@@ -2367,7 +2353,7 @@ end_issue_wait() {
   me=$(gh api user --jq .login 2>/dev/null) && [ -n "$me" ] || { say "$not_done: could not tell whose account this is. Try again."; return 1; }
   [ "$(tr '[:upper:]' '[:lower:]' <<<"$me")" = "$(tr '[:upper:]' '[:lower:]' <<<"$login")" ] ||
     { say "$not_done: @$login wrote that comment, so @$login ends it, by changing it: $link"; return 1; }
-  only_a_wait "$url" "$id" "$was" || return 1
+  read_first "$url" "$id" "$was" || return 1
   # Only its first line stands bare: a "Look again by:" further down would hold the issue again.
   came=$(sed '2,$s/^/> /' <<<"${came//<!-- ouro-/<!-- ouro }")
   ready=$(awk '/^ ? ? ?(```|~~~)/ { fence = !fence; next } !fence' <<<"$text" | grep -E '^[[:space:]]*Ready for review: https://github\.com/[^/]+/[^/]+/commit/[0-9a-f]{40}[[:space:]]*$' | tail -n 1 | sed 's/^[[:space:]]*//') || ready="" # work that was done while it waited has to be found without the wait
@@ -2562,11 +2548,21 @@ looks() {
     sed -nE 's/^ {0,3}(([-+*]|[0-9]+[.)])[[:space:]]+)?[*_]*checked[*_]*:[*_]*[[:space:]]*([^[:space:]].*)$/Checked: \3/Ip' | sed -E 's/[[:space:]]+$//'
 }
 post_wait() {
-  local url=$1 text=$2 body given="" deadline="" first rest="" lines="" posted id=$hold stopped=0 is held node was now stays="" keep="" one ends kind="" old merges="Nothing merges it now."
+  local url=$1 text=$2 body given="" deadline="" first rest="" lines="" kept="" under="" posted id=$hold stopped=0 is held node was now stays="" keep="" one ends kind="" old merges="Nothing merges it now."
   local again='[*_`]*look again by[*_`]*:?[*_`[:space:]]*' marker='^[[:space:]]*([-+*][[:space:]]+)?'
   local time='[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}(:[0-9]{2}([.][0-9]+)?)? ?(Z|UTC|[+]00:00)[*_`]*'
   # A wait written again from its own comment brings that comment's first words and last lines with it.
   text=$(printf '%s\n' "$text" | sed -E -e '/^Once that has happened, or if nobody is on it any more/d' -e '/^To set a new time or change what it says:/d')
+  # Writing it again replaces the whole comment, so what holds by itself in there is brought along (kept). A "Hold:" right below the time is the wait's
+  # own (under), and stays there: anywhere else it would count by itself from then on.
+  old=""; [ -z "$hold" ] || old=$(sed -n "s/^is $hold [^ ]* //p" <<<"$3")
+  under=$(hold_below <<<"$text"); [ -n "$under" ] || [ -z "$old" ] || under=$(jq -r . <<<"$old" | tr -d '\r' | hold_below)
+  [ -z "$under" ] || text=$(LINE=$under awk '$0 == ENVIRON["LINE"] && !gone { gone = 1; next } 1' <<<"$text")
+  if [ -n "$old" ]; then
+    kept=$(jq -r "$own_lines_jq" <<<"$old") || { say "could not read what that comment holds, so nothing was changed. Try again."; return 1; }
+    text=$(awk '!/^[[:space:]]*<!-- ouro-claim/' <<<"$text") # copied in, a marker is made harmless below, so one that was there comes from the comment
+    kept=$(grep -vxF -e "$text" -e "$under" <<<"$kept" | sed '/^[[:space:]]*$/d' || true)
+  fi
   # Programs read the time from a line of its own. One written that way is the one meant; in a sentence, it's the last, since a
   # wait that is set again often names the time that passed first.
   given=$(printf '%s\n' "$text" | grep -iE "$marker$again$time" | tail -n 1 | grep -oiE "$again$time" | head -n 1 || true)
@@ -2599,6 +2595,7 @@ post_wait() {
   one=$(sed -nE 's/^(the )?((pull request|pr|issue) )?(([[:alnum:]_.-]+\/[[:alnum:]_.-]+)?#[0-9]+|https:\/\/github\.com\/[^[:space:]]+\/(pull|issues)\/[0-9]+)( to (merge|land|close|be merged)| (merging|landing|closing))?( first)?([.,;]?[[:space:]]+because[[:space:]].*)?[.]?$/\4/Ip' <<<"$first")
   [ -z "$one" ] || first=$(sed -E 's/^(the )?((pull request|pr|issue) )?//I' <<<"$first")
   ends=${one:+$one closing, merged or not. If it is a pull request that closed without merging, look first for what took its place.}; ends=${ends:-$first}
+  [ -z "$kept" ] || rest=${rest:+$rest$'\n\n'}$kept
   # The writer's own lines for these stay where they are, however many there are.
   grep -qiE 'what ends the wait[*_`]*:' <<<"$text" || lines="What ends the wait: $ends"$'\n'
   grep -qiE 'who looks[*_`]*:' <<<"$text" || lines+="Who looks: anyone who finds it due; start what it needs, end the wait, or set a new time and say what changed."$'\n'
@@ -2620,7 +2617,7 @@ post_wait() {
   fi
   # shellcheck disable=SC2016 # the backticks are Markdown
   body=$(printf 'Waiting for %s\n\nLook again by: %s\n%s%s\n\nOnce that has happened, or if nobody is on it any more%s, anyone can end the wait: `gh ouro-pr merge %s --done-waiting "<what came of it>"`, or, to merge nothing, `gh ouro-pr end-wait %s "<what came of it>"`\nTo set a new time or change what it says: `gh ouro-pr wait %s "<all of it again>" --which <the link of this comment>%s`' \
-    "$first" "$deadline" "$lines" "$rest${stays:+$'\n\n'$stays}" "${session:+ (it was $session)}" "$url" "$url" "$url" "$keep")
+    "$first" "$deadline${under:+$'\n'$under}" "$lines" "$rest${stays:+$'\n\n'$stays}" "${session:+ (it was $session)}" "$url" "$url" "$url" "$keep")
   if [ -n "$hold" ]; then
     # Taking it out of the queue takes a while, and somebody may have ended the wait meanwhile.
     is=$(grep "^is $hold " <<<"$3")
@@ -2655,6 +2652,10 @@ post_wait() {
     say "$url now waits for ${first%.}. Auto-merge is off, and gh ouro-pr merge refuses until it ends."
   else
     say "The wait for ${first%.} is written on $url, but GITHUB CAN STILL MERGE IT, as said above."
+  fi
+  if [ -n "$kept" ]; then
+    say "These lines were in that comment and hold by themselves, so they are still in it. Once one is over, take it out of the comment by hand: $url#issuecomment-$hold"
+    shown <<<"$kept"
   fi
   # Programs end a wait by what it starts with. The reason after "because" may name a person without waiting for them.
   if [[ $first =~ ^(a release|a person|a date|something outside GitHub):[[:space:]]+([^[:space:]]*[^[:space:][:punct:]][^[:space:]]*) ]] && [[ ! ${BASH_REMATCH[2]} =~ ^[Bb]ecause[,.:\;]?$ ]]; then kind=${first%%:*}
@@ -3386,8 +3387,8 @@ gh ouro-pr end-wait <link of the waiting comment> "<what came of it>" [--read <c
   On an issue, edit the waiting comment itself.
   An issue's wait needs its comment's link. That comment then says what came of it, with what it said before as a quote: a later
   comment alone would leave the issue held. It has to open with "Blocked" or "Waiting for" and be from your own GitHub account.
-  On both, if the waiting comment says more than that one wait, this shows all of that first and ends nothing. Only if nothing in it still counts,
-  run it again with the --read code it gives you. A "Hold:", a second wait or a stop on publishing in it never ends this way.
+  It takes two runs. The first shows the whole waiting comment as it is now and ends nothing. Only if nothing in it still counts, run it again with
+  the --read code it gives you. A "Hold:" of its own, a second wait or a stop on publishing in it never ends this way, and gets no code.
   A claim's own wait is its holder's: gh ouro-pr claim <issue> --says "<new text>".
 HELP
       ;;
