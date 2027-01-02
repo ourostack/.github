@@ -839,6 +839,17 @@ expect 0 "a session that has looked at the issue twice can claim it" ouro a clai
 same "and the claim is there" 1 "$(github log -1 --format=%B refs/ouro-claims/7 | grep -c '^Claimed by a: building this now')"
 expect 0 "and release it" ouro a release "$ISSUE" "done here"
 has "with the issue unassigned" "unassigned"
+# A claim reads the issue too, so a worker that asks who has it right after its claim has looked twice already.
+new_issue; : >"$work/stub/repeats"
+expect 0 "a worker claims" ouro a claim "$ISSUE"
+expect 0 "and can ask straight away whether it has the issue" ouro a status "$ISSUE" --claim
+has "which it has" "claimed a since"
+expect 0 "also without --claim" ouro a status "$ISSUE"
+new_issue; : >"$work/stub/repeats"
+expect 0 "a run claims for a worker to come after two looks" ouro a claim "$ISSUE" --handing-out
+same "and still says who may take it" 1 "$({ message; jq -r '.[].body' "$work/stub/comments"; } 2>/dev/null | grep -cxF "$take_it")"
+new_issue; in_ref "$(hand_out a)" 40; : >"$work/stub/repeats"
+expect 0 "and whoever can start takes it after two looks" ouro b claim "$ISSUE"
 rm -f "$work/stub/repeats"
 
 # A claim that starts the worker itself: whatever keeps one from starting, the issue is free at once.
