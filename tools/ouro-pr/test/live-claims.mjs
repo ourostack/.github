@@ -123,6 +123,11 @@ const settled=[
 trial.push({name:"r3: a claim that waits for nothing is released",base:NEW,now:30,released:true,comments:[letGo],want:"lapsed",tool:"free",desk:"offered",trial:true},
  {name:"s6: a time with a space is moved without Checked",base:NEW,now:301,note:spaced(fresh(offer,300)),noteEdits:[[200,spaced(fresh(offer,600))]],want:"lapsed",trial:true},
  {name:"s7: the same with Checked",base:NEW,now:301,note:spaced(fresh(offer,300)),noteEdits:[[200,spaced(fresh(offer,600))+"\nChecked: not open yet"]],want:"live",trial:true});
+// A wait from before the start whose lines move to a newer claim by the same holder after it keeps its terms: its time, and two hours.
+{const w=old("the author.",480),moved=(now,want,name,x={})=>({name,base:OLD,now,want,note:w,noteEdits:[[371,""]],comments:[{at:370,body:claim+w}],trial:true,...x});
+trial.push(moved(590,"live","p1: an old wait's lines move to a newer claim after the start: within two hours of its time"),moved(601,"lapsed","p2: the same, over two hours after its time"),
+ moved(590,"live","p3: the same as p1, but the older claim keeps its lines too",{noteEdits:[]}),
+ moved(700,"lapsed","p4: the lines move and get a later time, without Checked",{comments:[{at:370,body:claim+old("the author.",900)}]}));}
 // Not agreed: each reader's answer is printed, and none is called right or wrong.
 const undecided=[
  {name:"q1: a claim that waits for a person, with no time, is released",base:NEW,now:30,note:"\n\nWaiting for a person: the owner",released:true,comments:[letGo]},
