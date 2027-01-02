@@ -2,8 +2,8 @@
 // Live claims that a reader could call free: runs the whole claim tool, the PR clock and Desk's issue poll on a pretend GitHub, and compares each with
 // what was agreed for ouro-gone-workers-1. Reads and writes nothing on GitHub.
 //   node live-claims.mjs <checkout of ourostack/.github> <checkout of ourostack/desk>
-// PASS, and exit 0, only when all 40 are right in all three: the 25 agreed cases, x1 to x5, y1 to y3, z1 and w1 to w6, each with its claim in a comment
-// and in git, so 80 lines. It runs `status --claim`, not `claim` itself, so what only a claim or a takeover asks GitHub isn't covered. New shapes are printed apart and don't count until we agree they do. "the pretend gh wasn't ready for" is a gap in this script. WHY=1 says what Desk couldn't tell.
+// PASS, and exit 0, only when all 44 are right in all three: the 25 agreed cases, x1 to x5, y1 to y3, z1, w1 to w6 and u1 to u4, each with its claim in a comment
+// and in git, so 88 lines. It runs `status --claim`, not `claim` itself, so what only a claim or a takeover asks GitHub isn't covered. New shapes are printed apart and don't count until we agree they do. "the pretend gh wasn't ready for" is a gap in this script. WHY=1 says what Desk couldn't tell.
 // Times are minutes since the claim. It puts one file beside Desk's tests, whose pretend GitHub it uses, and takes it away again.
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { execFile } from "node:child_process";
@@ -94,16 +94,21 @@ const trial=[
  {name:"w4: a comment that opens 'PR #45 fails too' doesn't make #45 the claim's",now:200,comments:[{at:20,body:"PR #45 fails too"}],pulls:[P(45,"a",{body:"Something else"})],pushes:{a:[110]},want:"lapsed"},
  {name:"w5: the claim's pull request line was replaced at 115, and the first one was pushed at 110",now:200,note:pr(12),noteEdits:[[115,pr(13)]],pulls:[P(12,"a",{body:"Something else"}),P(13,"b",{body:"Something else",opened:114})],pushes:{a:[110]},want:"live"},
  {name:"w6: y1 again, while gh prints its debug lines",noisy:true,now:200,pulls:[P(12,"a",{body:"Part of something else"})],pushes:{a:[110]},note:pr(12),want:"live"},
+ {name:"u1: a wait written before the start, after the claim had run out, keeps what it had: before the start",base:OLD,now:340,noteEdits:[[200,old("the author.",300)]],want:"live"},
+ {name:"u2: the same, looked at after the start, within two hours of its time",base:OLD,now:415,noteEdits:[[200,old("the author.",300)]],want:"live"},
+ {name:"u3: the same, over two hours after its time",base:OLD,now:421,noteEdits:[[200,old("the author.",300)]],want:"lapsed"},
+ {name:"u4: the same wait first written after the start brings nothing back",base:OLD,now:400,noteEdits:[[365,old("a date: the offer opens then",600)+"\nChecked: not open yet"]],want:"lapsed"},
+ {name:"t1: u2 and w1 together: written after it ran out, then an unrelated edit after the start",base:OLD,now:415,noteEdits:[[200,old("the author.",300)],[370,old("the author.",300)+"\n\nBranch: x"]],want:"live"},
  {name:"v1: claimed again after it ran out, then a wait for something else without Checked, which doesn't count",base:NEW,now:400,note:fresh("a date: the offer opens then",100),comments:[{at:200,body:claim,edits:[{at:210,body:claim+fresh("a release: the next one",600)}]}],want:"lapsed"},
  {name:"v2: the same with Checked, which does",base:NEW,now:400,note:fresh("a date: the offer opens then",100),comments:[{at:200,body:claim,edits:[{at:210,body:claim+fresh("a release: the next one",600)+"\nChecked: the offer opened, the release isn't out"}]}],want:"live"},
  {name:"y4: the link is put in only after the claim ran out, to a branch pushed while it stood",now:200,noteEdits:[[130,link("a")]],pushes:{a:[90]},want:"live"},
  {name:"y5: a link that stood before the claim was made, edited out since",now:200,comments:[{at:-30,body:"On"+link("a"),edits:[{at:115,body:"Gone."}]}],pushes:{a:[110]},want:"lapsed"},
-].map((k)=>({...k,trial:/^(y[45]|v[12]):/.test(k.name)}));
+].map((k)=>({...k,trial:/^(y[45]|v[12]|t1):/.test(k.name)}));
 cases.push(...more,...trial);cases.push(...cases.map((k)=>({...k,name:k.name.replace(":"," in git:"),git:true})));
 const count={gate:[0,0,0],trial:[0,0,0]},began=Date.now(),worldsOf=cases.map(build),toolSaid=[];
 let next=0;const tools6=Promise.all(Array.from({length:6},async()=>{while(next<cases.length){const i=next++;toolSaid[i]=await tool(cases[i],worldsOf[i])}}));await tools6;const toolTook=Date.now()-began;
 for(const [i,k] of cases.entries()){const w=worldsOf[i],g={tool:toolSaid[i],clock:await clock(k,w),desk:await desk(k,w)},e={tool:k.want,clock:k.want,desk:k.desk??k.want};
  const bad=Object.keys(g).filter((r)=>g[r]!==e[r]),c=count[k.trial?"trial":"gate"];c[0]++;c[1]+=bad.length>0;c[2]+=bad.some((r)=>e[r]==="live"&&["lapsed","free"].includes(g[r]));
  console.log((bad.length?"WRONG ":"ok    ")+k.name+" -> "+k.want+(bad.length?"   "+bad.map((r)=>`${r}: ${g[r]}`).join(", "):""))}
-for(const [n,[all,wrong,free]] of Object.entries(count))console.log(`${n==="gate"?"THE 40, twice each":"new shapes, apart"}: ${all-wrong} of ${all} right, ${free} live claims called free`);
+for(const [n,[all,wrong,free]] of Object.entries(count))console.log(`${n==="gate"?"THE 44, twice each":"new shapes, apart"}: ${all-wrong} of ${all} right, ${free} live claims called free`);
 console.log(`seconds: the claim tool ${Math.round(toolTook/1000)}, the other two ${Math.round((Date.now()-began-toolTook)/1000)}`);console.log(count.gate[1]?"FAIL":"PASS");process.exit(count.gate[1]?1:0);
